@@ -1,0 +1,25 @@
+/**
+ * @name Everforest
+ * @author Davidonchik
+ * @description Green and easy on the eyes, after the Everforest palette. Like a walk after rain.
+ * @version 1.0.0
+ */
+:root {
+  --bg-top: #2d353b;
+  --bg-bottom: #232a2e;
+  --bg-glow: rgba(167, 192, 128, 0.14);
+
+  --accent: #a7c080;
+  --text: #d3c6aa;
+  --muted: #a9b1a4;
+  --faint: #859289;
+  --ink: #232a2e;
+
+  --surface-bg: rgba(79, 88, 94, 0.5);
+  --surface-border: rgba(211, 198, 170, 0.08);
+
+  --button-active-bg: #a7c080;
+  --button-active-color: #232a2e;
+  --play-bg: #a7c080;
+  --play-color: #232a2e;
+}

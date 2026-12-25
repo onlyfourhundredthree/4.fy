@@ -1,0 +1,25 @@
+/**
+ * @name Gruvbox
+ * @author Davidonchik
+ * @description Warm and worn, like an old record sleeve. After the Gruvbox palette.
+ * @version 1.0.0
+ */
+:root {
+  --bg-top: #282828;
+  --bg-bottom: #1d2021;
+  --bg-glow: rgba(254, 128, 25, 0.16);
+
+  --accent: #fabd2f;
+  --text: #ebdbb2;
+  --muted: #bdae93;
+  --faint: #928374;
+  --ink: #1d2021;
+
+  --surface-bg: rgba(80, 73, 69, 0.5);
+  --surface-border: rgba(235, 219, 178, 0.08);
+
+  --button-active-bg: #fabd2f;
+  --button-active-color: #1d2021;
+  --play-bg: #fe8019;
+  --play-color: #1d2021;
+}

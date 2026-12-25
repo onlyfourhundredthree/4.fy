@@ -1,0 +1,26 @@
+/**
+ * @name Ember
+ * @author Davidonchik
+ * @description The last glow of a fire: orange on nearly black, with a little of the cover behind it.
+ * @version 1.0.0
+ */
+:root {
+  --bg-top: #2b1512;
+  --bg-bottom: #120808;
+  --bg-glow: rgba(255, 110, 60, 0.3);
+  --wallpaper-opacity: 0.08;
+
+  --accent: #ff9b6a;
+  --text: #fff1ea;
+  --muted: #d1aea1;
+  --faint: #9c7b70;
+  --ink: #1d0d0a;
+
+  --surface-bg: rgba(255, 170, 130, 0.1);
+  --surface-border: rgba(255, 200, 175, 0.12);
+
+  --button-active-bg: #ff8a55;
+  --button-active-color: #1d0d0a;
+  --play-bg: #ffb48f;
+  --play-color: #1d0d0a;
+}

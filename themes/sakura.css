@@ -1,0 +1,26 @@
+/**
+ * @name Sakura
+ * @author Davidonchik
+ * @description Pink petals on a plum sky, with a little of the cover behind them.
+ * @version 1.0.0
+ */
+:root {
+  --bg-top: #3a1d33;
+  --bg-bottom: #180c18;
+  --bg-glow: rgba(255, 150, 195, 0.26);
+  --wallpaper-opacity: 0.08;
+
+  --accent: #ffa6c9;
+  --text: #fff0f6;
+  --muted: #d6aec2;
+  --faint: #a07c90;
+  --ink: #2a1024;
+
+  --surface-bg: rgba(255, 180, 210, 0.1);
+  --surface-border: rgba(255, 210, 228, 0.12);
+
+  --button-active-bg: #ff9cc3;
+  --button-active-color: #2a1024;
+  --play-bg: #ffc4da;
+  --play-color: #2a1024;
+}

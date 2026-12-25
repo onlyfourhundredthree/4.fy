@@ -1,0 +1,22 @@
+/**
+ * @name Liquid Glass
+ * @author Davidonchik
+ * @description Panels of clear glass float over the cover of the song, bend the light at their edges and take on its colors.
+ * @version 1.0.0
+ * @base glass
+ */
+:root {
+  --radius: 26px;
+  --button-radius: 24px;
+  --cover-radius: 8px;
+  --gap: 12px;
+  --library-width: 304px;
+  --row-height: 48px;
+  --cover-size: 155px;
+  --cover-space: 18px;
+
+  --blur: 28px;
+  --glass-tint: 0.22;
+  --refraction: 1;
+  --edge-light: 1;
+}

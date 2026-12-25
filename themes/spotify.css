@@ -1,0 +1,17 @@
+/**
+ * @name Spotify
+ * @author Davidonchik
+ * @description Looks like the desktop app of Spotify: flat panels on black, green where something is on, and everything in the place you know. Lightest on the graphics card.
+ * @version 1.0.0
+ * @base spotify
+ */
+:root {
+  --radius: 8px;
+  --button-radius: 24px;
+  --cover-radius: 6px;
+  --gap: 8px;
+  --library-width: 320px;
+  --row-height: 50px;
+  --cover-size: 155px;
+  --cover-space: 20px;
+}

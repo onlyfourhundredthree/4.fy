@@ -1,0 +1,25 @@
+/**
+ * @name Catppuccin Mocha
+ * @author Davidonchik
+ * @description Soft pastels on a dark violet, after the Mocha palette of Catppuccin. Easy on the eyes through a long evening.
+ * @version 1.0.0
+ */
+:root {
+  --bg-top: #181825;
+  --bg-bottom: #11111b;
+  --bg-glow: rgba(203, 166, 247, 0.2);
+
+  --accent: #cba6f7;
+  --text: #cdd6f4;
+  --muted: #a6adc8;
+  --faint: #7f849c;
+  --ink: #11111b;
+
+  --surface-bg: rgba(69, 71, 90, 0.5);
+  --surface-border: rgba(205, 214, 244, 0.08);
+
+  --button-active-bg: #cba6f7;
+  --button-active-color: #11111b;
+  --play-bg: #cba6f7;
+  --play-color: #11111b;
+}

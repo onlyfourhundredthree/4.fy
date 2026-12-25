@@ -1,0 +1,280 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: |
+          VERSION=$(grep '^version = "' Cargo.toml | head -1 | cut -d'"' -f2)
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $VERSION in Cargo.toml"
+            exit 1
+          fi
+          # A release that is out belongs to its commit. Raise the version instead of replacing it.
+          TAGGED=$(git ls-remote origin "refs/tags/v$VERSION" "refs/tags/v$VERSION^{}" | tail -1 | cut -f1)
+          if [[ -n "$TAGGED" && "$TAGGED" != "$GITHUB_SHA" ]]; then
+            echo "::error::v$VERSION already exists at $TAGGED, this is $GITHUB_SHA"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "$VERSION" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Building Rustify $VERSION"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --locked --release --workspace
+      - name: Package
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/windows/*.exe
+
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    env:
+      GLIBC_MIN: "2.39"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libasound2-dev libssl-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libvulkan-dev \
+            libzstd-dev zlib1g-dev rpm libarchive-tools file curl
+      - name: Build
+        run: cargo build --locked --release --workspace
+      - name: Package
+        run: |
+          chmod +x scripts/package-linux.sh
+          VERSION="${{ needs.version.outputs.version }}" GLIBC_MIN=2.39 ./scripts/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/linux/*.deb
+            dist/linux/*.rpm
+            dist/linux/*.pkg.tar.zst
+            dist/linux/*.AppImage
+            dist/linux/*.tar.gz
+            dist/linux/Rustify-*-linux-x86_64
+
+  # A release goes out without these when they fail.
+  packages:
+    needs: version
+    uses: ./.github/workflows/packages.yml
+
+  macos:
+    needs: version
+    runs-on: macos-15-intel
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin, aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build universal binaries
+        run: |
+          cargo build --locked --release --target x86_64-apple-darwin --workspace
+          cargo build --locked --release --target aarch64-apple-darwin --workspace
+          mkdir -p dist/mac
+          lipo -create -output dist/mac/Rustify \
+            target/x86_64-apple-darwin/release/Rustify \
+            target/aarch64-apple-darwin/release/Rustify
+          lipo -create -output dist/mac/rustify-cli \
+            target/x86_64-apple-darwin/release/rustify-cli \
+            target/aarch64-apple-darwin/release/rustify-cli
+          lipo -info dist/mac/Rustify
+      - name: Package app
+        run: |
+          chmod +x scripts/package-macos.sh
+          ARCH=universal ./scripts/package-macos.sh dist/mac/Rustify dist/mac/rustify-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            dist/macos/Rustify-*.dmg
+            dist/macos/Rustify-*.zip
+
+  release:
+    needs: [version, windows, linux, macos, packages]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+      - name: Collect assets and checksums
+        run: |
+          VERSION="${{ needs.version.outputs.version }}"
+          TAG="${{ needs.version.outputs.tag }}"
+          mkdir -p release-final
+          cp release-assets/windows/*.exe release-final/
+          cp release-assets/linux/*.deb release-final/
+          cp release-assets/linux/*.rpm release-final/
+          cp release-assets/linux/*.pkg.tar.zst release-final/
+          cp release-assets/linux/*.AppImage release-final/
+          cp release-assets/linux/*.tar.gz release-final/
+          cp release-assets/linux/Rustify-*-linux-x86_64 release-final/
+          cp release-assets/macos/*.dmg release-final/
+          cp release-assets/macos/*.zip release-final/
+          shopt -s nullglob
+          for f in release-assets/flatpak/*.flatpak release-assets/snap/*.snap; do
+            cp "$f" release-final/
+          done
+          (cd release-final && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-final
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          FLAGS=()
+          if [ "$PRERELEASE" = "true" ]; then
+            FLAGS=(--prerelease --latest=false)
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "Rustify ${VERSION}" --notes-file RELEASE_NOTES.md "${FLAGS[@]}"
+            gh release upload "$TAG" release-final/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" release-final/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Rustify ${VERSION}" \
+              --notes-file RELEASE_NOTES.md \
+              "${FLAGS[@]}"
+          fi
+      - uses: actions/checkout@v4
+        if: ${{ needs.version.outputs.prerelease != 'true' }}
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Point README downloads at the latest published release
+        if: ${{ needs.version.outputs.prerelease != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view --json tagName,assets | python3 scripts/update-downloads.py
+          if ! git diff --quiet -- README.md README_RU.md; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "docs: refresh release downloads" -- README.md README_RU.md
+            git push origin HEAD
+          fi
+
+  snap-store:
+    needs: [version, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.version.outputs.prerelease != 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+    steps:
+      - uses: actions/download-artifact@v4
+        if: ${{ env.SNAPCRAFT_STORE_CREDENTIALS != '' }}
+        with:
+          name: snap
+      - uses: snapcore/action-publish@v1
+        if: ${{ env.SNAPCRAFT_STORE_CREDENTIALS != '' }}
+        with:
+          snap: rustify_${{ needs.version.outputs.version }}_amd64.snap
+          release: stable
+
+  aur:
+    needs: [version, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.version.outputs.prerelease != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check AUR credentials
+        id: creds
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [ -n "$AUR_SSH_PRIVATE_KEY" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "AUR_SSH_PRIVATE_KEY secret is not configured; skipping AUR publish."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.creds.outputs.available == 'true'
+      - name: Update AUR package metadata
+        if: steps.creds.outputs.available == 'true'
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          curl -fsSL --retry 3 --retry-delay 5 \
+            -o "$RUNNER_TEMP/rustify-${VERSION}.tar.gz" \
+            "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/v${VERSION}.tar.gz"
+          SOURCE_SHA="$(sha256sum "$RUNNER_TEMP/rustify-${VERSION}.tar.gz" | cut -d' ' -f1)"
+          python3 scripts/update-linux-packaging.py \
+            --version "$VERSION" \
+            --date "$(date -u +%F)" \
+            --source-sha256 "$SOURCE_SHA"
+      - name: Push to AUR
+        if: steps.creds.outputs.available == 'true'
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_GIT_NAME: ${{ secrets.AUR_GIT_NAME }}
+          AUR_GIT_EMAIL: ${{ secrets.AUR_GIT_EMAIL }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes"
+          AUR_REPO="$RUNNER_TEMP/aur-rustify"
+          if ! git clone ssh://aur@aur.archlinux.org/rustify.git "$AUR_REPO"; then
+            rm -rf "$AUR_REPO"
+            mkdir -p "$AUR_REPO"
+            git -C "$AUR_REPO" init -b master
+            git -C "$AUR_REPO" remote add origin ssh://aur@aur.archlinux.org/rustify.git
+          fi
+          cp packaging/aur/PKGBUILD packaging/aur/.SRCINFO \
+            packaging/aur/io.github.davidonchik.Rustify.desktop \
+            packaging/aur/io.github.davidonchik.Rustify.metainfo.xml "$AUR_REPO/"
+          git -C "$AUR_REPO" config user.name "${AUR_GIT_NAME:-Rustify Release Bot}"
+          git -C "$AUR_REPO" config user.email "${AUR_GIT_EMAIL:-41898282+github-actions[bot]@users.noreply.github.com}"
+          git -C "$AUR_REPO" add PKGBUILD .SRCINFO \
+            io.github.davidonchik.Rustify.desktop \
+            io.github.davidonchik.Rustify.metainfo.xml
+          if git -C "$AUR_REPO" diff --cached --quiet; then
+            echo "AUR package is already up to date."
+          else
+            git -C "$AUR_REPO" commit -m "Update to ${VERSION}"
+            git -C "$AUR_REPO" push origin HEAD:master
+          fi

@@ -1,0 +1,25 @@
+/**
+ * @name Deep Sea
+ * @author Davidonchik
+ * @description Teal light from far above. For ambient, dub and everything that moves slowly.
+ * @version 1.0.0
+ */
+:root {
+  --bg-top: #062a3c;
+  --bg-bottom: #030f1a;
+  --bg-glow: rgba(60, 220, 210, 0.2);
+
+  --accent: #4fe0d0;
+  --text: #e6fbff;
+  --muted: #9cc3cd;
+  --faint: #6d949f;
+  --ink: #04202c;
+
+  --surface-bg: rgba(120, 215, 230, 0.1);
+  --surface-border: rgba(170, 235, 245, 0.12);
+
+  --button-active-bg: #4fe0d0;
+  --button-active-color: #04202c;
+  --play-bg: #4fe0d0;
+  --play-color: #04202c;
+}

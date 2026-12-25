@@ -1,0 +1,39 @@
+# 4.fy
+
+Rustify'ın (https://github.com/Davidonchik/rustify, MIT) kişisel kullanım için uyarlanmış kopyası.
+
+## Yapılan değişiklikler
+- Görünen ad her yerde **4.fy**: pencere başlığı, tepsi, kurulum, Spotify Connect cihaz adı, çeviriler.
+- Program dosyası `4fy.exe`. Windows simgesi `assets/4fy.ico`.
+- Veriler `%LOCALAPPDATA%\4fy` klasöründe tutulur. Orijinal Rustify ile ayar ya da oturum paylaşılmaz.
+- **Otomatik güncelleme kapalı.** Ne açılışta ne de elle kontrol edildiğinde dışarıdan hazır program indirilir (`crates/rustify/src/updater.rs` içinde `UPDATES_ENABLED`).
+- Logo: `assets/4fy_logo.svg`, `assets/4fy_wordmark.svg`, `assets/4fy_logo.png`.
+
+## Güvenlik incelemesi (25.12.2026)
+Uygulamanın bağlandığı adresler:
+- Spotify: `*.spotify.com`, `*.scdn.co`, `*.spotifycdn.com` (giriş, katalog, çalma, Connect)
+- `lrclib.net`: şarkı sözleri
+- Bilgisayardaki Discord uygulaması (yerel bağlantı): Rich Presence
+- `raw.githubusercontent.com/Davidonchik/rustify` (theme-gallery dalı): Temalar sayfası paylaşılan CSS temalarını buradan alır. Bu dosyalar kod değil, sadece stil içerir.
+- `api.github.com`: yalnızca güncelleyici kullanıyordu, artık kapalı.
+
+Bilinmeyen bir sunucuya veri gönderen kod bulunmadı. Program yalnızca şu durumlarda başka program çalıştırıyor: dosya gezginini açmak, kaldırma sırasında kendi dosyasını silmek ve (artık kapalı olan) güncelleme. `build.rs` yalnızca git sürüm bilgisini okuyor ve Windows kaynaklarını derliyor.
+
+Dikkat edilmesi gerekenler:
+- `crates/rustify-core/src/playplay/data/*.bin.gz` (~13 MB): Spotify'ın şifre çözme adımı için hazır veri dosyaları (SpotiRip-Lossless, CC BY-NC-SA 4.0). Yerel bir sanal makinede yorumlanıyorlar, doğrudan makine kodu olarak çalışmıyorlar. İçerikleri incelenemiyor.
+- Spotify Connect açıkken dinleme geçmişi ve durum bilgisi Spotify'a bildirilir (resmi uygulamada olduğu gibi). Ayarlar → Playback'ten kapatılabilir.
+- Discord Rich Presence orijinal projenin Discord uygulama kimliğini kullanır, bu yüzden Discord'da "Rustify" adı görünür. Kendi kimliğinizi kullanmak için `RUSTIFY_DISCORD_CLIENT_ID` ortam değişkenini ayarlayın.
+- `assets/fonts` içindeki yazı tipleri Spotify'a ait. Kişisel kullanım dışında dağıtmayın.
+- Resmi olmayan bir istemci olduğu için Spotify hesabı kısıtlanabilir.
+
+## Derleme
+```powershell
+cargo build --release -p rustify
+```
+Çıktı: `target\release\4fy.exe`
+
+## Orijinal projeden güncelleme almak
+```powershell
+git pull
+```
+Çakışma olursa `git diff` ile değişen kısımları gözden geçirip yeniden derleyin.

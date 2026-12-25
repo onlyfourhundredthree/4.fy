@@ -1,0 +1,25 @@
+/**
+ * @name Tokyo Night
+ * @author Davidonchik
+ * @description City lights after the last train: blue and violet on a deep night, after the Tokyo Night palette.
+ * @version 1.0.0
+ */
+:root {
+  --bg-top: #1a1b26;
+  --bg-bottom: #13141c;
+  --bg-glow: rgba(122, 162, 247, 0.2);
+
+  --accent: #7aa2f7;
+  --text: #c0caf5;
+  --muted: #9aa5ce;
+  --faint: #737aa2;
+  --ink: #13141c;
+
+  --surface-bg: rgba(59, 66, 97, 0.5);
+  --surface-border: rgba(192, 202, 245, 0.08);
+
+  --button-active-bg: #7aa2f7;
+  --button-active-color: #13141c;
+  --play-bg: #bb9af7;
+  --play-color: #13141c;
+}

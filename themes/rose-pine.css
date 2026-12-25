@@ -1,0 +1,25 @@
+/**
+ * @name Rosé Pine
+ * @author Davidonchik
+ * @description Muted rose and pine for quiet evenings, after the Rosé Pine palette.
+ * @version 1.0.0
+ */
+:root {
+  --bg-top: #1f1d2e;
+  --bg-bottom: #191724;
+  --bg-glow: rgba(235, 111, 146, 0.16);
+
+  --accent: #ebbcba;
+  --text: #e0def4;
+  --muted: #a5a1bf;
+  --faint: #7c7894;
+  --ink: #191724;
+
+  --surface-bg: rgba(64, 61, 82, 0.55);
+  --surface-border: rgba(224, 222, 244, 0.08);
+
+  --button-active-bg: #ebbcba;
+  --button-active-color: #191724;
+  --play-bg: #eb6f92;
+  --play-color: #191724;
+}

@@ -1,0 +1,25 @@
+/**
+ * @name Nord
+ * @author Davidonchik
+ * @description Cold blues of the far north, after the Nord palette. Calm and clear.
+ * @version 1.0.0
+ */
+:root {
+  --bg-top: #2e3440;
+  --bg-bottom: #242933;
+  --bg-glow: rgba(136, 192, 208, 0.16);
+
+  --accent: #88c0d0;
+  --text: #eceff4;
+  --muted: #b8c2d3;
+  --faint: #8b97ab;
+  --ink: #2e3440;
+
+  --surface-bg: rgba(76, 86, 106, 0.45);
+  --surface-border: rgba(216, 222, 233, 0.08);
+
+  --button-active-bg: #88c0d0;
+  --button-active-color: #2e3440;
+  --play-bg: #88c0d0;
+  --play-color: #2e3440;
+}

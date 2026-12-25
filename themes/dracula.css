@@ -1,0 +1,25 @@
+/**
+ * @name Dracula
+ * @author Davidonchik
+ * @description Purple nights with a green play button, after the Dracula palette that many know from their editor.
+ * @version 1.0.0
+ */
+:root {
+  --bg-top: #282a36;
+  --bg-bottom: #1b1c25;
+  --bg-glow: rgba(189, 147, 249, 0.2);
+
+  --accent: #bd93f9;
+  --text: #f8f8f2;
+  --muted: #b4b9d2;
+  --faint: #8088b0;
+  --ink: #1b1c25;
+
+  --surface-bg: rgba(68, 71, 90, 0.6);
+  --surface-border: rgba(248, 248, 242, 0.08);
+
+  --button-active-bg: #bd93f9;
+  --button-active-color: #1b1c25;
+  --play-bg: #50fa7b;
+  --play-color: #1b1c25;
+}
