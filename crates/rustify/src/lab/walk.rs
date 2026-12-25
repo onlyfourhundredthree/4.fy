@@ -2778,7 +2778,7 @@ async fn themes_are_a_page() {
         w.click("Picture 1");
         w.wait().await;
     }
-    w.scroll_to("Davidonchik", 600.).await;
+    w.scroll_to("onlyfourhundredthree", 600.).await;
     w.save("63-theme-page-below");
     w.scroll_up().await;
     w.go(Route::Themes).await;

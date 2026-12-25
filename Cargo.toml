@@ -13,6 +13,8 @@ members = [
 version = "0.2.0"
 edition = "2021"
 license = "MIT"
+authors = ["403 Developer Team"]
+repository = "https://github.com/onlyfourhundredthree/4.fy"
 
 # 0.5.5 without the clamp at the end of its decoder, see `vendor/symphonia-codec-vorbis/src/dsp.rs`.
 # Symphonia 0.6 has none either, so this goes with the move there.

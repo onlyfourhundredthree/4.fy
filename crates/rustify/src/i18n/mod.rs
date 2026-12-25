@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 pub enum Language {
     #[default]
     English,
+    Turkish,
     Russian,
     Polish,
     German,
@@ -18,8 +19,9 @@ pub enum Language {
 }
 
 impl Language {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::English,
+        Self::Turkish,
         Self::Russian,
         Self::Polish,
         Self::German,
@@ -32,6 +34,7 @@ impl Language {
     pub fn native_name(self) -> &'static str {
         match self {
             Self::English => "English",
+            Self::Turkish => "Türkçe",
             Self::Russian => "Русский",
             Self::Polish => "Polski",
             Self::German => "Deutsch",
@@ -44,12 +47,13 @@ impl Language {
     pub fn index(self) -> usize {
         match self {
             Self::English => 0,
-            Self::Russian => 1,
-            Self::Polish => 2,
-            Self::German => 3,
-            Self::Spanish => 4,
-            Self::Indonesian => 5,
-            Self::French => 6,
+            Self::Turkish => 1,
+            Self::Russian => 2,
+            Self::Polish => 3,
+            Self::German => 4,
+            Self::Spanish => 5,
+            Self::Indonesian => 6,
+            Self::French => 7,
         }
     }
 
@@ -57,6 +61,7 @@ impl Language {
         Self::ALL.get(i).copied().unwrap_or_default()
     }
 
+    #[allow(dead_code)]
     pub fn from_locale(locale: &str) -> Self {
         let code = locale
             .trim()
@@ -65,6 +70,7 @@ impl Language {
             .unwrap_or("")
             .to_ascii_lowercase();
         match code.as_str() {
+            "tr" => Self::Turkish,
             "ru" | "be" | "kk" => Self::Russian,
             "pl" => Self::Polish,
             "de" => Self::German,
@@ -75,56 +81,18 @@ impl Language {
         }
     }
 
-    /// Best-effort system UI locale on a first launch.
+    /// The language of a first launch. Fourify starts in Turkish whatever the system speaks; the
+    /// listener can pick another one in Settings.
     pub fn detect() -> Self {
         if cfg!(test) {
             return Self::English;
         }
-        #[cfg(windows)]
-        {
-            #[link(name = "kernel32")]
-            extern "system" {
-                fn GetUserDefaultUILanguage() -> u16;
-            }
-            let lang = unsafe { GetUserDefaultUILanguage() };
-            return match lang & 0x03ff {
-                0x19 => Self::Russian,
-                0x15 => Self::Polish,
-                0x07 => Self::German,
-                0x0a => Self::Spanish,
-                0x21 => Self::Indonesian,
-                0x0c => Self::French,
-                _ => Self::English,
-            };
-        }
-        #[cfg(not(windows))]
-        {
-            let env = ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
-                .iter()
-                .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
-                .unwrap_or_default();
-            let locale = if env.is_empty() || env == "C" || env == "POSIX" {
-                // `AppleLocale` is the region, which sets the format of dates and numbers.
-                #[cfg(target_os = "macos")]
-                {
-                    std::process::Command::new("defaults")
-                        .args(["read", "-g", "AppleLanguages"])
-                        .output()
-                        .map(|o| first_language(&String::from_utf8_lossy(&o.stdout)).to_owned())
-                        .unwrap_or_default()
-                }
-                #[cfg(not(target_os = "macos"))]
-                String::new()
-            } else {
-                env
-            };
-            Self::from_locale(&locale)
-        }
+        Self::Turkish
     }
 }
 
 /// The first entry of a list as `defaults` prints it, one quoted language on each line.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 fn first_language(list: &str) -> &str {
     list.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_').find(|s| !s.is_empty()).unwrap_or("")
 }
@@ -138,8 +106,10 @@ fn catalog(lang: Language) -> Option<&'static Catalog> {
     static ES: OnceLock<Catalog> = OnceLock::new();
     static ID: OnceLock<Catalog> = OnceLock::new();
     static FR: OnceLock<Catalog> = OnceLock::new();
+    static TR: OnceLock<Catalog> = OnceLock::new();
     let (cell, a, b) = match lang {
         Language::English => return None,
+        Language::Turkish => (&TR, include_str!("tr_a.json"), include_str!("tr_b.json")),
         Language::Russian => (&RU, include_str!("ru_a.json"), include_str!("ru_b.json")),
         Language::Polish => (&PL, include_str!("pl_a.json"), include_str!("pl_b.json")),
         Language::German => (&DE, include_str!("de_a.json"), include_str!("de_b.json")),
@@ -165,6 +135,7 @@ pub fn set(language: Language) {
     CURRENT.store(language.index() as u8, Ordering::Relaxed);
     let tag = match language {
         Language::English => "en-US,en;q=0.9",
+        Language::Turkish => "tr-TR,tr;q=0.9,en;q=0.8",
         Language::Russian => "ru-RU,ru;q=0.9,en;q=0.8",
         Language::Polish => "pl-PL,pl;q=0.9,en;q=0.8",
         Language::German => "de-DE,de;q=0.9,en;q=0.8",
@@ -274,7 +245,7 @@ pub fn format_count(n: u64) -> String {
         Language::English => text,
         // Spanish and Polish leave four-digit numbers ungrouped.
         Language::Spanish | Language::Polish if n < 10_000 => n.to_string(),
-        Language::German | Language::Spanish | Language::Indonesian => text.replace(',', "."),
+        Language::German | Language::Spanish | Language::Indonesian | Language::Turkish => text.replace(',', "."),
         Language::Russian | Language::Polish | Language::French => text.replace(',', "\u{a0}"),
     }
 }

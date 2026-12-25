@@ -10,7 +10,7 @@ Every `.css` file in this folder is in the gallery of the app, on its **Themes**
 
 ## Suggest one
 
-**With an AI assistant.** Open **Themes** in Rustify, press **Copy guide for an AI** under **Suggest a
+**With an AI assistant.** Open **Themes** in Fourify, press **Copy guide for an AI** under **Suggest a
 theme**, and paste it into the assistant you use. It asks what you would like, writes the theme, tries it
 with you and opens the pull request. The guide is [AGENTS.md](AGENTS.md), and an assistant that can read
 links only needs its address.
@@ -43,7 +43,7 @@ It lies over every theme and stays on your computer. [CUSTOM_CSS.md](CUSTOM_CSS.
 ## How it works
 
 The app reads one file, `themes.json` on the `theme-gallery` branch, and loads the pictures next to it. The
-**Themes** workflow builds both from this folder: it starts Rustify with an invented library, puts on one
+**Themes** workflow builds both from this folder: it starts Fourify with an invented library, puts on one
 theme after the other and takes pictures of a playlist, Home, an artist and the lyrics. The dates come from
 the history of the file.
 

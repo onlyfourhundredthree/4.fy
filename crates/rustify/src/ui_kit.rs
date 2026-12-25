@@ -146,29 +146,24 @@ pub fn welcome_header(ui: &mut Ui, title: &str, subtitle: &str, t: f32, busy: bo
     let mut p = ui.painter();
     for i in -19i32..=19 {
         let n = i.abs() as f32;
-        let (x, width, height, alpha) = if n <= 2. {
-            (i as f32 * 11., 7.8, [58., 39., 20.][n as usize], 1.)
+        if n <= 2. {
+            continue; // The Fourify mark stands there.
+        }
+        // Stagger the peaks on each side without moving the mark.
+        let level = if moving {
+            let phase = time * 6. + i as f32 * 0.18;
+            let wave = (phase - n * 0.72).sin();
+            let beat = (phase * 1.91 + n * 1.53).sin();
+            (0.53 + 0.29 * wave + 0.18 * beat).powi(2)
         } else {
-            // Stagger the peaks on each side without moving the five-bar mark.
-            let level = if moving {
-                let phase = time * 6. + i as f32 * 0.18;
-                let wave = (phase - n * 0.72).sin();
-                let beat = (phase * 1.91 + n * 1.53).sin();
-                (0.53 + 0.29 * wave + 0.18 * beat).powi(2)
-            } else {
-                (n * 0.74).sin().powi(2) * 0.68
-            };
-            (
-                i.signum() as f32 * (24. + 10. * n),
-                4.,
-                (5. + level * if busy { 35. } else { 29. }) * (0.25 + 0.75 * t),
-                (20. - n) * (0.026 + 0.015 * level),
-            )
+            (n * 0.74).sin().powi(2) * 0.68
         };
-        let bar = Rect::from_center_size(
-            area.center() + vec2(x, 0.),
-            vec2(width, height),
+        let (x, height, alpha) = (
+            i.signum() as f32 * (24. + 10. * n),
+            (5. + level * if busy { 35. } else { 29. }) * (0.25 + 0.75 * t),
+            (20. - n) * (0.026 + 0.015 * level),
         );
+        let bar = Rect::from_center_size(area.center() + vec2(x, 0.), vec2(4., height));
         p.gradient(
             bar,
             Corner::Capsule,
@@ -177,9 +172,24 @@ pub fn welcome_header(ui: &mut Ui, title: &str, subtitle: &str, t: f32, busy: bo
             vec2(0.2, 1.),
         );
     }
+    fourify_mark(&mut p, area.center(), 58.);
     drop(p);
     center(ui, sub(a, 0., 66., w, 38.), title, 30., Weight::Bold, WHITE);
     center(ui, sub(a, 0., 105., w, 24.), subtitle, 14., Weight::Medium, MUTED);
+}
+
+/// The Fourify mark, `size` points wide: the same geometry as `assets/fourify_logo.svg`.
+pub fn fourify_mark(p: &mut Painter<'_>, center: Vec2, size: f32) {
+    let k = size / 512.;
+    let at = |x: f32, y: f32| center + vec2((x - 256.) * k, (y - 256.) * k);
+    let square = Rect::from_center_size(center, vec2(size, size));
+    p.gradient(square, 116. * k, Color::hex(0xff4d4d), Color::hex(0x8b0a1a), vec2(1., 1.));
+    let white = Color::hex(0xffffff);
+    let stroke = 62. * k;
+    p.line(at(300., 128.), at(136., 312.), stroke, white);
+    p.line(at(136., 312.), at(372., 312.), stroke, white);
+    p.line(at(300., 128.), at(300., 392.), stroke, white);
+    p.fill(Rect::from_center_size(at(406., 392.), vec2(64. * k, 64. * k)), Corner::Capsule, Color::hex(0xfbbf24));
 }
 
 pub fn row(ui: &mut Ui, h: f32) -> Rect {
@@ -1039,7 +1049,7 @@ pub fn right(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color)
     text(ui, rect(a.right() - w - 0.5, a.top(), w + 1., a.height()), s, size, weight, c)
 }
 
-/// The five bars of the logo mark the current track; they move while it plays.
+/// Five bars mark the current track; they move while it plays.
 pub fn bars(ui: &mut Ui, mid: Vec2, size: f32, playing: bool) {
     // Low quality is the energy saver.
     let moving = playing && !ui.ctx.theme.reduce_motion && ui.ctx.quality != Quality::Low;
@@ -1252,9 +1262,10 @@ struct ImageEntry {
     old: bool,
 }
 // Base RGBA surfaces, before GPU mipmaps, which add a third. Keep the memory
-// cache small; older covers reload quickly from the on-disk cover cache.
-const ART_BUDGET: usize = 64 * 1024 * 1024;
-const MAX_ART_IMAGES: usize = 96;
+// cache small; older covers reload quickly from the on-disk cover cache, and
+// what is on screen is never trimmed.
+const ART_BUDGET: usize = 32 * 1024 * 1024;
+const MAX_ART_IMAGES: usize = 64;
 const MAX_PENDING_ART: usize = 16;
 /// Covers are kept no larger than this until one is shown larger. A power of two, because older
 /// GPUs round textures with mipmaps up to one: 640 pixels take as much memory as 1024.

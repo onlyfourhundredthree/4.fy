@@ -1,7 +1,7 @@
-# How to make a theme for Rustify
+# How to make a theme for Fourify
 
 This guide is for an AI assistant that somebody asked for a theme, and for people who write one
-themselves. Rustify is a desktop app that plays Spotify. There are two kinds of files, and both are for
+themselves. Fourify is a desktop app that plays Spotify. There are two kinds of files, and both are for
 everyone: a finished one is proposed as a pull request, and once that is merged, all listeners find it on
 the **Themes** page of the app with the name of its author.
 
@@ -34,28 +34,28 @@ Do not start with ideas of your own. Ask this in one message, and leave out what
   changed, this is the wrong guide: **Themes > Only for you > Copy guide for an AI** has the right one.
 
 If they say "surprise me", decide yourself and tell them the idea in one sentence before you write.
-Look through the other files in [`themes`](https://github.com/Davidonchik/rustify/tree/main/themes)
+Look through the other files in [`themes`](https://github.com/onlyfourhundredthree/4.fy/tree/main/themes)
 too: a new one needs a name of its own and should not look like one of them.
 
 If they want something that is not listed below, such as a picture in the background, another font or a
 button in another place, say that a theme cannot do it yet. They can ask for it in an
-[issue](https://github.com/Davidonchik/rustify/issues). Do not change the code of the app for a theme.
+[issue](https://github.com/onlyfourhundredthree/4.fy/issues). Do not change the code of the app for a theme.
 
 ## 2. What you need
 
 | What | Why | Without it |
 | --- | --- | --- |
 | The themes folder on their computer | To save the file. **Themes > Open folder** shows it | Answer with the whole file in one code block. They save it as `name.css` and drop it on the window |
-| Rustify, open and signed in, with a song on | To see the theme on real pages | Ask them to open it |
+| Fourify, open and signed in, with a song on | To see the theme on real pages | Ask them to open it |
 | A look at its window, by screenshots or control of the computer | To judge the result | Ask them for screenshots of the pages in step 3 |
 | GitHub, by `gh` or a browser they are signed in to | To propose the theme | They press **Suggest for everyone** on the page of the theme, which opens GitHub with the file filled in |
 
 You need nothing from their Spotify account. Never ask for a password, a token or a code, and do not
-open the other files Rustify keeps next to the themes folder.
+open the other files Fourify keeps next to the themes folder.
 
 ## 3. Write it, and look at it
 
-Either kind is one CSS file with a comment in front and variables in `:root`. Rustify does not draw a web
+Either kind is one CSS file with a comment in front and variables in `:root`. Fourify does not draw a web
 page: there are no elements to select, no layout, no fonts, no images, no `url()`, no `@import`, no
 scripts.
 
@@ -248,14 +248,14 @@ Ask them before you publish anything in their name. Then open **one pull request
 when a theme comes with a new color theme:
 
 ```sh
-gh repo fork Davidonchik/rustify --clone
-cd rustify
+gh repo fork onlyfourhundredthree/4.fy --clone
+cd 4.fy
 git switch -c theme/night-drive
 cp /path/to/themes/night-drive.css themes/
 git add themes/night-drive.css
 git commit -m "Theme: Night Drive"
 git push -u origin theme/night-drive
-gh pr create --repo Davidonchik/rustify --title "Theme: Night Drive" --body-file description.md
+gh pr create --repo onlyfourhundredthree/4.fy --title "Theme: Night Drive" --body-file description.md
 ```
 
 - **Title**: `Theme: Night Drive`, or `Color theme: Neon Rain`. For a change to one that is there already,

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.fourify.Player</id>
+  <name>Fourify</name>
+  <summary>Personal native Spotify player</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT AND CC-BY-NC-SA-4.0</project_license>
+  <description>
+    <p>
+      Fourify is a light, native Spotify player by 403 Developer Team, based on the
+      open-source Rustify project. It does not need the official Spotify client.
+    </p>
+  </description>
+  <launchable type="desktop-id">app.fourify.Player.desktop</launchable>
+  <provides>
+    <binary>Fourify</binary>
+  </provides>
+  <url type="homepage">https://github.com/onlyfourhundredthree/4.fy</url>
+  <url type="bugtracker">https://github.com/onlyfourhundredthree/4.fy/issues</url>
+  <developer id="io.github.onlyfourhundredthree">
+    <name>403 Developer Team</name>
+  </developer>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+</component>

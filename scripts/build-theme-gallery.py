@@ -39,7 +39,7 @@ def avatar(author, known={}):
     """The picture of somebody on GitHub, or nothing when nobody there has that name."""
     if author not in known:
         known[author] = ""
-        request = urllib.request.Request(f"https://api.github.com/users/{author}", headers={"Accept": "application/vnd.github+json", "User-Agent": "rustify-themes"})
+        request = urllib.request.Request(f"https://api.github.com/users/{author}", headers={"Accept": "application/vnd.github+json", "User-Agent": "fourify-themes"})
         if os.environ.get("GITHUB_TOKEN"):
             request.add_header("Authorization", f"Bearer {os.environ['GITHUB_TOKEN']}")
         try:

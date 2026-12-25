@@ -594,7 +594,7 @@ fn exec_quoted(path: &str) -> String {
 /// The desktop entry of the packages, or the user's own copy of it, starting the program at `exec`.
 #[cfg(any(target_os = "linux", test))]
 fn user_desktop(own: Option<&str>, exec: &str) -> String {
-    const PACKAGED: &str = include_str!("../../../packaging/linux/io.github.davidonchik.Rustify.desktop");
+    const PACKAGED: &str = include_str!("../../../packaging/linux/app.fourify.Player.desktop");
     let mut out = String::new();
     let mut main = false;
     for line in own.unwrap_or(PACKAGED).lines() {
@@ -1628,7 +1628,7 @@ mod tests {
     fn the_desktop_entry_of_an_update_replaces_the_packaged_one() {
         let entry = user_desktop(None, "\"/home/me/Fourify\"");
         assert!(entry.starts_with("[Desktop Entry]\n") && entry.contains("\nExec=\"/home/me/Fourify\"\n"), "{entry}");
-        assert!(entry.contains("\nIcon=io.github.davidonchik.Rustify\n") && !entry.contains("Exec=Rustify"));
+        assert!(entry.contains("\nIcon=app.fourify.Player\n") && !entry.contains("Exec=Rustify"));
         let own = "[Desktop Entry]\nName=My music\nTryExec=Fourify\nExec=Fourify\nIcon=mine\n\n[Desktop Action Quit]\nExec=pkill Fourify\n";
         assert_eq!(user_desktop(Some(own), "new"), "[Desktop Entry]\nName=My music\nExec=new\nIcon=mine\n\n[Desktop Action Quit]\nExec=pkill Fourify\n");
 

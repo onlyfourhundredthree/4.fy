@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
-Name=Rustify
+Name=Fourify
 GenericName=Music Player
-Comment=Independent Spotify client
-Exec=Rustify
-Icon=io.github.davidonchik.Rustify
+Comment=Personal Spotify player by 403 Developer Team
+Exec=Fourify
+Icon=app.fourify.Player
 Terminal=false
 Categories=AudioVideo;Audio;Player;
 Keywords=music;spotify;player;streaming;
 StartupNotify=true
-StartupWMClass=io.github.davidonchik.Rustify
+StartupWMClass=app.fourify.Player

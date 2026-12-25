@@ -8,11 +8,11 @@ use rust_glass::context::HostCommand;
 use std::{io::Read, path::Path, rc::Rc, time::SystemTime};
 
 /// The branch that the Themes workflow fills: all shared themes in one file, and their pictures.
-const BRANCH: &str = "https://raw.githubusercontent.com/Davidonchik/rustify/theme-gallery/";
+const BRANCH: &str = "https://raw.githubusercontent.com/onlyfourhundredthree/4.fy/theme-gallery/";
 const GALLERY: &str = "themes.json";
 const AVATARS: &str = "https://avatars.githubusercontent.com/";
 /// Where GitHub lets anybody propose a new file.
-const SHARE: &str = "https://github.com/Davidonchik/rustify/new/main/themes";
+const SHARE: &str = "https://github.com/onlyfourhundredthree/4.fy/new/main/themes";
 /// What people hand to an assistant that makes a theme with them, for everyone.
 const GUIDE: &str = include_str!("../../../themes/AGENTS.md");
 /// The same for a small change of their own.

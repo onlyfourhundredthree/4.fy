@@ -1,5 +1,5 @@
 #!/bin/bash
-# Rustify on made-up data, away from the real profile, account and network. Linux only.
+# Fourify on made-up data, away from the real profile, account and network. Linux only.
 #
 #   scripts/ui-lab.sh walk [name]   scripted walks without a window; PNGs land in target/ui-lab/shots
 #   scripts/ui-lab.sh run           the app in a window; Ctrl+Shift+T opens the tuner
@@ -27,10 +27,10 @@ fi
 # Settings the app would otherwise ask about, and a silent file for every song.
 profile=$(mktemp -d "$lab/run.XXXX")
 trap 'rm -rf "$profile"' EXIT
-mkdir -p "$profile/data/rustify" "$profile/cache/audio"
-echo '{"no_connect":true,"discord_migrated":true,"discord":false,"search_history_v2":true,"lyric_size":1,"close_behavior":"Quit"}' > "$profile/data/rustify/interface.json"
+mkdir -p "$profile/data/fourify" "$profile/cache/audio"
+echo '{"language":"english","no_connect":true,"discord_migrated":true,"discord":false,"search_history_v2":true,"lyric_size":1,"close_behavior":"Quit"}' > "$profile/data/fourify/interface.json"
 # Without it every start would open with the release notes.
-sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml > "$profile/data/rustify/last-version"
+sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml > "$profile/data/fourify/last-version"
 for album in water ferry oda harbor mikro quiet arcade towers hills rain lime ember; do
     for n in {0..9}; do
         ln "$data/silence.ogg" "$profile/cache/audio/$album$n.auto.ogg"

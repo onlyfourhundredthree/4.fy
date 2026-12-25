@@ -1,42 +1,46 @@
 # Fourify
 
-Rustify'ın (https://github.com/Davidonchik/rustify, MIT) kişisel kullanım için uyarlanmış kopyası.
+403 Developer Team'in kişisel Spotify oynatıcısı. MIT lisanslı [Rustify](https://github.com/Davidonchik/rustify) projesine dayanır.
 
-## Yapılan değişiklikler
+## Orijinalden farklar
 - Görünen ad her yerde **Fourify**: pencere başlığı, tepsi, kurulum, Spotify Connect cihaz adı, çeviriler.
-- Program dosyası `Fourify.exe`. Windows simgesi `assets/fourify.ico`.
+- Program dosyası `Fourify.exe`. Windows simgesi `assets/fourify.ico`. Pencere, görev çubuğu ve tepsi simgesi ile karşılama ekranındaki logo kodda çiziliyor (`chrome::app_icon`, `ui_kit::fourify_mark`), `assets/fourify_logo.svg` ile aynı geometride.
+- Uygulama Türkçe açılır (`i18n/tr_a.json`, `i18n/tr_b.json`). Diğer diller Ayarlar'dan seçilebilir.
+- Yazar bilgisi her yerde **403 Developer Team**: Cargo, Windows dosya özellikleri, "Yüklü uygulamalar" kaydı, LICENSE. MIT gereği orijinal telif satırı LICENSE'ta duruyor.
 - Veriler `%LOCALAPPDATA%\fourify` klasöründe tutulur. Orijinal Rustify ile ayar ya da oturum paylaşılmaz.
-- **Otomatik güncelleme yalnızca kendi repondan:** Uygulama `onlyfourhundredthree/4.fy` reposunun en son GitHub sürümüne bakar (`crates/rustify/src/updater.rs` içinde `RELEASES_API`). Sürümler GitHub Actions'ta bu reponun kaynak kodundan derlenir.
+- **Otomatik güncelleme yalnızca bu repodan:** Uygulama `onlyfourhundredthree/4.fy` reposunun en son GitHub sürümüne bakar (`crates/rustify/src/updater.rs` içinde `RELEASES_API`).
+- **Tema galerisi bu repodan:** Temalar sayfası `onlyfourhundredthree/4.fy` reposunun `theme-gallery` dalını okur. Bu dalı `.github/workflows/themes.yml` iş akışı `themes/` klasöründen üretir. Temaların yazarı `onlyfourhundredthree`.
+- **Discord:** Varsayılan olarak her zamanki Spotify kartı gösterilir. "Fourify" seçilirse kart "Fourify dinliyor" olur: şarkı, sanatçı, albüm kapağı (üstüne gelince albüm adı) ve ilerleme çubuğu. Bunun için `crates/rustify-core/src/discord.rs` içindeki `DEFAULT_CLIENT_ID`, adı "Fourify" olan Discord uygulamasının kimliği olmalı. GitHub butonu yok.
+- **RAM:** Bellekteki kapak önbelleği 32 MB / 64 resim (orijinali 64 MB / 96), belleğe alınan parça sınırı 24 MB (orijinali 64 MB). Pencere tepsiye ya da simge durumuna küçültüldükten birkaç saniye sonra kullanılmayan bellek Windows'a geri verilir (`memory.rs`).
+- Linux/macOS paketleme dosyaları kaldırıldı; sürümler yalnızca Windows için çıkıyor.
 
 ## Yeni sürüm çıkarmak
-1. `Cargo.toml` içindeki `version` değerini artır (örneğin `0.2.1`). `RELEASE_NOTES.md` dosyasının ilk satırını `# Fourify 0.2.1` yap ve "What’s new" altındaki maddeleri güncelle.
+1. `Cargo.toml` içindeki `version` değerini artır (örneğin `0.2.1`). `RELEASE_NOTES.md` dosyasının ilk satırını `# Fourify 0.2.1` yap ve "What’s new" altındaki 1-3 maddeyi güncelle.
 2. Commit at ve gönder (push).
 3. GitHub'da Actions → Release → Run workflow.
-4. Birkaç dakika sonra sürüm Releases sayfasında yayınlanır. Açık olan Fourify uygulamaları güncellemeyi bir sonraki açılışta görür.
-- Logo: `assets/fourify_logo.svg`, `assets/fourify_wordmark.svg`, `assets/fourify_logo.png`.
+4. Birkaç dakika sonra sürüm Releases sayfasında yayınlanır. Açık olan Fourify uygulamaları güncellemeyi bir sonraki kontrolde görür.
 
 ## Güvenlik incelemesi (25.12.2026)
 Uygulamanın bağlandığı adresler:
 - Spotify: `*.spotify.com`, `*.scdn.co`, `*.spotifycdn.com` (giriş, katalog, çalma, Connect)
 - `lrclib.net`: şarkı sözleri
 - Bilgisayardaki Discord uygulaması (yerel bağlantı): Rich Presence
-- `raw.githubusercontent.com/Davidonchik/rustify` (theme-gallery dalı): Temalar sayfası paylaşılan CSS temalarını buradan alır. Bu dosyalar kod değil, sadece stil içerir.
+- `raw.githubusercontent.com/onlyfourhundredthree/4.fy` (`theme-gallery` dalı): paylaşılan CSS temaları. Bu dosyalar kod değil, sadece stil içerir.
 - `api.github.com` ve `github.com`: güncelleyici, yalnızca `onlyfourhundredthree/4.fy` reposu için.
 
-Bilinmeyen bir sunucuya veri gönderen kod bulunmadı. Program yalnızca şu durumlarda başka program çalıştırıyor: dosya gezginini açmak, kaldırma sırasında kendi dosyasını silmek ve (artık kapalı olan) güncelleme. `build.rs` yalnızca git sürüm bilgisini okuyor ve Windows kaynaklarını derliyor.
+Bilinmeyen bir sunucuya veri gönderen kod bulunmadı. Program yalnızca şu durumlarda başka program çalıştırıyor: dosya gezginini açmak, kaldırma sırasında kendi dosyasını silmek ve güncelleme. `build.rs` yalnızca git sürüm bilgisini okuyor ve Windows kaynaklarını derliyor.
 
 Dikkat edilmesi gerekenler:
-- `crates/rustify-core/src/playplay/data/*.bin.gz` (~13 MB): Spotify'ın şifre çözme adımı için hazır veri dosyaları (SpotiRip-Lossless, CC BY-NC-SA 4.0). Yerel bir sanal makinede yorumlanıyorlar, doğrudan makine kodu olarak çalışmıyorlar. İçerikleri incelenemiyor.
-- Spotify Connect açıkken dinleme geçmişi ve durum bilgisi Spotify'a bildirilir (resmi uygulamada olduğu gibi). Ayarlar → Playback'ten kapatılabilir.
-- Discord: varsayılan olarak resmi Spotify kartı gösterilir ("Spotify dinliyor"). Bunun için Discord → Ayarlar → Bağlantılar'dan Spotify hesabının bağlı ve "Spotify'ı durum olarak göster" seçeneğinin açık olması, Fourify'de de Spotify Connect'in açık olması gerekir. Ayarlar'dan "Fourify" seçilirse orijinal projenin Discord uygulaması kullanılır ve Discord'da "Rustify" adı görünür. GitHub butonu kaldırıldı.
+- `crates/rustify-core/src/playplay/data/*.bin.gz` (~13 MB): Spotify'ın şifre çözme adımı için hazır veri dosyaları (SpotiRip-Lossless, CC BY-NC-SA 4.0). Yerel bir sanal makinede yorumlanıyorlar, doğrudan makine kodu olarak çalışmıyorlar. Yalnızca indirme sırasında bellekte duruyorlar. Bu lisans yüzünden Fourify ticari amaçla dağıtılamaz.
+- Spotify Connect açıkken dinleme geçmişi ve durum bilgisi Spotify'a bildirilir (resmi uygulamada olduğu gibi). Ayarlar → Çalma bölümünden kapatılabilir.
 - `assets/fonts` içindeki yazı tipleri Spotify'a ait. Kişisel kullanım dışında dağıtmayın.
 - Resmi olmayan bir istemci olduğu için Spotify hesabı kısıtlanabilir.
 
 ## Derleme
 ```powershell
-cargo build --release -p rustify
+cargo build --locked --release -p rustify
 ```
 Çıktı: `target\release\Fourify.exe`
 
 ## Orijinal projeden güncelleme almak
-Bu repo orijinal projenin geçmişini taşımıyor, `git pull` ile güncelleme gelmez. Spotify bir şeyi bozduğunda orijinal projede ilgili düzeltmeyi bulun (https://github.com/Davidonchik/rustify/commits) ve o değişikliği buraya elle taşıyın.
+Bu repo orijinal projenin geçmişini taşımıyor, `git pull` ile güncelleme gelmez. Spotify bir şeyi bozduğunda orijinal projede ilgili düzeltmeyi bulun (https://github.com/Davidonchik/rustify/commits) ve o değişikliği buraya elle taşıyın. Crate ve klasör adları (`rustify-*`) bu yüzden değiştirilmedi.

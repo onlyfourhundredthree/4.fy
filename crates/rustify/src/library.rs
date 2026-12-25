@@ -1826,12 +1826,6 @@ impl Desk {
                 tr("Discord shows your usual Spotify activity. Link Spotify in Discord under Connections and turn on showing it as your status there.")
             },
         );
-        if self.extra.own_presence() {
-            note(
-                ui,
-                "Uses the Discord application of the original Rustify project, so Discord shows the name Rustify. Choose Spotify above for the usual Spotify card.",
-            );
-        }
         if !searching { group(ui, tr("Storage")); }
         if let Some(a) = self.setting(ui, tr("Cache limit after restart")) {
             let limits = [128, 256, 512, 1024, 2048];

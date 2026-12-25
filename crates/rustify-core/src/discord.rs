@@ -2,9 +2,10 @@
 //! Unix domain sockets on Linux/macOS).
 //!
 //! Every install uses the built-in public application id [`DEFAULT_CLIENT_ID`].
-//! The CLI accepts `RUSTIFY_DISCORD_CLIENT_ID` for development/testing.
-//! Optional application logo asset key (e.g. `rustify_logo`) via
-//! `RUSTIFY_DISCORD_ASSET` or `%LOCALAPPDATA%\rustify\discord_asset.txt`.
+//! Discord shows the name of that application, so the card reads "Listening to Fourify".
+//! The CLI accepts `FOURIFY_DISCORD_CLIENT_ID` for development/testing.
+//! Optional application logo asset key (e.g. `fourify_logo`) via
+//! `FOURIFY_DISCORD_ASSET` or `discord_asset.txt` in the data folder.
 
 use crate::{catalog::Track, user_data::data_dir};
 use serde_json::{json, Value};
@@ -25,6 +26,8 @@ pub struct DiscordActivity {
     pub end_timestamp: Option<u64>,
     cover: Option<String>,
     link: Option<String>,
+    /// The album, which Discord shows over the cover, like the Spotify card.
+    album: Option<String>,
 }
 
 impl DiscordActivity {
@@ -69,6 +72,11 @@ impl DiscordActivity {
             state: track.artist_names.trim().to_owned(),
             start_timestamp: Some(start),
             end_timestamp,
+            album: track
+                .album
+                .as_ref()
+                .map(|a| a.name.trim().to_owned())
+                .filter(|name| !name.is_empty()),
             cover,
             link,
         }
@@ -109,12 +117,12 @@ impl DiscordPresence {
 }
 
 /// Public application registered for Fourify's desktop Rich Presence.
-pub const DEFAULT_CLIENT_ID: &str = "1583970475883626640";
-const RUSTIFY_LOGO: &str =
-    "https://raw.githubusercontent.com/Davidonchik/rustify/v0.1.2/assets/rustify_logo.png";
+pub const DEFAULT_CLIENT_ID: &str = "1586052877439340626";
+const FOURIFY_LOGO: &str =
+    "https://raw.githubusercontent.com/onlyfourhundredthree/4.fy/main/assets/fourify_logo_256.png";
 
 pub fn configured_client_id() -> Option<String> {
-    if let Ok(id) = std::env::var("RUSTIFY_DISCORD_CLIENT_ID") {
+    if let Ok(id) = std::env::var("FOURIFY_DISCORD_CLIENT_ID") {
         let id = id.trim();
         if valid_client_id(id) {
             return Some(id.to_string());
@@ -124,7 +132,7 @@ pub fn configured_client_id() -> Option<String> {
 }
 
 pub fn configured_asset() -> Option<String> {
-    if let Ok(asset) = std::env::var("RUSTIFY_DISCORD_ASSET") {
+    if let Ok(asset) = std::env::var("FOURIFY_DISCORD_ASSET") {
         let trimmed = asset.trim();
         if !trimmed.is_empty() {
             return Some(trimmed.to_string());
@@ -194,12 +202,15 @@ fn activity_json(activity: &DiscordActivity, asset: Option<&str>) -> Value {
         }
         obj.insert("timestamps".into(), times);
     }
-    let logo = asset.filter(|s| !s.is_empty()).unwrap_or(RUSTIFY_LOGO);
+    let logo = asset.filter(|s| !s.is_empty()).unwrap_or(FOURIFY_LOGO);
     let mut assets = if let Some(cover) = &activity.cover {
         json!({ "large_image": cover })
     } else {
         json!({ "large_image": logo })
     };
+    if let Some(album) = activity.album.as_deref().and_then(text_field) {
+        assets["large_text"] = json!(album);
+    }
     if let Some(url) = &activity.link {
         obj.insert("details_url".into(), json!(url));
         if activity.cover.is_some() {
@@ -224,7 +235,7 @@ fn set_activity_json(
     json!({
         "cmd": "SET_ACTIVITY",
         "args": { "pid": pid, "activity": act },
-        "nonce": format!("rustify-{nonce}")
+        "nonce": format!("fourify-{nonce}")
     })
 }
 
@@ -813,7 +824,7 @@ mod tests {
 
     #[test]
     fn built_in_application_id_is_valid() {
-        assert_eq!(DEFAULT_CLIENT_ID, "1583970475883626640");
+        assert_eq!(DEFAULT_CLIENT_ID, "1586052877439340626");
         assert!(valid_client_id(DEFAULT_CLIENT_ID));
     }
 
@@ -834,14 +845,14 @@ mod tests {
         let payload = set_activity_json(42, Some(&act), None, 7);
         assert_eq!(payload["cmd"], "SET_ACTIVITY");
         assert_eq!(payload["args"]["pid"], 42);
-        assert_eq!(payload["nonce"], "rustify-7");
+        assert_eq!(payload["nonce"], "fourify-7");
         assert_eq!(
-            accepted(&json!({"cmd":"SET_ACTIVITY","nonce":"rustify-7"}), &payload),
+            accepted(&json!({"cmd":"SET_ACTIVITY","nonce":"fourify-7"}), &payload),
             Some(true)
         );
         assert_eq!(
             accepted(
-                &json!({"cmd":"SET_ACTIVITY","evt":"ERROR","nonce":"rustify-7"}),
+                &json!({"cmd":"SET_ACTIVITY","evt":"ERROR","nonce":"fourify-7"}),
                 &payload
             ),
             Some(false)
@@ -876,7 +887,7 @@ mod tests {
             "https://i.scdn.co/image/abc123"
         );
         assert!(json["assets"].get("small_image").is_none());
-        assert!(json["assets"].get("large_text").is_none());
+        assert_eq!(json["assets"]["large_text"], "Test album");
         assert!(json.get("buttons").is_none());
         assert_eq!(
             json["details_url"],
@@ -898,7 +909,7 @@ mod tests {
         assert!(local.get("buttons").is_none());
         assert!(local.get("details_url").is_none());
         assert!(local["assets"].get("large_url").is_none());
-        assert_eq!(local["assets"]["large_image"], RUSTIFY_LOGO);
+        assert_eq!(local["assets"]["large_image"], FOURIFY_LOGO);
         assert!(public_link("spotify:episode:0123456789abcdefghijkL").is_some());
         assert!(public_link("spotify:track:0123456789abcdefghijkL?token").is_none());
         assert!(ready(br#"{"evt":"READY"}"#));

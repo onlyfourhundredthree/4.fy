@@ -407,9 +407,11 @@ pub fn strip(ctx: &mut Context, maximized: bool, native: bool) -> Option<Action>
     } else {
         frame(&mut ui, maximized)
     };
+    // The mark with the name beside it.
+    fourify_mark(&mut ui.painter(), vec2(29., 20.), 16.);
     text(
         &mut ui,
-        rect(24., 7., 100., 26.),
+        rect(43., 7., 100., 26.),
         "Fourify",
         13.,
         Weight::Bold,
@@ -559,33 +561,75 @@ pub fn controls(ctx: &mut Context, w: &Window) {
     }
 }
 
-/// Rounded five-bar mark matching the native title strip.
+/// The Fourify mark for the window, the taskbar and the tray: a rounded square from bright red
+/// to deep crimson, a white "4" and a gold dot. Same geometry as `assets/fourify_logo.svg`,
+/// on its 512 grid, smoothed with 4×4 samples per pixel.
 pub fn app_icon() -> rust_glass::WindowIcon {
-    let mut rgba = Vec::with_capacity(64 * 64 * 4);
-    for y in 0..64 {
-        for x in 0..64 {
-            let dx = (x as f32 - 31.5).abs();
-            let dy = (y as f32 - 31.5).abs();
-            let dist = ((dx - 14.).max(0.)).hypot((dy - 14.).max(0.));
-            let alpha = ((17.5 - dist).clamp(0., 1.) * 255.) as u8;
-            let bar = [6., 12., 18., 10., 5.]
-                .into_iter()
-                .enumerate()
-                .any(|(i, h)| {
-                    let col = 11.5 + i as f32 * 10.;
-                    (x as f32 - col).hypot((dy - h).max(0.)) < 3.2
-                });
-            let pixel = if bar {
-                [248, 240, 255, 255]
-            } else {
-                [75 + y / 2, 36 + y / 2, 156 + y, alpha]
-            };
-            rgba.extend_from_slice(&pixel);
+    const SIZE: usize = 64;
+    const SAMPLES: usize = 4;
+    fn segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+        let (px, py, bx, by) = (p.0 - a.0, p.1 - a.1, b.0 - a.0, b.1 - a.1);
+        let t = ((px * bx + py * by) / (bx * bx + by * by)).clamp(0., 1.);
+        (px - bx * t).hypot(py - by * t)
+    }
+    fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+    }
+    let (bright, red, crimson) = ([255., 77., 77.], [225., 29., 46.], [139., 10., 26.]);
+    let (white, amber) = ([255.; 3], [251., 191., 36.]);
+    let unit = 512. / SIZE as f32;
+    let step = 1. / SAMPLES as f32;
+    let mut rgba = Vec::with_capacity(SIZE * SIZE * 4);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (mut sum, mut hits) = ([0f32; 3], 0usize);
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let p = (
+                        (x as f32 + (sx as f32 + 0.5) * step) * unit,
+                        (y as f32 + (sy as f32 + 0.5) * step) * unit,
+                    );
+                    // The rounded square: 512 wide, corners of 116.
+                    let (qx, qy) = ((p.0 - 256.).abs() - 140., (p.1 - 256.).abs() - 140.);
+                    if qx.max(0.).hypot(qy.max(0.)) + qx.max(qy).min(0.) > 116. {
+                        continue;
+                    }
+                    let t = (p.0 + p.1) / 1024.;
+                    let mut c = if t < 0.55 {
+                        mix(bright, red, t / 0.55)
+                    } else {
+                        mix(red, crimson, (t - 0.55) / 0.45)
+                    };
+                    if (8. ..256.).contains(&p.1) {
+                        c = mix(c, white, 0.22 * (1. - (p.1 - 8.) / 248.));
+                    }
+                    let four = segment(p, (300., 128.), (136., 312.))
+                        .min(segment(p, (136., 312.), (372., 312.)))
+                        .min(segment(p, (300., 128.), (300., 392.)));
+                    if four <= 32. {
+                        c = white
+                    } else if (p.0 - 406.).hypot(p.1 - 392.) <= 33. {
+                        c = amber
+                    }
+                    for i in 0..3 {
+                        sum[i] += c[i]
+                    }
+                    hits += 1;
+                }
+            }
+            let n = hits.max(1) as f32;
+            let alpha = hits as f32 / (SAMPLES * SAMPLES) as f32;
+            rgba.extend_from_slice(&[
+                (sum[0] / n).round() as u8,
+                (sum[1] / n).round() as u8,
+                (sum[2] / n).round() as u8,
+                (alpha * 255.).round() as u8,
+            ]);
         }
     }
     rust_glass::WindowIcon {
-        width: 64,
-        height: 64,
+        width: SIZE as u32,
+        height: SIZE as u32,
         rgba,
     }
 }

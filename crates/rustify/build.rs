@@ -53,8 +53,8 @@ fn main() {
     res.set("FileDescription", "Fourify");
     res.set("OriginalFilename", "Fourify.exe");
     res.set("InternalName", "Fourify");
-    res.set("CompanyName", "Fourify");
-    res.set("LegalCopyright", "MIT. Based on Rustify (c) 2026 Rustify contributors");
-    res.set("Comments", "Fourify - personal Spotify player");
+    res.set("CompanyName", "403 Developer Team");
+    res.set("LegalCopyright", "(c) 2026 403 Developer Team. MIT, based on Rustify (c) 2026 Rustify contributors");
+    res.set("Comments", "Fourify by 403 Developer Team");
     res.compile().expect("compile Windows resources");
 }

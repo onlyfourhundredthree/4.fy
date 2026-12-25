@@ -251,7 +251,7 @@ impl Locations {
                 }
             }
             key.set_string("DisplayName", "Fourify")?;
-            key.set_string("Publisher", "Fourify")?;
+            key.set_string("Publisher", "403 Developer Team")?;
             key.set_string("DisplayVersion", CURRENT_VERSION)?;
             key.set_string("InstallLocation", dir.to_string_lossy())?;
             key.set_string("DisplayIcon", format!("\"{}\",0", exe.display()))?;

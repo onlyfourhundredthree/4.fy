@@ -17,6 +17,7 @@ mod instance;
 #[cfg(feature = "lab")]
 mod lab;
 mod media;
+mod memory;
 mod mini;
 mod mixer;
 mod mix_ui;
@@ -471,6 +472,7 @@ impl App for Fourify {
         Some(Duration::from_millis(if self.desk.as_ref().is_some_and(Desk::remote_ab_active) { 125 } else { 400 }))
     }
     fn minimized_update(&mut self) {
+        memory::hidden_tick();
         self.poll_auth();
         self.sync_tray_visibility();
         if let Some(d) = &mut self.desk {
@@ -563,6 +565,7 @@ impl App for Fourify {
         }
     }
     fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
+        memory::shown();
         ctx.request_repaint_after(Duration::from_millis(400));
         if self.measure_display() {
             ctx.request_repaint()
