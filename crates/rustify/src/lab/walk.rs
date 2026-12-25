@@ -2598,6 +2598,7 @@ async fn discord_activity_in_settings() {
     for (size, tag) in [(SMALL, "small"), (NORMAL, "normal")] {
         let mut w = Walk::playing(size).await;
         w.desk().extra.discord = true;
+        w.desk().extra.discord_source = DiscordSource::Own;
         w.desk().v.own_presence = true;
         w.go(Route::Settings).await;
         w.scroll_to("Share listening activity", 200.).await;

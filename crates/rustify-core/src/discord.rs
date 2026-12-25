@@ -110,7 +110,6 @@ impl DiscordPresence {
 
 /// Public application registered for 4.fy's desktop Rich Presence.
 pub const DEFAULT_CLIENT_ID: &str = "1583970475883626640";
-const GITHUB_URL: &str = "https://github.com/Davidonchik/rustify";
 const RUSTIFY_LOGO: &str =
     "https://raw.githubusercontent.com/Davidonchik/rustify/v0.1.2/assets/rustify_logo.png";
 
@@ -207,10 +206,7 @@ fn activity_json(activity: &DiscordActivity, asset: Option<&str>) -> Value {
             assets["large_url"] = json!(url);
         }
     }
-    obj.insert(
-        "buttons".into(),
-        json!([{ "label": "GitHub", "url": GITHUB_URL }]),
-    );
+    // 4.fy: no GitHub button, like the Spotify card.
     obj.insert("assets".into(), assets);
     Value::Object(obj)
 }
@@ -881,10 +877,7 @@ mod tests {
         );
         assert!(json["assets"].get("small_image").is_none());
         assert!(json["assets"].get("large_text").is_none());
-        assert_eq!(
-            json["buttons"],
-            json!([{"label": "GitHub", "url": "https://github.com/Davidonchik/rustify"}])
-        );
+        assert!(json.get("buttons").is_none());
         assert_eq!(
             json["details_url"],
             "https://open.spotify.com/track/0123456789abcdefghijkL"
@@ -902,7 +895,7 @@ mod tests {
             ..track
         };
         let local = activity_json(&DiscordActivity::for_track(&local, 0, 0), None);
-        assert_eq!(local["buttons"], json["buttons"]);
+        assert!(local.get("buttons").is_none());
         assert!(local.get("details_url").is_none());
         assert!(local["assets"].get("large_url").is_none());
         assert_eq!(local["assets"]["large_image"], RUSTIFY_LOGO);
@@ -930,10 +923,7 @@ mod tests {
         let start = data["timestamps"]["start"].as_u64().unwrap();
         let end = data["timestamps"]["end"].as_u64().unwrap();
         assert!(matches!(end - start, 60 | 60_000));
-        assert_eq!(data["buttons"], json!(["GitHub"]));
-        if let Some(urls) = data["metadata"].get("button_urls") {
-            assert_eq!(urls, &json!([GITHUB_URL]));
-        }
+        assert!(data.get("buttons").is_none());
     }
 
     #[test]

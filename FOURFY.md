@@ -22,7 +22,7 @@ Bilinmeyen bir sunucuya veri gönderen kod bulunmadı. Program yalnızca şu dur
 Dikkat edilmesi gerekenler:
 - `crates/rustify-core/src/playplay/data/*.bin.gz` (~13 MB): Spotify'ın şifre çözme adımı için hazır veri dosyaları (SpotiRip-Lossless, CC BY-NC-SA 4.0). Yerel bir sanal makinede yorumlanıyorlar, doğrudan makine kodu olarak çalışmıyorlar. İçerikleri incelenemiyor.
 - Spotify Connect açıkken dinleme geçmişi ve durum bilgisi Spotify'a bildirilir (resmi uygulamada olduğu gibi). Ayarlar → Playback'ten kapatılabilir.
-- Discord Rich Presence orijinal projenin Discord uygulama kimliğini kullanır, bu yüzden Discord'da "Rustify" adı görünür. Kendi kimliğinizi kullanmak için `RUSTIFY_DISCORD_CLIENT_ID` ortam değişkenini ayarlayın.
+- Discord: varsayılan olarak resmi Spotify kartı gösterilir ("Spotify dinliyor"). Bunun için Discord → Ayarlar → Bağlantılar'dan Spotify hesabının bağlı ve "Spotify'ı durum olarak göster" seçeneğinin açık olması, 4.fy'de de Spotify Connect'in açık olması gerekir. Ayarlar'dan "4.fy" seçilirse orijinal projenin Discord uygulaması kullanılır ve Discord'da "Rustify" adı görünür. GitHub butonu kaldırıldı.
 - `assets/fonts` içindeki yazı tipleri Spotify'a ait. Kişisel kullanım dışında dağıtmayın.
 - Resmi olmayan bir istemci olduğu için Spotify hesabı kısıtlanabilir.
 

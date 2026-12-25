@@ -1829,7 +1829,7 @@ impl Desk {
         if self.extra.own_presence() {
             note(
                 ui,
-                tr("Uses the 4.fy Discord application. The GitHub button is visible to other viewers; Discord hides it from your own profile."),
+                "Uses the Discord application of the original Rustify project, so Discord shows the name Rustify. Choose Spotify above for the usual Spotify card.",
             );
         }
         if !searching { group(ui, tr("Storage")); }

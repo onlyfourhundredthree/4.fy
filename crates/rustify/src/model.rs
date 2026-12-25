@@ -371,9 +371,10 @@ pub enum CloseBehavior {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DiscordSource {
     /// 4.fy's own, sent to the Discord app on this computer.
-    #[default]
     Own,
     /// The one Discord gets from the Spotify account. Services like Lanyard read it too.
+    /// 4.fy: the default, so Discord shows the usual "Listening to Spotify" card.
+    #[default]
     Spotify,
 }
 /// How the library column shows what is saved.
@@ -1351,11 +1352,11 @@ mod tests {
     #[test]
     fn discord_shows_one_activity_at_a_time() {
         let mut e: Extras = serde_json::from_str("{\"discord\":true}").unwrap();
-        assert_eq!(e.discord_source, DiscordSource::Own);
-        assert!(e.own_presence() && e.private_session());
-        e.discord_source = DiscordSource::Spotify;
-        let mut e: Extras = serde_json::from_slice(&serde_json::to_vec(&e).unwrap()).unwrap();
+        assert_eq!(e.discord_source, DiscordSource::Spotify);
         assert!(!e.own_presence() && !e.private_session());
+        e.discord_source = DiscordSource::Own;
+        let mut e: Extras = serde_json::from_slice(&serde_json::to_vec(&e).unwrap()).unwrap();
+        assert!(e.own_presence() && e.private_session());
         e.discord = false;
         assert!(!e.own_presence() && e.private_session());
     }
