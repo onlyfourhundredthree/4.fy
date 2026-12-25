@@ -1303,10 +1303,17 @@ fn highlight_parts(line: &str) -> (Option<&str>, &str) {
     }
 }
 
+/// The major and minor version. RELEASE_NOTES.md describes a series (0.2, 0.3 ...): the patch
+/// releases that the Release workflow makes on its own update quietly.
+fn series(version: &str) -> (u32, u32) {
+    let ((major, minor, _), _, _) = parse_version(version);
+    (major, minor)
+}
+
 fn pending_news(dir: &Path, current: &str) -> bool {
     let path = dir.join("last-version");
     match fs::read_to_string(&path) {
-        Ok(old) => version_newer(current, &old),
+        Ok(old) => series(current) > series(&old),
         // Versions through 0.1.2 saved preferences but no version marker.
         Err(_) if dir.join("interface.json").is_file() || dir.join("prefs.json").is_file() => true,
         Err(_) => {
@@ -1493,15 +1500,19 @@ mod tests {
     fn news_once_after_upgrade_only() {
         let dir = std::env::temp_dir().join(format!("rustify-news-{}", unique_suffix()));
         assert!(!pending_news(&dir, "0.1.2"));
-        assert!(pending_news(&dir, "0.1.3"));
+        // A patch release updates quietly; a new series shows its notes.
+        assert!(!pending_news(&dir, "0.1.3"));
+        assert!(pending_news(&dir, "0.2.0"));
+        assert!(pending_news(&dir, "0.2.4"));
         assert_eq!(
             fs::read_to_string(dir.join("last-version")).unwrap(),
             "0.1.2"
         );
-        remember_version(&dir, "0.1.3");
-        assert!(!pending_news(&dir, "0.1.3"));
+        remember_version(&dir, "0.2.4");
+        assert!(!pending_news(&dir, "0.2.4"));
+        assert!(!pending_news(&dir, "0.2.9"));
         assert!(!pending_news(&dir, "0.1.2"));
-        assert!(!pending_news(&dir, "0.1.3"));
+        assert!(pending_news(&dir, "1.0.0"));
         fs::remove_file(dir.join("last-version")).unwrap();
         fs::write(dir.join("interface.json"), "{}").unwrap();
         assert!(pending_news(&dir, CURRENT_VERSION));

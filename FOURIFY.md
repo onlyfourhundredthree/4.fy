@@ -20,10 +20,18 @@
 - Linux/macOS paketleme dosyaları kaldırıldı; sürümler yalnızca Windows için çıkıyor.
 
 ## Yeni sürüm çıkarmak
-1. `Cargo.toml` içindeki `version` değerini artır (örneğin `0.2.1`). `RELEASE_NOTES.md` dosyasının ilk satırını `# Fourify 0.2.1` yap ve "What’s new" altındaki 1-3 maddeyi güncelle.
-2. Commit at ve gönder (push).
-3. GitHub'da Actions → Release → Run workflow.
-4. Birkaç dakika sonra sürüm Releases sayfasında yayınlanır. Açık olan Fourify uygulamaları güncellemeyi bir sonraki kontrolde görür.
+Sürümler kendiliğinden çıkar (`.github/workflows/release.yml`, sürümü `scripts/release-plan.sh` hesaplar):
+- `main`'e push edilince önce Test çalışır. Testler geçerse Release son sürümden bu yana uygulamaya giren bir şeyin değişip değişmediğine bakar. Değiştiyse bir sonraki yama sürümünü yayınlar: 0.2.0, 0.2.1, 0.2.2...
+- Sadece README, CONTRIBUTING, FOURIFY.md, LICENSE, `scripts/`, `.github/` ya da galeri temaları değiştiyse sürüm çıkmaz. Uygulamaya gömülü temalar (`spotify.css`, `liquid-glass.css`) sayılır.
+- Hesaplanan sürüm repoya geri yazılmaz. `Cargo.toml` serinin başladığı sürümde kalır, GitHub Desktop'ta pull gerekmez.
+- Yama sürümlerinin notları commit mesajlarından yazılır. Uygulama bunlarda "Yenilikler" ekranını açmaz, sessizce güncellenir.
+- Test ve derleme birkaç dakika sürer. Sonra sürüm Releases sayfasında yayınlanır, açık olan Fourify uygulamaları onu bir sonraki kontrolde görür.
+
+Yeni bir seri (örneğin 0.3.0) için:
+1. `Cargo.toml` içindeki `version` değerini `0.3.0` yap. `RELEASE_NOTES.md` dosyasının ilk satırını `# Fourify 0.3.0` yap ve "What’s new" altındaki 1-3 maddeyi yaz.
+2. Commit at ve push et. Bu sürüm `RELEASE_NOTES.md` ile yayınlanır ve uygulama güncellendikten sonra bu maddeleri bir kez gösterir.
+
+Actions → Release → Run workflow: `main`'i hemen yayınlar (bir şey değişmemiş olsa da), ya da `main`'in sürümü zaten varsa onu yeniden yayınlar.
 
 ## Güvenlik incelemesi (25.12.2026)
 Uygulamanın bağlandığı adresler:

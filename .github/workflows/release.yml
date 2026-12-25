@@ -1,20 +1,25 @@
 name: Release
 
-# Builds Fourify for Windows from this repository's source and publishes a GitHub release.
-# The in-app updater downloads Fourify-<version>-windows-x86_64.exe from the latest release
-# and checks it against SHA256SUMS.txt.
+# Builds Fourify for Windows and publishes it as a GitHub release. The in-app updater downloads
+# Fourify-<version>-windows-x86_64.exe from the latest release and checks it against SHA256SUMS.txt.
 #
-# Every push to main checks whether the version in Cargo.toml has a release yet, and makes one
-# when it has not. So to release: raise `version` in Cargo.toml and the heading of
-# RELEASE_NOTES.md, then push. Running it from the Actions tab, or pushing a tag v<version>,
-# publishes that version again.
+# It runs after the Test workflow passed on a push to main. When something that goes into the
+# app changed since the last release, it publishes the next patch version on its own: 0.2.0,
+# 0.2.1, 0.2.2 ... Changes to only the docs, the gallery themes, the scripts or the workflows
+# release nothing. scripts/release-plan.sh works the version out; it is never committed back,
+# so Cargo.toml keeps the version its series started at.
+#
+# For a new series, set `version` in Cargo.toml (say 0.3.0) and write RELEASE_NOTES.md for it,
+# with `# Fourify 0.3.0` as its first line. That release carries those notes, and the app shows
+# them once after updating. Patch releases list their commits and update quietly.
+#
+# Running it from the Actions tab releases main at once, or publishes its release again.
 
 on:
-  push:
-    branches:
-      - main
-    tags:
-      - "v*"
+  workflow_run:
+    workflows: [Test]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -27,58 +32,83 @@ concurrency:
 
 jobs:
   check:
-    name: Is this version released?
+    name: What to release
+    # Only tests that passed on a push to this repository's main lead to a release.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.meta.outputs.version }}
-      tag: ${{ steps.meta.outputs.tag }}
-      needed: ${{ steps.meta.outputs.needed }}
+      sha: ${{ steps.plan.outputs.sha }}
+      base: ${{ steps.plan.outputs.base }}
+      version: ${{ steps.plan.outputs.version }}
+      previous: ${{ steps.plan.outputs.previous }}
+      series: ${{ steps.plan.outputs.series }}
+      needed: ${{ steps.plan.outputs.needed }}
     steps:
       - uses: actions/checkout@v4
-      - name: Read version
-        id: meta
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          # Every commit and tag, to compare with the last release.
+          fetch-depth: 0
+      - name: Work out the version
+        id: plan
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1 | tr -d '\r')
-          if [ -z "$version" ]; then
-            echo "::error::No version in Cargo.toml"
-            exit 1
-          fi
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
-            exit 1
-          fi
-          needed=true
-          # A push to main releases only a version that is not out yet.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = branch ] \
-            && gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            needed=false
-            echo "v$version is already released; nothing to do."
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+          EVENT: ${{ github.event_name == 'workflow_dispatch' && 'workflow_dispatch' || 'push' }}
+        run: bash scripts/release-plan.sh
 
   release:
-    name: Build and publish
+    name: Build and publish ${{ needs.check.outputs.version }}
     needs: check
     if: needs.check.outputs.needed == 'true'
     runs-on: windows-latest
+    env:
+      SHA: ${{ needs.check.outputs.sha }}
+      BASE: ${{ needs.check.outputs.base }}
+      VERSION: ${{ needs.check.outputs.version }}
+      PREVIOUS: ${{ needs.check.outputs.previous }}
+      SERIES: ${{ needs.check.outputs.series }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
       - name: Check the release notes
         shell: pwsh
         run: |
-          $version = '${{ needs.check.outputs.version }}'
-          $first = (Get-Content RELEASE_NOTES.md -TotalCount 1)
-          if ($first -ne "# Fourify $version") {
-            Write-Error "RELEASE_NOTES.md must start with '# Fourify $version'"
+          $first = Get-Content RELEASE_NOTES.md -TotalCount 1
+          if ($first -ne "# Fourify $env:BASE") {
+            Write-Error "RELEASE_NOTES.md must start with '# Fourify $env:BASE', the version in Cargo.toml"
             exit 1
           }
+
+      - name: Set the version
+        if: env.VERSION != env.BASE
+        shell: pwsh
+        run: |
+          function Get-Crates($version) {
+            (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+              Where-Object version -eq $version | ForEach-Object name
+          }
+          $old = [regex]::Escape($env:BASE)
+          $before = @(Get-Crates $env:BASE)
+          $toml = [IO.File]::ReadAllText("$PWD/Cargo.toml")
+          $toml = ([regex]"(?m)^version = `"$old`"").Replace($toml, "version = `"$env:VERSION`"", 1)
+          [IO.File]::WriteAllText("$PWD/Cargo.toml", $toml)
+          # The crates that take the workspace version have it in Cargo.lock too.
+          $crates = @(Get-Crates $env:VERSION | Where-Object { $_ -in $before })
+          if ($crates.Count -eq 0) { Write-Error "No crate takes the version from Cargo.toml"; exit 1 }
+          $lock = [IO.File]::ReadAllText("$PWD/Cargo.lock")
+          foreach ($crate in $crates) {
+            $lock = $lock -replace "(name = `"$([regex]::Escape($crate))`"\r?\nversion = )`"$old`"", "`${1}`"$env:VERSION`""
+          }
+          [IO.File]::WriteAllText("$PWD/Cargo.lock", $lock)
+          "Version $env:VERSION for: $($crates -join ', ')"
 
       - name: Build
         run: cargo build --locked --release -p rustify
@@ -86,10 +116,9 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $version = '${{ needs.check.outputs.version }}'
           New-Item -ItemType Directory -Force dist | Out-Null
-          $portable = "dist/Fourify-$version-windows-x86_64.exe"
-          $setup = "dist/Fourify-$version-windows-x86_64-Setup.exe"
+          $portable = "dist/Fourify-$env:VERSION-windows-x86_64.exe"
+          $setup = "dist/Fourify-$env:VERSION-windows-x86_64-Setup.exe"
           Copy-Item target/release/Fourify.exe $portable
           Copy-Item $portable $setup
           # Setup removes this trailer when it installs. Same text as TRAILER in setup/install.rs.
@@ -101,19 +130,41 @@ jobs:
           Get-Content SHA256SUMS.txt
           Pop-Location
 
+      - name: Write the notes
+        shell: pwsh
+        run: |
+          $notes = "$env:RUNNER_TEMP/notes.md"
+          if ($env:SERIES -eq 'true') {
+            Copy-Item RELEASE_NOTES.md $notes
+          } else {
+            # Commit messages may hold any letters.
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
+            $commits = git log --no-merges --format='- %s' "$env:PREVIOUS..$env:SHA"
+            $text = @(
+              "# Fourify $env:VERSION", '',
+              "Fourify $($env:PREVIOUS.TrimStart('v')) sürümünden bu yana:", ''
+            ) + $commits + @(
+              '', "**Tüm değişiklikler:** $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/compare/$env:PREVIOUS...v$env:VERSION"
+            )
+            $text | Set-Content $notes -Encoding utf8
+          }
+          Get-Content $notes
+
       - name: Publish GitHub release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = '${{ needs.check.outputs.tag }}'
-          $title = "Fourify ${{ needs.check.outputs.version }}"
+          $tag = "v$env:VERSION"
+          $title = "Fourify $env:VERSION"
+          $notes = "$env:RUNNER_TEMP/notes.md"
           $assets = Get-ChildItem dist/* | ForEach-Object FullName
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release edit $tag --repo $env:GITHUB_REPOSITORY --title $title --notes-file RELEASE_NOTES.md --latest
+            gh release edit $tag --repo $env:GITHUB_REPOSITORY --title $title --notes-file $notes --draft=false --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             gh release upload $tag @assets --clobber --repo $env:GITHUB_REPOSITORY
           } else {
-            gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title $title --notes-file RELEASE_NOTES.md --latest
+            gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:SHA --title $title --notes-file $notes --latest
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
