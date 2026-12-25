@@ -33,7 +33,4 @@ cargo build --release -p rustify
 Çıktı: `target\release\4fy.exe`
 
 ## Orijinal projeden güncelleme almak
-```powershell
-git pull
-```
-Çakışma olursa `git diff` ile değişen kısımları gözden geçirip yeniden derleyin.
+Bu repo orijinal projenin geçmişini taşımıyor, `git pull` ile güncelleme gelmez. Spotify bir şeyi bozduğunda orijinal projede ilgili düzeltmeyi bulun (https://github.com/Davidonchik/rustify/commits) ve o değişikliği buraya elle taşıyın.
