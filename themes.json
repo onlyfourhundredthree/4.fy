@@ -1,0 +1,108 @@
+{
+ "format": 1,
+ "themes": [
+  {
+   "id": "catppuccin-mocha",
+   "css": "/**\n * @name Catppuccin Mocha\n * @author onlyfourhundredthree\n * @description Soft pastels on a dark violet, after the Mocha palette of Catppuccin. Easy on the eyes through a long evening.\n * @version 1.0.0\n */\n:root {\n  --bg-top: #181825;\n  --bg-bottom: #11111b;\n  --bg-glow: rgba(203, 166, 247, 0.2);\n\n  --accent: #cba6f7;\n  --text: #cdd6f4;\n  --muted: #a6adc8;\n  --faint: #7f849c;\n  --ink: #11111b;\n\n  --surface-bg: rgba(69, 71, 90, 0.5);\n  --surface-border: rgba(205, 214, 244, 0.08);\n\n  --button-active-bg: #cba6f7;\n  --button-active-color: #11111b;\n  --play-bg: #cba6f7;\n  --play-color: #11111b;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-25"
+  },
+  {
+   "id": "deep-sea",
+   "css": "/**\n * @name Deep Sea\n * @author onlyfourhundredthree\n * @description Teal light from far above. For ambient, dub and everything that moves slowly.\n * @version 1.0.0\n */\n:root {\n  --bg-top: #062a3c;\n  --bg-bottom: #030f1a;\n  --bg-glow: rgba(60, 220, 210, 0.2);\n\n  --accent: #4fe0d0;\n  --text: #e6fbff;\n  --muted: #9cc3cd;\n  --faint: #6d949f;\n  --ink: #04202c;\n\n  --surface-bg: rgba(120, 215, 230, 0.1);\n  --surface-border: rgba(170, 235, 245, 0.12);\n\n  --button-active-bg: #4fe0d0;\n  --button-active-color: #04202c;\n  --play-bg: #4fe0d0;\n  --play-color: #04202c;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-25"
+  },
+  {
+   "id": "dracula",
+   "css": "/**\n * @name Dracula\n * @author onlyfourhundredthree\n * @description Purple nights with a green play button, after the Dracula palette that many know from their editor.\n * @version 1.0.0\n */\n:root {\n  --bg-top: #282a36;\n  --bg-bottom: #1b1c25;\n  --bg-glow: rgba(189, 147, 249, 0.2);\n\n  --accent: #bd93f9;\n  --text: #f8f8f2;\n  --muted: #b4b9d2;\n  --faint: #8088b0;\n  --ink: #1b1c25;\n\n  --surface-bg: rgba(68, 71, 90, 0.6);\n  --surface-border: rgba(248, 248, 242, 0.08);\n\n  --button-active-bg: #bd93f9;\n  --button-active-color: #1b1c25;\n  --play-bg: #50fa7b;\n  --play-color: #1b1c25;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-25"
+  },
+  {
+   "id": "ember",
+   "css": "/**\n * @name Ember\n * @author onlyfourhundredthree\n * @description The last glow of a fire: orange on nearly black, with a little of the cover behind it.\n * @version 1.0.0\n */\n:root {\n  --bg-top: #2b1512;\n  --bg-bottom: #120808;\n  --bg-glow: rgba(255, 110, 60, 0.3);\n  --wallpaper-opacity: 0.08;\n\n  --accent: #ff9b6a;\n  --text: #fff1ea;\n  --muted: #d1aea1;\n  --faint: #9c7b70;\n  --ink: #1d0d0a;\n\n  --surface-bg: rgba(255, 170, 130, 0.1);\n  --surface-border: rgba(255, 200, 175, 0.12);\n\n  --button-active-bg: #ff8a55;\n  --button-active-color: #1d0d0a;\n  --play-bg: #ffb48f;\n  --play-color: #1d0d0a;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-25"
+  },
+  {
+   "id": "everforest",
+   "css": "/**\n * @name Everforest\n * @author onlyfourhundredthree\n * @description Green and easy on the eyes, after the Everforest palette. Like a walk after rain.\n * @version 1.0.0\n */\n:root {\n  --bg-top: #2d353b;\n  --bg-bottom: #232a2e;\n  --bg-glow: rgba(167, 192, 128, 0.14);\n\n  --accent: #a7c080;\n  --text: #d3c6aa;\n  --muted: #a9b1a4;\n  --faint: #859289;\n  --ink: #232a2e;\n\n  --surface-bg: rgba(79, 88, 94, 0.5);\n  --surface-border: rgba(211, 198, 170, 0.08);\n\n  --button-active-bg: #a7c080;\n  --button-active-color: #232a2e;\n  --play-bg: #a7c080;\n  --play-color: #232a2e;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-25"
+  },
+  {
+   "id": "gruvbox",
+   "css": "/**\n * @name Gruvbox\n * @author onlyfourhundredthree\n * @description Warm and worn, like an old record sleeve. After the Gruvbox palette.\n * @version 1.0.0\n */\n:root {\n  --bg-top: #282828;\n  --bg-bottom: #1d2021;\n  --bg-glow: rgba(254, 128, 25, 0.16);\n\n  --accent: #fabd2f;\n  --text: #ebdbb2;\n  --muted: #bdae93;\n  --faint: #928374;\n  --ink: #1d2021;\n\n  --surface-bg: rgba(80, 73, 69, 0.5);\n  --surface-border: rgba(235, 219, 178, 0.08);\n\n  --button-active-bg: #fabd2f;\n  --button-active-color: #1d2021;\n  --play-bg: #fe8019;\n  --play-color: #1d2021;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-25"
+  },
+  {
+   "id": "liquid-glass",
+   "css": "/**\n * @name Liquid Glass\n * @author onlyfourhundredthree\n * @description Panels of clear glass float over the cover of the song, bend the light at their edges and take on its colors.\n * @version 1.0.0\n * @base glass\n */\n:root {\n  --radius: 26px;\n  --button-radius: 24px;\n  --cover-radius: 8px;\n  --gap: 12px;\n  --library-width: 304px;\n  --row-height: 48px;\n  --cover-size: 155px;\n  --cover-space: 18px;\n\n  --blur: 28px;\n  --glass-tint: 0.22;\n  --refraction: 1;\n  --edge-light: 1;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-25",
+   "pictures": [
+    "pictures/liquid-glass/1.jpg?c13678a9",
+    "pictures/liquid-glass/2.jpg?d9b77583",
+    "pictures/liquid-glass/3.jpg?8c326cb2",
+    "pictures/liquid-glass/4.jpg?7e81bb7b"
+   ]
+  },
+  {
+   "id": "nord",
+   "css": "/**\n * @name Nord\n * @author onlyfourhundredthree\n * @description Cold blues of the far north, after the Nord palette. Calm and clear.\n * @version 1.0.0\n */\n:root {\n  --bg-top: #2e3440;\n  --bg-bottom: #242933;\n  --bg-glow: rgba(136, 192, 208, 0.16);\n\n  --accent: #88c0d0;\n  --text: #eceff4;\n  --muted: #b8c2d3;\n  --faint: #8b97ab;\n  --ink: #2e3440;\n\n  --surface-bg: rgba(76, 86, 106, 0.45);\n  --surface-border: rgba(216, 222, 233, 0.08);\n\n  --button-active-bg: #88c0d0;\n  --button-active-color: #2e3440;\n  --play-bg: #88c0d0;\n  --play-color: #2e3440;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-25"
+  },
+  {
+   "id": "rose-pine",
+   "css": "/**\n * @name Rosé Pine\n * @author onlyfourhundredthree\n * @description Muted rose and pine for quiet evenings, after the Rosé Pine palette.\n * @version 1.0.0\n */\n:root {\n  --bg-top: #1f1d2e;\n  --bg-bottom: #191724;\n  --bg-glow: rgba(235, 111, 146, 0.16);\n\n  --accent: #ebbcba;\n  --text: #e0def4;\n  --muted: #a5a1bf;\n  --faint: #7c7894;\n  --ink: #191724;\n\n  --surface-bg: rgba(64, 61, 82, 0.55);\n  --surface-border: rgba(224, 222, 244, 0.08);\n\n  --button-active-bg: #ebbcba;\n  --button-active-color: #191724;\n  --play-bg: #eb6f92;\n  --play-color: #191724;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-25"
+  },
+  {
+   "id": "sakura",
+   "css": "/**\n * @name Sakura\n * @author onlyfourhundredthree\n * @description Pink petals on a plum sky, with a little of the cover behind them.\n * @version 1.0.0\n */\n:root {\n  --bg-top: #3a1d33;\n  --bg-bottom: #180c18;\n  --bg-glow: rgba(255, 150, 195, 0.26);\n  --wallpaper-opacity: 0.08;\n\n  --accent: #ffa6c9;\n  --text: #fff0f6;\n  --muted: #d6aec2;\n  --faint: #a07c90;\n  --ink: #2a1024;\n\n  --surface-bg: rgba(255, 180, 210, 0.1);\n  --surface-border: rgba(255, 210, 228, 0.12);\n\n  --button-active-bg: #ff9cc3;\n  --button-active-color: #2a1024;\n  --play-bg: #ffc4da;\n  --play-color: #2a1024;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-25"
+  },
+  {
+   "id": "spotify",
+   "css": "/**\n * @name Spotify\n * @author onlyfourhundredthree\n * @description Looks like the desktop app of Spotify: flat panels on black, green where something is on, and everything in the place you know. Lightest on the graphics card.\n * @version 1.0.0\n * @base spotify\n */\n:root {\n  --radius: 8px;\n  --button-radius: 24px;\n  --cover-radius: 6px;\n  --gap: 8px;\n  --library-width: 320px;\n  --row-height: 50px;\n  --cover-size: 155px;\n  --cover-space: 20px;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-25",
+   "pictures": [
+    "pictures/spotify/1.jpg?cc38a903",
+    "pictures/spotify/2.jpg?4f75b60d",
+    "pictures/spotify/3.jpg?e04c8e8c",
+    "pictures/spotify/4.jpg?1f2c86b7"
+   ]
+  },
+  {
+   "id": "tokyo-night",
+   "css": "/**\n * @name Tokyo Night\n * @author onlyfourhundredthree\n * @description City lights after the last train: blue and violet on a deep night, after the Tokyo Night palette.\n * @version 1.0.0\n */\n:root {\n  --bg-top: #1a1b26;\n  --bg-bottom: #13141c;\n  --bg-glow: rgba(122, 162, 247, 0.2);\n\n  --accent: #7aa2f7;\n  --text: #c0caf5;\n  --muted: #9aa5ce;\n  --faint: #737aa2;\n  --ink: #13141c;\n\n  --surface-bg: rgba(59, 66, 97, 0.5);\n  --surface-border: rgba(192, 202, 245, 0.08);\n\n  --button-active-bg: #7aa2f7;\n  --button-active-color: #13141c;\n  --play-bg: #bb9af7;\n  --play-color: #13141c;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-25"
+  },
+  {
+   "id": "true-black",
+   "css": "/**\n * @name True Black\n * @author onlyfourhundredthree\n * @description Nothing but black and white, for OLED screens and for people who want to see the covers and nothing else.\n * @version 1.0.0\n */\n:root {\n  --bg-top: #000000;\n  --bg-bottom: #000000;\n  --bg-glow: transparent;\n  --glass-tint: 0.1;\n\n  --accent: #ffffff;\n  --text: #f4f4f4;\n  --muted: #a6a6a6;\n  --faint: #7d7d7d;\n  --ink: #000000;\n\n  --surface-bg: rgba(255, 255, 255, 0.07);\n  --surface-border: rgba(255, 255, 255, 0.1);\n\n  --button-active-bg: #ffffff;\n  --button-active-color: #000000;\n  --play-bg: #ffffff;\n  --play-color: #000000;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-25"
+  }
+ ]
+}
