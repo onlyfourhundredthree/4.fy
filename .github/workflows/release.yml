@@ -4,11 +4,15 @@ name: Release
 # The in-app updater downloads Fourify-<version>-windows-x86_64.exe from the latest release
 # and checks it against SHA256SUMS.txt.
 #
-# To release: raise `version` in Cargo.toml (and the heading of RELEASE_NOTES.md), push,
-# then run this workflow from the Actions tab, or push a tag v<version>.
+# Every push to main checks whether the version in Cargo.toml has a release yet, and makes one
+# when it has not. So to release: raise `version` in Cargo.toml and the heading of
+# RELEASE_NOTES.md, then push. Running it from the Actions tab, or pushing a tag v<version>,
+# publishes that version again.
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -16,30 +20,65 @@ on:
 permissions:
   contents: write
 
+# One release at a time, and never one cut off halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  check:
+    name: Is this version released?
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      needed: ${{ steps.meta.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1 | tr -d '\r')
+          if [ -z "$version" ]; then
+            echo "::error::No version in Cargo.toml"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          needed=true
+          # A push to main releases only a version that is not out yet.
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = branch ] \
+            && gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            needed=false
+            echo "v$version is already released; nothing to do."
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
   release:
+    name: Build and publish
+    needs: check
+    if: needs.check.outputs.needed == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      - name: Read version
-        id: meta
+      - name: Check the release notes
         shell: pwsh
         run: |
-          $version = (Select-String '^version = "([^"]+)"' Cargo.toml).Matches[0].Groups[1].Value
-          if ($env:GITHUB_REF -like 'refs/tags/*' -and $env:GITHUB_REF_NAME -ne "v$version") {
-            Write-Error "Tag $env:GITHUB_REF_NAME does not match version $version in Cargo.toml"
-            exit 1
-          }
+          $version = '${{ needs.check.outputs.version }}'
           $first = (Get-Content RELEASE_NOTES.md -TotalCount 1)
           if ($first -ne "# Fourify $version") {
             Write-Error "RELEASE_NOTES.md must start with '# Fourify $version'"
             exit 1
           }
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "tag=v$version" >> $env:GITHUB_OUTPUT
 
       - name: Build
         run: cargo build --locked --release -p rustify
@@ -47,7 +86,7 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $version = '${{ steps.meta.outputs.version }}'
+          $version = '${{ needs.check.outputs.version }}'
           New-Item -ItemType Directory -Force dist | Out-Null
           $portable = "dist/Fourify-$version-windows-x86_64.exe"
           $setup = "dist/Fourify-$version-windows-x86_64-Setup.exe"
@@ -67,8 +106,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = '${{ steps.meta.outputs.tag }}'
-          $title = "Fourify ${{ steps.meta.outputs.version }}"
+          $tag = '${{ needs.check.outputs.tag }}'
+          $title = "Fourify ${{ needs.check.outputs.version }}"
           $assets = Get-ChildItem dist/* | ForEach-Object FullName
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) {
