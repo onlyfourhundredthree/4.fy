@@ -172,24 +172,30 @@ pub fn welcome_header(ui: &mut Ui, title: &str, subtitle: &str, t: f32, busy: bo
             vec2(0.2, 1.),
         );
     }
-    fourify_mark(&mut p, area.center(), 58.);
     drop(p);
+    fourify_mark(ui, area.center(), 58.);
     center(ui, sub(a, 0., 66., w, 38.), title, 30., Weight::Bold, WHITE);
     center(ui, sub(a, 0., 105., w, 24.), subtitle, 14., Weight::Medium, MUTED);
 }
 
-/// The Fourify mark, `size` points wide: the same geometry as `assets/fourify_logo.svg`.
-pub fn fourify_mark(p: &mut Painter<'_>, center: Vec2, size: f32) {
-    let k = size / 512.;
-    let at = |x: f32, y: f32| center + vec2((x - 256.) * k, (y - 256.) * k);
-    let square = Rect::from_center_size(center, vec2(size, size));
-    p.gradient(square, 116. * k, Color::hex(0xff4d4d), Color::hex(0x8b0a1a), vec2(1., 1.));
-    let white = Color::hex(0xffffff);
-    let stroke = 62. * k;
-    p.line(at(300., 128.), at(136., 312.), stroke, white);
-    p.line(at(136., 312.), at(372., 312.), stroke, white);
-    p.line(at(300., 128.), at(300., 392.), stroke, white);
-    p.fill(Rect::from_center_size(at(406., 392.), vec2(64. * k, 64. * k)), Corner::Capsule, Color::hex(0xfbbf24));
+/// The logo in `assets/fourify_logo_256.png`, built into the program.
+pub const LOGO_PNG: &[u8] = include_bytes!("../../../assets/fourify_logo_256.png");
+
+/// The Fourify logo, `size` points wide, from [`LOGO_PNG`]. It is uploaded once and kept as long as
+/// something draws it.
+pub fn fourify_mark(ui: &mut Ui, center: Vec2, size: f32) {
+    let key = Id::new("fourify-logo");
+    let logo = match ui.ctx.try_get::<ImageId>(key) {
+        Some(id) => id,
+        None => {
+            let Ok(img) = image::load_from_memory(LOGO_PNG) else { return };
+            let img = img.into_rgba8();
+            let id = ui.ctx.add_image(img.width(), img.height(), img.into_raw());
+            ui.ctx.set(key, id);
+            id
+        }
+    };
+    ui.painter().image(Rect::from_center_size(center, vec2(size, size)), 0., logo, UV, Color::WHITE);
 }
 
 pub fn row(ui: &mut Ui, h: f32) -> Rect {

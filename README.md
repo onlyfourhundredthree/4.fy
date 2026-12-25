@@ -1,8 +1,6 @@
-<p align="center">
-  <img src="assets/fourify_logo.png" width="112" alt="Fourify logosu">
-</p>
-
-<h1 align="center">Fourify</h1>
+<h1 align="center">
+  <img src="assets/logo_wordmark.png" width="360" alt="Fourify">
+</h1>
 
 <p align="center">
   <strong>Az RAM kullanan, Rust ile yazılmış yerel (native) bir Spotify oynatıcısı.</strong><br>

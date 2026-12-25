@@ -4,7 +4,12 @@
 
 ## Orijinalden farklar
 - Görünen ad her yerde **Fourify**: pencere başlığı, tepsi, kurulum, Spotify Connect cihaz adı, çeviriler.
-- Program dosyası `Fourify.exe`. Windows simgesi `assets/fourify.ico`. Pencere, görev çubuğu ve tepsi simgesi ile karşılama ekranındaki logo kodda çiziliyor (`chrome::app_icon`, `ui_kit::fourify_mark`), `assets/fourify_logo.svg` ile aynı geometride.
+- Program dosyası `Fourify.exe`. Logolar `assets` klasöründe:
+  - `fourify.ico`: exe simgesi (derlemede gömülür).
+  - `fourify_logo_256.png`: pencere, görev çubuğu, tepsi, karşılama ekranı ve başlık şeridi (`chrome::app_icon`, `ui_kit::fourify_mark`); Discord kartındaki yedek resim de bu dosyanın GitHub adresi.
+  - `fourify_logo.png`, `fourify_logo.svg`: büyük logo.
+  - `logo_wordmark.png`, `fourify_wordmark.svg`: logo ve yanında "Fourify" yazısı (README başlığı).
+  - Logoyu değiştirmek için dosyayı aynı adla değiştirip yeniden derlemek yeter.
 - Uygulama Türkçe açılır (`i18n/tr_a.json`, `i18n/tr_b.json`). Diğer diller Ayarlar'dan seçilebilir.
 - Yazar bilgisi her yerde **403 Developer Team**: Cargo, Windows dosya özellikleri, "Yüklü uygulamalar" kaydı, LICENSE. MIT gereği orijinal telif satırı LICENSE'ta duruyor.
 - Veriler `%LOCALAPPDATA%\fourify` klasöründe tutulur. Orijinal Rustify ile ayar ya da oturum paylaşılmaz.
