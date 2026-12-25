@@ -28,6 +28,8 @@ pub struct DiscordActivity {
     link: Option<String>,
     /// The album, which Discord shows over the cover, like the Spotify card.
     album: Option<String>,
+    /// The words on a button that opens the track on Spotify. Discord shows it to others only.
+    button: Option<String>,
 }
 
 impl DiscordActivity {
@@ -79,8 +81,30 @@ impl DiscordActivity {
                 .filter(|name| !name.is_empty()),
             cover,
             link,
+            button: None,
         }
     }
+
+    /// Adds a button with these words that opens the track on Spotify, when it has a public link.
+    pub fn with_button(mut self, label: &str) -> Self {
+        self.button = button_label(label);
+        self
+    }
+}
+
+/// Discord takes a button label of 1 to 32 units of UTF-16.
+fn button_label(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut len = 0;
+    for ch in s.trim().chars() {
+        len += ch.len_utf16();
+        if len > 32 {
+            break;
+        }
+        out.push(ch);
+    }
+    let out = out.trim_end();
+    (!out.is_empty()).then(|| out.to_owned())
 }
 
 // Never turn local paths, private playlist URIs or DJ requests into public links.
@@ -216,8 +240,11 @@ fn activity_json(activity: &DiscordActivity, asset: Option<&str>) -> Value {
         if activity.cover.is_some() {
             assets["large_url"] = json!(url);
         }
+        // Like "Play on Spotify" on the Spotify card. Fourify has no GitHub button.
+        if let Some(label) = &activity.button {
+            obj.insert("buttons".into(), json!([{ "label": label, "url": url }]));
+        }
     }
-    // Fourify: no GitHub button, like the Spotify card.
     obj.insert("assets".into(), assets);
     Value::Object(obj)
 }
@@ -894,6 +921,18 @@ mod tests {
             "https://open.spotify.com/track/0123456789abcdefghijkL"
         );
         assert_eq!(json["assets"]["large_url"], json["details_url"]);
+        let with_button = activity_json(&activity.clone().with_button(" Spotify'da çal "), None);
+        assert_eq!(
+            with_button["buttons"],
+            json!([{ "label": "Spotify'da çal", "url": json["details_url"] }])
+        );
+        assert_eq!(button_label(&"x".repeat(40)).unwrap().len(), 32);
+        assert_eq!(button_label(&"ç".repeat(40)).unwrap().chars().count(), 32);
+        assert_eq!(button_label("   "), None);
+        assert_eq!(
+            activity_json(&activity.clone().with_button(""), None).get("buttons"),
+            None
+        );
         assert_eq!(
             activity.end_timestamp.unwrap() - activity.start_timestamp.unwrap(),
             180
@@ -905,7 +944,8 @@ mod tests {
             uri: "spotify:local:private".into(),
             ..track
         };
-        let local = activity_json(&DiscordActivity::for_track(&local, 0, 0), None);
+        // No public link, no button.
+        let local = activity_json(&DiscordActivity::for_track(&local, 0, 0).with_button("Play"), None);
         assert!(local.get("buttons").is_none());
         assert!(local.get("details_url").is_none());
         assert!(local["assets"].get("large_url").is_none());
@@ -924,6 +964,7 @@ mod tests {
         let mut activity = DiscordActivity::now("Fourify", "Rich Presence");
         activity.end_timestamp = activity.start_timestamp.map(|s| s + 60);
         activity.link = Some("https://open.spotify.com/".into());
+        activity = activity.with_button("Play on Spotify");
         let reply = send_activity(&mut pipe, pid(), Some(&activity), None, &mut nonce);
         let cleared = send_activity(&mut pipe, pid(), None, None, &mut nonce);
         let data = &reply.expect("SET_ACTIVITY rejected")["data"];
@@ -934,7 +975,7 @@ mod tests {
         let start = data["timestamps"]["start"].as_u64().unwrap();
         let end = data["timestamps"]["end"].as_u64().unwrap();
         assert!(matches!(end - start, 60 | 60_000));
-        assert!(data.get("buttons").is_none());
+        assert_eq!(data["buttons"].as_array().map(Vec::len), Some(1), "{data}");
     }
 
     #[test]

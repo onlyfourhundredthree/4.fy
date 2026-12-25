@@ -1810,14 +1810,18 @@ impl Desk {
                 }
             }
         }
+        let own_status;
         note(
             ui,
             if self.extra.own_presence() {
-                match &self.presence {
+                let status = match &self.presence {
                     Some(_) if self.v.last_presence.is_none() => tr("Ready to share when you play music."),
                     Some(p) if p.connected() => tr("Discord accepted your listening activity."),
                     _ => tr("Waiting for the Discord desktop app."),
-                }
+                };
+                let button = tr("Others see a Play on Spotify button on your card; Discord hides it from your own profile.");
+                own_status = format!("{status} {button}");
+                &own_status
             } else if !self.extra.discord {
                 tr("Sharing is off.")
             } else if self.extra.no_connect {

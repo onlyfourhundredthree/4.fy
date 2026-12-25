@@ -1420,7 +1420,10 @@ impl Desk {
             } else {
                 t.duration_ms
             };
-            p.set(discord::DiscordActivity::for_track(t, a.position_ms, duration));
+            p.set(
+                discord::DiscordActivity::for_track(t, a.position_ms, duration)
+                    .with_button(tr("Play on Spotify")),
+            );
         } else if self.v.last_presence.take().is_some() {
             p.clear()
         }
