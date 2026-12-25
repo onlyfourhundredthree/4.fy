@@ -16,7 +16,8 @@ use windows_registry::{Transaction, CURRENT_USER};
 const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\4.fy";
 /// Whether Setup created the folder. One that was there before stays after an uninstall.
 const OWN_FOLDER: &str = "CreatedFolder";
-const TRAILER: &[u8; 16] = b"4.fy.Setup.v1";
+/// Must stay exactly 16 bytes; the release workflow appends the same text.
+const TRAILER: &[u8; 16] = b"FourFy.Setup.v01";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn is_setup(file: &mut File) -> io::Result<bool> {

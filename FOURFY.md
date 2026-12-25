@@ -6,7 +6,13 @@ Rustify'ın (https://github.com/Davidonchik/rustify, MIT) kişisel kullanım iç
 - Görünen ad her yerde **4.fy**: pencere başlığı, tepsi, kurulum, Spotify Connect cihaz adı, çeviriler.
 - Program dosyası `4fy.exe`. Windows simgesi `assets/4fy.ico`.
 - Veriler `%LOCALAPPDATA%\4fy` klasöründe tutulur. Orijinal Rustify ile ayar ya da oturum paylaşılmaz.
-- **Otomatik güncelleme kapalı.** Ne açılışta ne de elle kontrol edildiğinde dışarıdan hazır program indirilir (`crates/rustify/src/updater.rs` içinde `UPDATES_ENABLED`).
+- **Otomatik güncelleme yalnızca kendi repondan:** Uygulama `onlyfourhundredthree/4.fy` reposunun en son GitHub sürümüne bakar (`crates/rustify/src/updater.rs` içinde `RELEASES_API`). Sürümler GitHub Actions'ta bu reponun kaynak kodundan derlenir.
+
+## Yeni sürüm çıkarmak
+1. `Cargo.toml` içindeki `version` değerini artır (örneğin `0.2.1`). `RELEASE_NOTES.md` dosyasının ilk satırını `# 4.fy 0.2.1` yap ve "What’s new" altındaki maddeleri güncelle.
+2. Commit at ve gönder (push).
+3. GitHub'da Actions → Release → Run workflow.
+4. Birkaç dakika sonra sürüm Releases sayfasında yayınlanır. Açık olan 4.fy uygulamaları güncellemeyi bir sonraki açılışta görür.
 - Logo: `assets/4fy_logo.svg`, `assets/4fy_wordmark.svg`, `assets/4fy_logo.png`.
 
 ## Güvenlik incelemesi (25.12.2026)
@@ -15,7 +21,7 @@ Uygulamanın bağlandığı adresler:
 - `lrclib.net`: şarkı sözleri
 - Bilgisayardaki Discord uygulaması (yerel bağlantı): Rich Presence
 - `raw.githubusercontent.com/Davidonchik/rustify` (theme-gallery dalı): Temalar sayfası paylaşılan CSS temalarını buradan alır. Bu dosyalar kod değil, sadece stil içerir.
-- `api.github.com`: yalnızca güncelleyici kullanıyordu, artık kapalı.
+- `api.github.com` ve `github.com`: güncelleyici, yalnızca `onlyfourhundredthree/4.fy` reposu için.
 
 Bilinmeyen bir sunucuya veri gönderen kod bulunmadı. Program yalnızca şu durumlarda başka program çalıştırıyor: dosya gezginini açmak, kaldırma sırasında kendi dosyasını silmek ve (artık kapalı olan) güncelleme. `build.rs` yalnızca git sürüm bilgisini okuyor ve Windows kaynaklarını derliyor.
 

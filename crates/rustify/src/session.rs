@@ -403,7 +403,7 @@ impl Desk {
         d.v.transition_at = -1.;
         d.v.entered = -1.;
         d.jobs.history();
-        // 4.fy: no update check at startup. Updates come only from your own build.
+        d.updater.check(false);
         d
     }
     pub fn history_items(&self) -> Vec<RecentItem> {

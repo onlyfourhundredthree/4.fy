@@ -12,7 +12,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-const RELEASES_API: &str = "https://api.github.com/repos/Davidonchik/rustify/releases/latest";
+/// 4.fy: updates come only from the releases of your own repository, built there by GitHub
+/// Actions from its source (`.github/workflows/release.yml`).
+const RELEASES_API: &str = "https://api.github.com/repos/onlyfourhundredthree/4.fy/releases/latest";
 const MAX_UPDATE_BYTES: u64 = 400 * 1024 * 1024;
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -116,14 +118,7 @@ pub(super) fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, Str
         .map_err(|e| format!("network client: {e}"))
 }
 
-/// 4.fy: never download prebuilt programs. Without this, an update would replace your own
-/// build with one from the original project's releases.
-const UPDATES_ENABLED: bool = false;
-
 fn fetch_latest() -> Result<Option<UpdateRelease>, String> {
-    if !UPDATES_ENABLED {
-        return Err("automatic updates are turned off in 4.fy".into());
-    }
     let client = http_client(18)?;
     let release: ReleaseJson = client
         .get(RELEASES_API)
@@ -880,7 +875,7 @@ impl Updater {
             }
         }
         if self.status.is_empty() {
-            "Automatic updates are off. Rebuild from source to update.".into()
+            tr("Updates arrive through GitHub Releases").into()
         } else {
             self.status.clone()
         }
