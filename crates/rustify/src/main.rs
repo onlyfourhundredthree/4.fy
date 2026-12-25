@@ -847,8 +847,6 @@ fn main() {
 struct Desk {
     #[cfg(windows)]
     startup: Option<(Instant, autostart::Mode)>,
-    #[cfg(windows)]
-    setup_child: Option<std::process::Child>,
     dj: dj::PanelState,
     dj_access: Option<bool>,
     connect: connect::Receiver,

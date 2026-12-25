@@ -1,54 +1,23 @@
 //! Windows per-user setup. Runs before starting the player or opening a session.
 use super::*;
 use rust_glass::context::HostCommand;
-use std::{
-    fs::File,
-    path::Path,
-    process::{Child, Command},
-    sync::OnceLock,
-};
+use std::{path::Path, process::Command};
 use updater::{update_primary, update_secondary, CURRENT_VERSION};
 
 mod drives;
 mod install;
-pub(crate) use install::{downloads_dir, same_target};
+pub(crate) use install::{downloads_dir, same_target, strip_trailer};
 
-static INSTALLED: OnceLock<bool> = OnceLock::new();
-
-pub fn portable_action(ui: &mut Ui, child: &mut Option<Child>) {
-    if !INSTALLED.get().copied().unwrap_or(false)
-        && child.is_none()
-        && action(ui, tr("Install setup version"), Icon::Download, false)
-    {
-        match std::env::current_exe().and_then(|exe| Command::new(exe).arg("--install").spawn()) {
-            Ok(process) => *child = Some(process),
-            Err(_) => ui
-                .ctx
-                .toast(Some(Icon::Warning), tr("Couldn’t open Setup.")),
-        }
-    }
-}
-
-pub fn handoff(ctx: &mut Context, child: &mut Option<Child>) {
-    let Some(process) = child else { return };
-    match process.try_wait() {
-        Ok(None) => ctx.request_repaint_after(Duration::from_millis(100)),
-        _ => *child = None,
-    }
+/// Fourify runs only where Setup installed it: every other copy, the downloaded Setup among them,
+/// opens Setup. Debug builds run where they are, for development.
+fn runs_as_player(remove: bool, installed: bool) -> bool {
+    !remove && (installed || cfg!(debug_assertions))
 }
 
 pub fn startup() -> Option<Result<(), String>> {
     let exe = std::env::current_exe().ok()?;
-    let arg = std::env::args_os().nth(1);
-    let remove = arg.as_deref() == Some("--uninstall".as_ref());
-    let from_player = arg.as_deref() == Some("--install".as_ref());
-    if !remove
-        && !from_player
-        && !File::open(&exe)
-            .and_then(|mut f| install::is_setup(&mut f))
-            .unwrap_or(false)
-    {
-        let _ = INSTALLED.set(install::sync_version(&exe));
+    let remove = std::env::args_os().nth(1).as_deref() == Some("--uninstall".as_ref());
+    if runs_as_player(remove, install::sync_version(&exe)) {
         return None;
     }
     // A copy on a drive that is gone can be neither updated nor removed, so Setup starts afresh.
@@ -380,6 +349,14 @@ impl App for Setup {
             chrome::controls(ctx, window);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_installed_copies_and_debug_builds_run_the_player() {
+    assert!(runs_as_player(false, true));
+    assert!(!runs_as_player(true, true));
+    assert_eq!(runs_as_player(false, false), cfg!(debug_assertions));
 }
 
 #[cfg(test)]

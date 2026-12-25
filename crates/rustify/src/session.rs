@@ -316,8 +316,6 @@ impl Desk {
         let mut d = Self {
             #[cfg(windows)]
             startup: None,
-            #[cfg(windows)]
-            setup_child: None,
             dj: Default::default(),
             dj_access: if cfg!(test) {
                 Some(true)
@@ -1686,8 +1684,6 @@ impl Desk {
     }
     pub fn tick(&mut self, ctx: &mut Context) {
         self.themes_tick(ctx);
-        #[cfg(windows)]
-        setup::handoff(ctx, &mut self.setup_child);
         if self.v.loading_since.is_none() && self.loading.contains_key(&self.route) {
             self.v.loading_since = Some(ctx.time);
         }

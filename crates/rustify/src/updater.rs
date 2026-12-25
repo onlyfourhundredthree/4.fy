@@ -72,9 +72,10 @@ fn checksum_from_sums(text: &str, asset: &str) -> Option<String> {
     None
 }
 
+/// Releases have only Setup. The program is the same file without its trailer.
 #[cfg(target_os = "windows")]
 fn asset_name(version: &str) -> String {
-    format!("Fourify-{version}-windows-x86_64.exe")
+    format!("Fourify-{version}-windows-x86_64-Setup.exe")
 }
 
 /// `APPIMAGE` is inherited, so it can belong to the program that started us.
@@ -365,6 +366,11 @@ fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf,
             .unwrap_or("Fourify.exe"),
         unique_suffix()
     ));
+    // Checked against SHA256SUMS already: now drop the trailer that makes it Setup.
+    if let Err(e) = crate::setup::strip_trailer(part) {
+        let _ = fs::remove_file(part);
+        return Err(format!("unpack update: {e}"));
+    }
     stage_file(part, &stage)?;
     Ok((stage, exe, false))
 }

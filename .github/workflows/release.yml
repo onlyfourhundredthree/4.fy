@@ -1,7 +1,8 @@
 name: Release
 
-# Builds Fourify for Windows and publishes it as a GitHub release. The in-app updater downloads
-# Fourify-<version>-windows-x86_64.exe from the latest release and checks it against SHA256SUMS.txt.
+# Builds Fourify for Windows and publishes it as a GitHub release: only Setup
+# (Fourify-<version>-windows-x86_64-Setup.exe) and SHA256SUMS.txt. The in-app updater downloads the
+# same Setup, checks it against SHA256SUMS.txt, and takes the program out of it.
 #
 # It runs after the Test workflow passed on a push to main. When something that goes into the
 # app changed since the last release, it publishes the next patch version on its own: 0.2.0,
@@ -117,11 +118,9 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          $portable = "dist/Fourify-$env:VERSION-windows-x86_64.exe"
           $setup = "dist/Fourify-$env:VERSION-windows-x86_64-Setup.exe"
-          Copy-Item target/release/Fourify.exe $portable
-          Copy-Item $portable $setup
-          # Setup removes this trailer when it installs. Same text as TRAILER in setup/install.rs.
+          Copy-Item target/release/Fourify.exe $setup
+          # Setup and the updater remove this trailer. Same text as TRAILER in setup/install.rs.
           [IO.File]::AppendAllText((Resolve-Path $setup), "Fourify.Setup.v1", [Text.Encoding]::ASCII)
           Push-Location dist
           Get-ChildItem *.exe | ForEach-Object {

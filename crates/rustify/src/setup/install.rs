@@ -22,6 +22,9 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn is_setup(file: &mut File) -> io::Result<bool> {
     let mut tail = [0; TRAILER.len()];
+    if file.metadata()?.len() < tail.len() as u64 {
+        return Ok(false);
+    }
     file.seek(SeekFrom::End(-(tail.len() as i64)))?;
     file.read_exact(&mut tail)?;
     Ok(&tail == TRAILER)
@@ -39,6 +42,18 @@ fn copy_payload(source: &Path, dest: &Path) -> Result<()> {
         return Err(tr("Incomplete installer. Download Fourify again.").into());
     }
     output.sync_all()?;
+    Ok(())
+}
+
+/// Turns a downloaded Setup into the program, which is the same file without the trailer. Releases
+/// have only Setup, so the updater gets the new program this way.
+pub fn strip_trailer(path: &Path) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().read(true).write(true).open(path)?;
+    if is_setup(&mut file)? {
+        let size = file.metadata()?.len();
+        file.set_len(size - TRAILER.len() as u64)?;
+        file.sync_all()?;
+    }
     Ok(())
 }
 
@@ -395,6 +410,23 @@ fn remove_installed() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_is_setup_without_its_trailer() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("Fourify update {}.exe", uuid::Uuid::new_v4()));
+        let program = b"MZ the program";
+        fs::write(&path, [program.as_slice(), TRAILER].concat())?;
+        let result = (|| -> Result<()> {
+            strip_trailer(&path)?;
+            assert_eq!(fs::read(&path)?, program);
+            // Once is enough; the program itself stays as it is.
+            strip_trailer(&path)?;
+            assert_eq!(fs::read(&path)?, program);
+            Ok(())
+        })();
+        let _ = fs::remove_file(&path);
+        result
+    }
 
     #[test]
     fn setup_repairs_and_rolls_back_without_overwriting_other_files() -> Result<()> {

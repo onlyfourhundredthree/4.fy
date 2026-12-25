@@ -1931,8 +1931,6 @@ impl Desk {
             {
                 self.updater.check_now();
             }
-            #[cfg(windows)]
-            crate::setup::portable_action(ui, &mut self.setup_child);
         }
         if searching && SETTINGS_FOUND.get() == 0 {
             let a = row(ui, 132.);

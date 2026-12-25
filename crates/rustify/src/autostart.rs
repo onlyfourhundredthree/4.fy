@@ -78,7 +78,7 @@ fn write(key: &str, exe: &Path, mode: Mode) -> io::Result<()> {
         CURRENT_USER.create(key)?.set_string(NAME, command)?;
         return Ok(());
     }
-    // An installed copy and a portable copy may coexist.
+    // The entry may belong to another copy, such as one installed before in another folder.
     if read(key, exe)? != Mode::Off {
         CURRENT_USER
             .options()

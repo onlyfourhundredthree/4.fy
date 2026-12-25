@@ -18,12 +18,9 @@ Fourify, resmi Spotify uygulamasının kurulu olmasını gerektirmez. Çalma, gi
 
 ## İndir
 
-[Releases](https://github.com/onlyfourhundredthree/4.fy/releases/latest) sayfasında iki dosya bulunur:
+[Releases](https://github.com/onlyfourhundredthree/4.fy/releases/latest) sayfasından `Fourify-<sürüm>-windows-x86_64-Setup.exe` dosyasını indir. Fourify'ı Windows hesabına kurar (yönetici izni istemez), Başlat menüsüne ve isteğe bağlı olarak masaüstüne kısayol ekler. "Yüklü uygulamalar" listesinden kaldırılabilir.
 
-- `Fourify-<sürüm>-windows-x86_64-Setup.exe`: Fourify'ı Windows hesabına kurar, Başlat menüsüne ve masaüstüne kısayol ekler.
-- `Fourify-<sürüm>-windows-x86_64.exe`: kurulumsuz (portable) kopya.
-
-İki dosya da bu depodaki kaynak koddan GitHub Actions ile derlenir ve `SHA256SUMS.txt` ile doğrulanabilir. Uygulama yeni sürümleri aynı sayfadan kendisi indirir ve SHA-256 ile denetler.
+Fourify yalnızca kurulduğu yerden çalışır; kurulumsuz (portable) kullanım yoktur. Setup bu depodaki kaynak koddan GitHub Actions ile derlenir ve `SHA256SUMS.txt` ile doğrulanabilir. Uygulama yeni sürümleri aynı sayfadan kendisi indirir ve SHA-256 ile denetler.
 
 ## Özellikler
 
@@ -42,7 +39,7 @@ Fourify, resmi Spotify uygulamasının kurulu olmasını gerektirmez. Çalma, gi
 
 Discord masaüstü uygulaması açıkken Fourify'da **Ayarlar → Discord Rich Presence → Dinleme etkinliğini paylaş** seçeneğini aç. **Discord'da şöyle göster** seçimi:
 
-- **Fourify**: Discord'da "Fourify dinliyor" yazar; şarkı adı, sanatçı, albüm kapağı ve ilerleme çubuğu görünür. Herkese açık şarkılarda başlığa ya da kapağa tıklamak şarkıyı Spotify'da açar.
+- **Fourify**: Discord'da "Fourify dinliyor" yazar; şarkı adı, sanatçı, albüm kapağı ve ilerleme çubuğu görünür. Herkese açık şarkılarda başlığa ya da kapağa tıklamak şarkıyı Spotify'da açar; kartta bir de "Spotify'da çal" butonu olur (Discord bunu yalnızca başkalarına gösterir).
 - **Spotify** (varsayılan): her zamanki Spotify kartı. Discord'da **Bağlantılar** altında Spotify'ı bağla, durum olarak göstermeyi aç ve Fourify'da Spotify Connect (beta) açık kalsın.
 
 ## Temalar
@@ -57,7 +54,7 @@ Gerekenler: Rust (2021 sürümü), MSVC araç zinciri ve Windows SDK.
 cargo build --locked --release -p rustify
 ```
 
-Çıktı `target\release\Fourify.exe` dosyasıdır. `.\scripts\package-windows.ps1` iki indirme dosyasını `dist\windows` klasörüne hazırlar. Testler:
+Çıktı `target\release\Fourify.exe` dosyasıdır. Kurulu olmadığı için açılınca Setup gösterir; geliştirirken `cargo run -p rustify` (debug derleme) uygulamayı doğrudan açar. `.\scripts\package-windows.ps1` Setup dosyasını `dist\windows` klasörüne hazırlar. Testler:
 
 ```powershell
 cargo test --locked --workspace

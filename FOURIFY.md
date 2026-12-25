@@ -18,6 +18,7 @@
 - **Discord:** Varsayılan olarak her zamanki Spotify kartı gösterilir. "Fourify" seçilirse kart "Fourify dinliyor" olur: şarkı, sanatçı, albüm kapağı (üstüne gelince albüm adı) ve ilerleme çubuğu. Bunun için `crates/rustify-core/src/discord.rs` içindeki `DEFAULT_CLIENT_ID`, adı "Fourify" olan Discord uygulamasının kimliği olmalı. GitHub butonu yok.
 - **RAM:** Bellekteki kapak önbelleği 32 MB / 64 resim (orijinali 64 MB / 96), belleğe alınan parça sınırı 24 MB (orijinali 64 MB). Pencere tepsiye ya da simge durumuna küçültüldükten birkaç saniye sonra kullanılmayan bellek Windows'a geri verilir (`memory.rs`).
 - Linux/macOS paketleme dosyaları kaldırıldı; sürümler yalnızca Windows için çıkıyor.
+- **Yalnızca Setup:** Kurulumsuz (portable) kullanım yok. Fourify yalnızca Setup'ın kurduğu yerden (kayıt defterindeki `InstallLocation`) çalışır; başka yerdeki her kopya Setup'ı açar (`setup.rs`, `runs_as_player`). Debug derlemeler geliştirme için doğrudan açılır. Sürümlerde yalnızca `-Setup.exe` var; güncelleyici de onu indirir, SHA-256'sını denetler ve sonundaki 16 baytlık `Fourify.Setup.v1` imini silip programı değiştirir.
 
 ## Yeni sürüm çıkarmak
 Sürümler kendiliğinden çıkar (`.github/workflows/release.yml`, sürümü `scripts/release-plan.sh` hesaplar):
