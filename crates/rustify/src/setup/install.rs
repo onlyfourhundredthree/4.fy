@@ -13,11 +13,11 @@ use windows::{
 };
 use windows_registry::{Transaction, CURRENT_USER};
 
-const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\4.fy";
+const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Fourify";
 /// Whether Setup created the folder. One that was there before stays after an uninstall.
 const OWN_FOLDER: &str = "CreatedFolder";
 /// Must stay exactly 16 bytes; the release workflow appends the same text.
-const TRAILER: &[u8; 16] = b"FourFy.Setup.v01";
+const TRAILER: &[u8; 16] = b"Fourify.Setup.v1";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn is_setup(file: &mut File) -> io::Result<bool> {
@@ -36,7 +36,7 @@ fn copy_payload(source: &Path, dest: &Path) -> Result<()> {
     input.rewind()?;
     let mut output = File::create_new(dest)?;
     if io::copy(&mut input.take(size), &mut output)? != size {
-        return Err(tr("Incomplete installer. Download 4.fy again.").into());
+        return Err(tr("Incomplete installer. Download Fourify again.").into());
     }
     output.sync_all()?;
     Ok(())
@@ -53,7 +53,7 @@ fn folder(id: &GUID) -> Result<PathBuf> {
 
 pub fn registered() -> Option<PathBuf> {
     let key = CURRENT_USER.open(KEY).ok()?;
-    Some(PathBuf::from(key.get_string("InstallLocation").ok()?).join("4fy.exe"))
+    Some(PathBuf::from(key.get_string("InstallLocation").ok()?).join("Fourify.exe"))
 }
 
 // Shell links expand DOS short names. The target itself may already have
@@ -82,7 +82,7 @@ pub fn downloads_dir() -> Option<PathBuf> {
 pub fn default_dir() -> PathBuf {
     folder(&FOLDERID_LocalAppData)
         .unwrap_or_else(|_| PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()))
-        .join(r"Programs\4.fy")
+        .join(r"Programs\Fourify")
 }
 
 pub fn sync_version(exe: &Path) -> bool {
@@ -129,7 +129,7 @@ fn take_dead_link(path: &Path) -> Result<Option<Vec<u8>>> {
         return Ok(None);
     }
     let target = link_target(path)?;
-    if target.exists() || !target.file_name().is_some_and(|n| n.eq_ignore_ascii_case("4fy.exe")) {
+    if target.exists() || !target.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Fourify.exe")) {
         return Ok(None);
     }
     let link = fs::read(path)?;
@@ -146,7 +146,7 @@ fn shortcut(path: &Path, exe: &Path, create: bool) -> Result<bool> {
             let ours = same_target(&link_target(path)?, exe);
             if create && !ours {
                 return Err(
-                    tr("A different 4.fy shortcut already exists. Rename it first.").into(),
+                    tr("A different Fourify shortcut already exists. Rename it first.").into(),
                 );
             }
             if !create && ours {
@@ -186,17 +186,17 @@ impl Locations {
     fn user(desktop: bool) -> Result<Self> {
         Ok(Self {
             key: KEY.into(),
-            menu: folder(&FOLDERID_Programs)?.join("4.fy.lnk"),
+            menu: folder(&FOLDERID_Programs)?.join("Fourify.lnk"),
             desktop: desktop
                 .then(|| folder(&FOLDERID_Desktop))
                 .transpose()?
-                .map(|p| p.join("4.fy.lnk")),
+                .map(|p| p.join("Fourify.lnk")),
         })
     }
 
     fn install(&self, source: &Path, dir: &Path) -> Result<()> {
         let _apt = apartment()?;
-        let exe = dir.join("4fy.exe");
+        let exe = dir.join("Fourify.exe");
         let txn = Transaction::new()?;
         let key = CURRENT_USER
             .options()
@@ -228,7 +228,7 @@ impl Locations {
         super::drives::check_space(dir, source.metadata()?.len())?;
         fs::create_dir_all(dir)?;
         let stage = dir.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-        let backup = dir.join(format!("4fy.exe.{}.previous", uuid::Uuid::new_v4()));
+        let backup = dir.join(format!("Fourify.exe.{}.previous", uuid::Uuid::new_v4()));
         let mut saved = false;
         let mut placed = false;
         let mut created = Vec::new();
@@ -250,8 +250,8 @@ impl Locations {
                     created.push((link, None));
                 }
             }
-            key.set_string("DisplayName", "4.fy")?;
-            key.set_string("Publisher", "4.fy")?;
+            key.set_string("DisplayName", "Fourify")?;
+            key.set_string("Publisher", "Fourify")?;
             key.set_string("DisplayVersion", CURRENT_VERSION)?;
             key.set_string("InstallLocation", dir.to_string_lossy())?;
             key.set_string("DisplayIcon", format!("\"{}\",0", exe.display()))?;
@@ -316,13 +316,13 @@ pub fn install(dir: &Path, desktop: bool) -> std::result::Result<(), String> {
         Locations::user(desktop)?.install(&source, &dir)?;
         crate::instance::close_running(None).map_err(|error| {
             tf(
-                "4.fy is installed. Close the open app and start 4.fy again. {error}",
+                "Fourify is installed. Close the open app and start Fourify again. {error}",
                 &[("error", &error.to_string())],
             )
         })?;
         if old_link {
             if let (Ok(_apt), Ok(folder)) = (apartment(), folder(&FOLDERID_Desktop)) {
-                let _ = shortcut(&folder.join("4.fy.lnk"), &dir.join("4fy.exe"), false);
+                let _ = shortcut(&folder.join("Fourify.lnk"), &dir.join("Fourify.exe"), false);
             }
         }
         Ok(())
@@ -399,9 +399,9 @@ mod tests {
     #[test]
     fn setup_repairs_and_rolls_back_without_overwriting_other_files() -> Result<()> {
         let id = uuid::Uuid::new_v4();
-        let tmp = std::env::temp_dir().join(format!("4.fy test {id}"));
-        let dir = tmp.join("Музыка & 4.fy");
-        let exe = dir.join("4fy.exe");
+        let tmp = std::env::temp_dir().join(format!("Fourify test {id}"));
+        let dir = tmp.join("Музыка & Fourify");
+        let exe = dir.join("Fourify.exe");
         fs::create_dir_all(&dir)?;
         let setup = tmp.join("Renamed.exe");
         let payload = b"Portable test file, no trailer";
@@ -461,10 +461,10 @@ mod tests {
             assert_eq!(fs::read(&desktop)?, b"foreign shortcut");
             fs::remove_file(&desktop)?;
             locations.install(&setup, &moved)?;
-            let exe = moved.join("4fy.exe");
+            let exe = moved.join("Fourify.exe");
             assert_eq!(fs::read(&exe)?, payload);
             assert_eq!(CURRENT_USER.open(&locations.key)?.get_u32(OWN_FOLDER)?, 1);
-            assert_eq!(fs::read(tmp.join("Unplugged").join("4fy.exe"))?, payload, "the old copy is left alone");
+            assert_eq!(fs::read(tmp.join("Unplugged").join("Fourify.exe"))?, payload, "the old copy is left alone");
             let _apt = apartment()?;
             assert!(same_target(&link_target(&locations.menu)?, &exe));
             shortcut(&desktop, &exe, false)?;

@@ -7,7 +7,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io;
 use zeroize::Zeroizing;
 
-const SERVICE: &str = "com.rustify.4.fy";
+const SERVICE: &str = "com.rustify.Fourify";
 #[cfg(not(test))]
 const ACCOUNT: &str = "session-key-v1";
 const AAD: &[u8] = b"rustify-session-keychain-v1";

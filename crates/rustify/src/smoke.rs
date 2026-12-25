@@ -14,7 +14,7 @@ impl App for Demo {
 fn login_screens() {
     let mut host = Headless::new(760, 540, 1.).unwrap();
     host.ctx.theme.dark = true;
-    let mut app = FourFy {
+    let mut app = Fourify {
         #[cfg(windows)]
         start_minimized: false,
         window: None,
@@ -67,7 +67,7 @@ fn login_screens() {
                         .unwrap().save(PathBuf::from(dir).join(format!("proxy-{tag}-{language:?}-{name}.png"))).unwrap();
                 }
             };
-            let press = |host: &mut Headless, app: &mut FourFy, label: &str| {
+            let press = |host: &mut Headless, app: &mut Fourify, label: &str| {
                 let at = host.ctx.access_nodes().iter().rev().find(|n| n.label == label).unwrap_or_else(|| panic!("no widget named {label:?}")).rect.center();
                 for e in [E::PointerMoved(at), E::PointerDown, E::PointerUp] {
                     host.step(app, 0.04, &[e]);

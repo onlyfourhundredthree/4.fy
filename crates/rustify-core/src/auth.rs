@@ -464,7 +464,7 @@ impl AuthSession {
         if let Some(cached) = self.inner.dbrts.clone() {
             // The official desktop app refreshes/rotates the DPoP session in
             // `dbrts`. Reload it before every refresh so an already running
-            // 4.fy does not keep using a stale refresh token or nonce.
+            // Fourify does not keep using a stale refresh token or nonce.
             let fresh = Dbrts::load_default().ok().filter(|fresh| {
                 let old = cached.username.trim();
                 let new = fresh.username.trim();

@@ -370,10 +370,10 @@ pub enum CloseBehavior {
 /// Whose activity Discord shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DiscordSource {
-    /// 4.fy's own, sent to the Discord app on this computer.
+    /// Fourify's own, sent to the Discord app on this computer.
     Own,
     /// The one Discord gets from the Spotify account. Services like Lanyard read it too.
-    /// 4.fy: the default, so Discord shows the usual "Listening to Spotify" card.
+    /// Fourify: the default, so Discord shows the usual "Listening to Spotify" card.
     #[default]
     Spotify,
 }
@@ -682,10 +682,10 @@ pub const EQ_PRESETS: &[(&str, [f32; EQ_BANDS])] = &[
     ("Vocal Booster", [-1.0, -2.0, 0.0, 3.0, 3.0, 2.0]),
 ];
 impl Extras {
-    /// Rich Presence is on by default now that 4.fy ships a built-in Discord
+    /// Rich Presence is on by default now that Fourify ships a built-in Discord
     /// application. Existing configs predate the marker and migrate once;
     /// turning the toggle off afterwards is preserved.
-    /// Whether 4.fy sends its own activity to Discord.
+    /// Whether Fourify sends its own activity to Discord.
     pub fn own_presence(&self) -> bool {
         self.discord && self.discord_source == DiscordSource::Own
     }
@@ -894,7 +894,7 @@ pub struct View {
     pub proxy: proxy::Form,
     /// The proxy changed, so the session has to be built again.
     pub reconnect: bool,
-    /// Settings asked for it. `FourFy::update` has the window and the timings it needs.
+    /// Settings asked for it. `Fourify::update` has the window and the timings it needs.
     pub copy_debug_info: bool,
     pub cache_bytes: Option<u64>,
     pub scanning: bool,
@@ -907,7 +907,7 @@ pub struct View {
     pub saved_at: f64,
     pub snapshot_ready: bool,
     pub last_presence: Option<(String, i64)>,
-    /// Whether Discord gets 4.fy's own activity. The settings can be ahead of it, see
+    /// Whether Discord gets Fourify's own activity. The settings can be ahead of it, see
     /// `Desk::discord_changed`.
     pub own_presence: bool,
     pub discord_changed: Option<std::time::Instant>,

@@ -265,7 +265,7 @@ impl Desk {
             .or_else(|| {
                 Some(connect::DeviceView {
                     id: local_id.clone(),
-                    name: "4.fy".into(),
+                    name: "Fourify".into(),
                     kind: connect::DeviceKind::Computer,
                     is_self: true,
                     can_play: true,

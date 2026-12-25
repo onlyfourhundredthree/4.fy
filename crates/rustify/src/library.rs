@@ -107,7 +107,7 @@ pub fn item_line(i: &LibraryItem) -> String {
     let kind = tr(raw_kind);
     let count = i.count.filter(|_| i.kind == LikedSongs && i.subtitle.is_empty()).map(|n| i18n::tn("{count} song", "{count} songs", n as u64));
     let more = count.as_deref().unwrap_or(&i.subtitle);
-    // Spotify repeats the kind for artists, in English whichever language 4.fy speaks.
+    // Spotify repeats the kind for artists, in English whichever language Fourify speaks.
     let more = if more == kind || more == raw_kind || !readable(more) { "" } else { i18n::label(more) };
     [kind, more].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(if css::spotify() { " • " } else { ", " })
 }
@@ -1627,7 +1627,7 @@ impl Desk {
             if self.extra.private_session() {
                 note(
                     ui,
-                    tr("Connect uses a private Spotify session, so Discord shows only 4.fy."),
+                    tr("Connect uses a private Spotify session, so Discord shows only Fourify."),
                 );
             }
         }
@@ -1718,16 +1718,16 @@ impl Desk {
         #[cfg(not(windows))]
         if !searching { group(ui, tr("Window")); }
         let minimize = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
-        if self.setting_switch(ui, tr("Close button should minimize the 4.fy window"), minimize) {
+        if self.setting_switch(ui, tr("Close button should minimize the Fourify window"), minimize) {
             self.extra.close_behavior = if minimize { CloseBehavior::Quit } else { CloseBehavior::MinimizeToTray };
             self.save();
         }
         note(
             ui,
             match (tray::enabled(), minimize) {
-                (false, _) => tr("This desktop has no tray, so closing the window quits 4.fy."),
-                (true, true) => tr("4.fy keeps playing and waits in the tray."),
-                (true, false) => tr("Closing the window quits 4.fy."),
+                (false, _) => tr("This desktop has no tray, so closing the window quits Fourify."),
+                (true, true) => tr("Fourify keeps playing and waits in the tray."),
+                (true, false) => tr("Closing the window quits Fourify."),
             },
         );
         if !searching { group(ui, tr("Lyrics")); }
@@ -1804,7 +1804,7 @@ impl Desk {
         if self.extra.discord {
             if let Some(b) = self.setting(ui, tr("Show in Discord as")) {
                 let mut source = self.extra.discord_source as usize;
-                if ui.in_rect("discord-source", b, |ui| ui.add(Segmented::new(&mut source, &["4.fy", "Spotify"]).width(b.width()))).changed() {
+                if ui.in_rect("discord-source", b, |ui| ui.add(Segmented::new(&mut source, &["Fourify", "Spotify"]).width(b.width()))).changed() {
                     self.extra.discord_source = [DiscordSource::Own, DiscordSource::Spotify][source];
                     self.discord_changed();
                 }
@@ -1890,13 +1890,13 @@ impl Desk {
             }
             self.shortcut_lines(ui, &actions)
         }
-        if !searching { group(ui, tr("About 4.fy")); }
-        if !searching || settings_hit_any(&q, &["About 4.fy", "debug", "update", "license", "version", "bug"]) {
+        if !searching { group(ui, tr("About Fourify")); }
+        if !searching || settings_hit_any(&q, &["About Fourify", "debug", "update", "license", "version", "bug"]) {
             if searching {
                 settings_mark();
             }
             let about = tf(
-                "4.fy {version} is independent of Spotify AB.",
+                "Fourify {version} is independent of Spotify AB.",
                 &[("version", updater::CURRENT_VERSION)],
             );
             note(ui, &about);
@@ -2030,7 +2030,7 @@ impl Desk {
         use crate::autostart::Mode;
         let modes = [Mode::Off, Mode::Normal, Mode::Minimized];
         let labels = [tr("No"), tr("Yes"), tr("Minimized")];
-        let Some(b) = self.setting_with(ui, tr("Launch 4.fy on Windows startup"), 158.) else { return };
+        let Some(b) = self.setting_with(ui, tr("Launch Fourify on Windows startup"), 158.) else { return };
         // Refresh external changes without querying the registry every frame.
         let current = match self.startup {
             Some((at, mode)) if at.elapsed() < Duration::from_secs(1) => mode,

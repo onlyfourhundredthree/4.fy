@@ -90,7 +90,7 @@ fn device(id: &str, volume: f32) -> DeviceInfo {
         volume: (volume.clamp(0., 1.) * 65535.).round() as u32,
         can_play: true,
         // A private session keeps playback out of Spotify's own Discord card
-        // (which would duplicate 4.fy's activity); our event sender still
+        // (which would duplicate Fourify's activity); our event sender still
         // reports listening history and stats. `Publisher::private` lifts it.
         is_private_session: true,
         client_id: "65b708073fc0480ea92a077233ca87bd".into(),
@@ -1198,7 +1198,7 @@ impl Link {
             view,
             &cluster,
             &id,
-            Some(tr("Ready · Select 4.fy in Spotify on your phone")),
+            Some(tr("Ready · Select Fourify in Spotify on your phone")),
         );
         let (wire_tx, mut wire_rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
         let worker = self.client.clone();
@@ -1261,8 +1261,8 @@ impl Link {
                             last_state = Some(current);
                         }
                         set_status(view, if state.request.is_active {
-                            tr("Connected · Control 4.fy from Spotify")
-                        } else { tr("Ready · Select 4.fy in Spotify on your phone") });
+                            tr("Connected · Control Fourify from Spotify")
+                        } else { tr("Ready · Select Fourify in Spotify on your phone") });
                     } else {
                         if state.request.is_active && state.request.device.player_state.is_paused
                             && last_check.elapsed() >= Duration::from_secs(60) {
@@ -1754,13 +1754,13 @@ mod tests {
         assert!(cluster
             .device
             .get(&id)
-            .is_some_and(|d| d.name == "4.fy" && d.can_play));
+            .is_some_and(|d| d.name == "Fourify" && d.can_play));
         assert!(cluster.active_device_id != id);
         removed.unwrap();
     }
 
     #[tokio::test]
-    #[ignore = "requires 4.fy running with Spotify Connect enabled"]
+    #[ignore = "requires Fourify running with Spotify Connect enabled"]
     async fn live_running_receiver() {
         let prefs: Extras = serde_json::from_slice(
             &std::fs::read(user_data::data_dir().join("interface.json")).unwrap(),
@@ -1786,7 +1786,7 @@ mod tests {
         assert!(
             !desktop.is_offline
                 && desktop.can_play
-                && desktop.name == "4.fy"
+                && desktop.name == "Fourify"
                 && desktop.capabilities.is_controllable
         );
     }

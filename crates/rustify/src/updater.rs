@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// 4.fy: updates come only from the releases of your own repository, built there by GitHub
+/// Fourify: updates come only from the releases of your own repository, built there by GitHub
 /// Actions from its source (`.github/workflows/release.yml`).
 const RELEASES_API: &str = "https://api.github.com/repos/onlyfourhundredthree/4.fy/releases/latest";
 const MAX_UPDATE_BYTES: u64 = 400 * 1024 * 1024;
@@ -74,7 +74,7 @@ fn checksum_from_sums(text: &str, asset: &str) -> Option<String> {
 
 #[cfg(target_os = "windows")]
 fn asset_name(version: &str) -> String {
-    format!("4.fy-{version}-windows-x86_64.exe")
+    format!("Fourify-{version}-windows-x86_64.exe")
 }
 
 /// `APPIMAGE` is inherited, so it can belong to the program that started us.
@@ -93,25 +93,25 @@ fn appimage_of(exe: &Path, appimage: PathBuf, appdir: &Path) -> Option<PathBuf> 
 #[cfg(target_os = "linux")]
 fn asset_name(version: &str) -> String {
     if own_appimage().is_some() {
-        format!("4.fy-{version}-x86_64.AppImage")
+        format!("Fourify-{version}-x86_64.AppImage")
     } else {
-        format!("4.fy-{version}-linux-x86_64")
+        format!("Fourify-{version}-linux-x86_64")
     }
 }
 
 #[cfg(target_os = "macos")]
 fn asset_name(version: &str) -> String {
-    format!("4.fy-{version}-macos-universal.zip")
+    format!("Fourify-{version}-macos-universal.zip")
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 fn asset_name(version: &str) -> String {
-    format!("4.fy-{version}-linux-x86_64")
+    format!("Fourify-{version}-linux-x86_64")
 }
 
 pub(super) fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::ClientBuilder::from(rustify_core::proxy::client_builder())
-        .user_agent(format!("4.fy/{CURRENT_VERSION}"))
+        .user_agent(format!("Fourify/{CURRENT_VERSION}"))
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(seconds))
         .build()
@@ -357,7 +357,7 @@ fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf,
         "{}.{}.update",
         exe.file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("4fy.exe"),
+            .unwrap_or("Fourify.exe"),
         unique_suffix()
     ));
     stage_file(part, &stage)?;
@@ -376,7 +376,7 @@ fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf,
     {
         (exe.clone(), false)
     } else {
-        (update_dir().join("4.fy"), true)
+        (update_dir().join("Fourify"), true)
     };
     let parent = target
         .parent()
@@ -388,7 +388,7 @@ fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf,
         target
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("4.fy"),
+            .unwrap_or("Fourify"),
         unique_suffix()
     ));
     stage_file(part, &stage)?;
@@ -404,7 +404,7 @@ fn mac_app_bundle() -> Result<PathBuf, String> {
             return Ok(ancestor.to_path_buf());
         }
     }
-    Err("4.fy is not running from a .app bundle".into())
+    Err("Fourify is not running from a .app bundle".into())
 }
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
@@ -481,9 +481,9 @@ fn finalize_update(r: &UpdateRelease, part: &Path) -> Result<StagedInstall, Stri
     let Some(found) = app else {
         let _ = fs::remove_dir_all(&extract);
         let _ = fs::remove_file(part);
-        return Err(tr("Update archive has no 4.fy.app").into());
+        return Err(tr("Update archive has no Fourify.app").into());
     };
-    let new_app = work.join(format!("4.fy-{}.app", r.version));
+    let new_app = work.join(format!("Fourify-{}.app", r.version));
     if new_app.exists() {
         let _ = fs::remove_dir_all(&new_app);
     }
@@ -497,7 +497,7 @@ fn finalize_update(r: &UpdateRelease, part: &Path) -> Result<StagedInstall, Stri
         current
     } else {
         let home = std::env::var("HOME").map_err(|_| "HOME is not set")?;
-        let fallback = PathBuf::from(home).join("Applications").join("4.fy.app");
+        let fallback = PathBuf::from(home).join("Applications").join("Fourify.app");
         fs::create_dir_all(fallback.parent().unwrap_or(Path::new("/Applications")))
             .map_err(|e| format!("Applications folder: {e}"))?;
         fallback
@@ -703,7 +703,7 @@ impl StagedUpdate {
                     target
                         .file_name()
                         .and_then(|s| s.to_str())
-                        .unwrap_or("4.fy"),
+                        .unwrap_or("Fourify"),
                     unique_suffix()
                 ));
                 let undo = |error: String| match put_back(&backup, target) {
@@ -869,7 +869,7 @@ impl Updater {
         if let Some(r) = &self.offer {
             if self.closing_at.is_none() {
                 return tf(
-                    "Update available: 4.fy {version}",
+                    "Update available: Fourify {version}",
                     &[("version", &r.version)],
                 );
             }
@@ -931,7 +931,7 @@ impl Updater {
                     match result {
                         Ok(Ok(Some(release))) => {
                             self.status = tf(
-                                "Update available: 4.fy {version}",
+                                "Update available: Fourify {version}",
                                 &[("version", &release.version)],
                             );
                             self.offer = Some(release);
@@ -941,9 +941,9 @@ impl Updater {
                             self.ready = None;
                         }
                         Ok(Ok(None)) => {
-                            self.status = tr("4.fy is up to date").into();
+                            self.status = tr("Fourify is up to date").into();
                             if self.manual {
-                                ctx.toast(Some(Icon::Check), tr("4.fy is up to date"));
+                                ctx.toast(Some(Icon::Check), tr("Fourify is up to date"));
                             }
                         }
                         Ok(Err(_)) | Err(_) => {
@@ -1091,14 +1091,14 @@ impl Updater {
                     )
                 } else if ready {
                     tf(
-                        "4.fy {version}  ·  Download complete",
+                        "Fourify {version}  ·  Download complete",
                         &[("version", &release.version)],
                     )
                 } else if let Some(problem) = &failed {
                     problem.clone()
                 } else {
                     tf(
-                        "4.fy {version}  ·  {size} MB",
+                        "Fourify {version}  ·  {size} MB",
                         &[
                             ("version", &release.version),
                             ("size", &format!("{:.1}", release.size as f64 / 1_000_000.)),
@@ -1396,7 +1396,7 @@ impl News {
                 let a = ui.available();
                 welcome_header(
                     ui,
-                    tr("4.fy updated"),
+                    tr("Fourify updated"),
                     &tf("What’s new in {version}", &[("version", CURRENT_VERSION)]),
                     t,
                     false,
@@ -1504,7 +1504,7 @@ mod tests {
         assert!(!pending_news(&dir, CURRENT_VERSION));
         fs::remove_dir_all(dir).unwrap();
         assert!(include_str!("../../../RELEASE_NOTES.md")
-            .starts_with(&format!("# 4.fy {CURRENT_VERSION}")));
+            .starts_with(&format!("# Fourify {CURRENT_VERSION}")));
         assert!((1..=3).contains(&highlights().count()));
     }
 
@@ -1532,11 +1532,11 @@ mod tests {
     fn parses_sha256sums() {
         let h = "a".repeat(64);
         let text = format!(
-            "{h}  4.fy-0.2.0-windows-x86_64.exe\n{}  *other.zip\n",
+            "{h}  Fourify-0.2.0-windows-x86_64.exe\n{}  *other.zip\n",
             "b".repeat(64)
         );
         assert_eq!(
-            checksum_from_sums(&text, "4.fy-0.2.0-windows-x86_64.exe").as_deref(),
+            checksum_from_sums(&text, "Fourify-0.2.0-windows-x86_64.exe").as_deref(),
             Some(h.as_str())
         );
         assert_eq!(checksum_from_sums(&text, "other.zip"), Some("b".repeat(64)));
@@ -1551,8 +1551,8 @@ mod tests {
         let (mount, other) = (dir.join("mount"), dir.join("other"));
         fs::create_dir_all(&mount).unwrap();
         fs::create_dir_all(&other).unwrap();
-        let exe = mount.canonicalize().unwrap().join("usr/bin/4.fy");
-        let app = dir.join("4.fy.AppImage");
+        let exe = mount.canonicalize().unwrap().join("usr/bin/Fourify");
+        let app = dir.join("Fourify.AppImage");
         assert_eq!(appimage_of(&exe, app.clone(), &mount), Some(app.clone()));
         assert_eq!(appimage_of(&exe, app.clone(), &other), None);
         assert_eq!(appimage_of(&exe, app.clone(), Path::new("/")), None);
@@ -1564,14 +1564,14 @@ mod tests {
     fn backups_of_other_programs_stay() {
         let dir = std::env::temp_dir().join(format!("rustify-backups-{}", unique_suffix()));
         fs::create_dir_all(&dir).unwrap();
-        let app = dir.join("4.fy.AppImage");
+        let app = dir.join("Fourify.AppImage");
         let id = unique_suffix();
-        let ours = [id.to_string(), uuid::Uuid::new_v4().to_string()].map(|id| dir.join(format!("4.fy.AppImage.{id}.previous")));
+        let ours = [id.to_string(), uuid::Uuid::new_v4().to_string()].map(|id| dir.join(format!("Fourify.AppImage.{id}.previous")));
         let foreign = [
             format!("Editor.AppImage.{id}.previous"),
-            "4.fy.AppImage.before-upgrade.previous".into(),
-            "4.fy.AppImage.20261224.previous".into(),
-            "4.fy.AppImage.previous".into(),
+            "Fourify.AppImage.before-upgrade.previous".into(),
+            "Fourify.AppImage.20261224.previous".into(),
+            "Fourify.AppImage.previous".into(),
         ]
         .map(|name| dir.join(name));
         for path in ours.iter().chain(&foreign).chain([&app]) {
@@ -1588,7 +1588,7 @@ mod tests {
     fn a_failed_update_leaves_the_program_or_says_where_it_is() {
         let dir = std::env::temp_dir().join(format!("rustify-undo-{}", unique_suffix()));
         fs::create_dir_all(&dir).unwrap();
-        let (target, stage) = (dir.join("4fy.exe"), dir.join("new.update"));
+        let (target, stage) = (dir.join("Fourify.exe"), dir.join("new.update"));
         let update = || StagedUpdate {
             install: StagedInstall::ReplaceExe {
                 stage: stage.clone(),
@@ -1620,19 +1620,19 @@ mod tests {
 
     #[test]
     fn special_characters_in_a_desktop_entry() {
-        assert_eq!(exec_quoted("/home/me/100% new/4.fy"), r#""/home/me/100%% new/4.fy""#);
+        assert_eq!(exec_quoted("/home/me/100% new/Fourify"), r#""/home/me/100%% new/Fourify""#);
         assert_eq!(exec_quoted(r#"/a"b$c`d\e"#), r#""/a\\"b\\$c\\`d\\\\e""#);
     }
 
     #[test]
     fn the_desktop_entry_of_an_update_replaces_the_packaged_one() {
-        let entry = user_desktop(None, "\"/home/me/4.fy\"");
-        assert!(entry.starts_with("[Desktop Entry]\n") && entry.contains("\nExec=\"/home/me/4.fy\"\n"), "{entry}");
+        let entry = user_desktop(None, "\"/home/me/Fourify\"");
+        assert!(entry.starts_with("[Desktop Entry]\n") && entry.contains("\nExec=\"/home/me/Fourify\"\n"), "{entry}");
         assert!(entry.contains("\nIcon=io.github.davidonchik.Rustify\n") && !entry.contains("Exec=Rustify"));
-        let own = "[Desktop Entry]\nName=My music\nTryExec=4.fy\nExec=4.fy\nIcon=mine\n\n[Desktop Action Quit]\nExec=pkill 4.fy\n";
-        assert_eq!(user_desktop(Some(own), "new"), "[Desktop Entry]\nName=My music\nExec=new\nIcon=mine\n\n[Desktop Action Quit]\nExec=pkill 4.fy\n");
+        let own = "[Desktop Entry]\nName=My music\nTryExec=Fourify\nExec=Fourify\nIcon=mine\n\n[Desktop Action Quit]\nExec=pkill Fourify\n";
+        assert_eq!(user_desktop(Some(own), "new"), "[Desktop Entry]\nName=My music\nExec=new\nIcon=mine\n\n[Desktop Action Quit]\nExec=pkill Fourify\n");
 
-        let old = "[Desktop Entry]\nType=Application\nName=4.fy\nComment=Independent Spotify client\nExec=\"/x\"\nIcon=rustify\nTerminal=false\nCategories=AudioVideo;Audio;Player;\n";
+        let old = "[Desktop Entry]\nType=Application\nName=Fourify\nComment=Independent Spotify client\nExec=\"/x\"\nIcon=rustify\nTerminal=false\nCategories=AudioVideo;Audio;Player;\n";
         assert!(is_old_user_desktop(old));
         assert!(!is_old_user_desktop(own) && !is_old_user_desktop(&entry) && !is_old_user_desktop(&old.replace("Icon=rustify", "Icon=mine")));
     }
@@ -1641,7 +1641,7 @@ mod tests {
     fn an_update_that_cannot_be_copied_leaves_nothing() {
         let dir = std::env::temp_dir().join(format!("rustify-stage-{}", unique_suffix()));
         fs::create_dir_all(&dir).unwrap();
-        let [part, stage] = ["new.part", "4.fy.update"].map(|name| dir.join(name));
+        let [part, stage] = ["new.part", "Fourify.update"].map(|name| dir.join(name));
         assert!(stage_file(&part, &stage).is_err());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         fs::write(&part, "new").unwrap();
@@ -1662,8 +1662,8 @@ mod tests {
     fn run_mac_helper(new: bool, old: bool, block_move: bool, block_open: bool) -> (Option<String>, bool, usize) {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("rustify it's-{}", unique_suffix()));
-        let app = dir.join("Applications").join("4.fy.app");
-        let staged = dir.join("4.fy-9.app");
+        let app = dir.join("Applications").join("Fourify.app");
+        let staged = dir.join("Fourify-9.app");
         let helper = dir.join("helper");
         let bin = dir.join("bin");
         for d in [&helper, &bin] {
@@ -1688,7 +1688,7 @@ mod tests {
             // Moving the new app into place fails, everything else works.
             tool(
                 "mv",
-                "#!/bin/sh\ncase \"$1\" in *4.fy-9.app) exit 1;; esac\nexec /bin/mv \"$@\"\n"
+                "#!/bin/sh\ncase \"$1\" in *Fourify-9.app) exit 1;; esac\nexec /bin/mv \"$@\"\n"
                     .into(),
             );
         }

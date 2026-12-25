@@ -2,14 +2,14 @@
 //! window forward instead of creating another copy.
 use std::time::{Duration, Instant};
 
-/// Installed copies are called `4fy.exe`, downloaded ones carry the version
+/// Installed copies are called `Fourify.exe`, downloaded ones carry the version
 /// and platform in their name.
 #[cfg(any(windows, test))]
 fn player_file(path: &std::path::Path) -> bool {
     let name = path.to_string_lossy().to_ascii_lowercase();
     let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
     name.strip_suffix(".exe")
-        .and_then(|name| name.strip_prefix("4.fy").or_else(|| name.strip_prefix("4fy")))
+        .and_then(|name| name.strip_prefix("fourify"))
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', ' ', '(', '_', '.']))
         && !name.starts_with("rustify-cli")
 }
@@ -77,9 +77,9 @@ mod imp {
         },
     };
 
-    const MUTEX: &str = "Local\\4.fy.Player.v1";
+    const MUTEX: &str = "Local\\Fourify.Player.v1";
     /// Set on the window of the player, whatever its file is called.
-    const MARK: PCWSTR = w!("4.fy.Player.v1");
+    const MARK: PCWSTR = w!("Fourify.Player.v1");
 
     pub struct Guard(Option<HANDLE>);
 
@@ -120,8 +120,8 @@ mod imp {
         found: Vec<HWND>,
     }
 
-    /// Whether a program is a copy of 4.fy. A window title is not enough: a
-    /// folder or a web page called "4.fy" has the same one.
+    /// Whether a program is a copy of Fourify. A window title is not enough: a
+    /// folder or a web page called "Fourify" has the same one.
     fn is_player(pid: u32) -> bool {
         // Copies older than the mark. One may have been given any name, but starts from the same file.
         let same = |path: &Path| {
@@ -139,7 +139,7 @@ mod imp {
         let mut text = [0u16; 64];
         let len = GetWindowTextW(hwnd, &mut text);
         if len > 0
-            && String::from_utf16_lossy(&text[..len as usize]) == "4.fy"
+            && String::from_utf16_lossy(&text[..len as usize]) == "Fourify"
             && (!GetPropW(hwnd, MARK).is_invalid() || is_player(window_pid(hwnd)))
             && !search.found.contains(&hwnd)
         {
@@ -240,7 +240,7 @@ mod imp {
             .to_ascii_lowercase()
     }
 
-    /// Closes running 4.fy windows gracefully so they save playback first.
+    /// Closes running Fourify windows gracefully so they save playback first.
     /// `target` limits the gesture to processes started from that executable.
     pub fn close_running(target: Option<&Path>) -> Result<usize, String> {
         let windows = player_windows(false);
@@ -313,7 +313,7 @@ mod imp {
             }
         }
         if failed {
-            Err(crate::i18n::tr("Couldn’t close the open 4.fy window.").into())
+            Err(crate::i18n::tr("Couldn’t close the open Fourify window.").into())
         } else {
             Ok(selected.len())
         }
@@ -366,7 +366,7 @@ mod imp {
         #[cfg(target_os = "macos")]
         {
             return Command::new("osascript")
-                .args(["-e", r#"tell application "4.fy" to activate"#])
+                .args(["-e", r#"tell application "Fourify" to activate"#])
                 .output()
                 .is_ok_and(|out| out.status.success());
         }
@@ -377,14 +377,14 @@ mod imp {
                 return true;
             }
             for (bin, args) in [
-                ("wmctrl", vec!["-a", "4.fy"]),
+                ("wmctrl", vec!["-a", "Fourify"]),
                 (
                     "xdotool",
                     vec![
                         "search",
                         "--onlyvisible",
                         "--name",
-                        "^4.fy$",
+                        "^Fourify$",
                         "windowactivate",
                         "--sync",
                     ],
@@ -426,19 +426,19 @@ mod tests {
     #[test]
     fn only_rustify_programs_count_as_the_player() {
         for path in [
-            r"C:\Users\a\AppData\Local\Programs\4.fy\4fy.exe",
-            r"C:\Users\a\Downloads\4.fy-0.1.7-windows-x86_64.exe",
-            r"C:\Users\a\Downloads\4fy-0.1.7-windows-x86_64 (1).exe",
+            r"C:\Users\a\AppData\Local\Programs\Fourify\Fourify.exe",
+            r"C:\Users\a\Downloads\Fourify-0.1.7-windows-x86_64.exe",
+            r"C:\Users\a\Downloads\Fourify-0.1.7-windows-x86_64 (1).exe",
         ] {
             assert!(player_file(Path::new(path)), "{path}");
         }
         for path in [
             r"C:\Windows\explorer.exe",
-            r"C:\Program Files\4.fy\chrome.exe",
+            r"C:\Program Files\Fourify\chrome.exe",
             r"C:\tools\rustify-cli.exe",
-            r"C:\tools\4fying.exe",
+            r"C:\tools\Fourifying.exe",
             r"C:\tools\Rustify.exe",
-            r"C:\tools\4.fy",
+            r"C:\tools\Fourify",
         ] {
             assert!(!player_file(Path::new(path)), "{path}");
         }

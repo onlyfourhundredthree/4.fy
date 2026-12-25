@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::time::Duration;
 
 /// LRCLIB asks clients to say who they are.
-const LRCLIB_AGENT: &str = concat!("4.fy/", env!("CARGO_PKG_VERSION"), " (based on Rustify)");
+const LRCLIB_AGENT: &str = concat!("Fourify/", env!("CARGO_PKG_VERSION"), " (based on Rustify)");
 /// How long LRCLIB may still take once Spotify has answered, with lyrics and without.
 const LRCLIB_WAIT: [Duration; 2] = [Duration::from_millis(1500), Duration::from_secs(5)];
 

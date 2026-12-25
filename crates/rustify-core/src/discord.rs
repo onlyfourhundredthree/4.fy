@@ -108,7 +108,7 @@ impl DiscordPresence {
     }
 }
 
-/// Public application registered for 4.fy's desktop Rich Presence.
+/// Public application registered for Fourify's desktop Rich Presence.
 pub const DEFAULT_CLIENT_ID: &str = "1583970475883626640";
 const RUSTIFY_LOGO: &str =
     "https://raw.githubusercontent.com/Davidonchik/rustify/v0.1.2/assets/rustify_logo.png";
@@ -141,7 +141,7 @@ pub fn valid_client_id(id: &str) -> bool {
     (17..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Starts desktop Rich Presence using the registered 4.fy application.
+/// Starts desktop Rich Presence using the registered Fourify application.
 pub fn spawn() -> Option<DiscordPresence> {
     Some(spawn_with_client_id(DEFAULT_CLIENT_ID, configured_asset()))
 }
@@ -206,7 +206,7 @@ fn activity_json(activity: &DiscordActivity, asset: Option<&str>) -> Value {
             assets["large_url"] = json!(url);
         }
     }
-    // 4.fy: no GitHub button, like the Spotify card.
+    // Fourify: no GitHub button, like the Spotify card.
     obj.insert("assets".into(), assets);
     Value::Object(obj)
 }
@@ -910,7 +910,7 @@ mod tests {
     fn live_discord_application() {
         let mut pipe = connect(DEFAULT_CLIENT_ID, &mut || false).expect("Discord READY");
         let mut nonce = 1;
-        let mut activity = DiscordActivity::now("4.fy", "Rich Presence");
+        let mut activity = DiscordActivity::now("Fourify", "Rich Presence");
         activity.end_timestamp = activity.start_timestamp.map(|s| s + 60);
         activity.link = Some("https://open.spotify.com/".into());
         let reply = send_activity(&mut pipe, pid(), Some(&activity), None, &mut nonce);

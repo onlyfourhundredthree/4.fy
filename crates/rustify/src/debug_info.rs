@@ -10,7 +10,7 @@ use rustify_player::PlayerState;
 struct System {
     os: Option<String>,
     cpu: Option<String>,
-    /// Memory in bytes: of the machine, free for new programs, and taken by 4.fy.
+    /// Memory in bytes: of the machine, free for new programs, and taken by Fourify.
     ram: Option<u64>,
     ram_available: Option<u64>,
     ram_used: Option<u64>,
@@ -31,7 +31,7 @@ pub fn text(ctx: &Context, window: Option<&Window>, frame: &FrameInfo, extra: &E
     let s = system();
     let gib = |bytes: Option<u64>| known(bytes.map(|b| format!("{:.1} GiB", b as f64 / (1u64 << 30) as f64)));
     let ms = |t: f32| format!("{t:.1} ms");
-    let mut out = format!("**4.fy** {}\n\n", build());
+    let mut out = format!("**Fourify** {}\n\n", build());
     let mut line = |name: &str, value: String| out += &format!("- {name}: {value}\n");
     line("OS", known(s.os));
     if cfg!(target_os = "linux") {
@@ -46,7 +46,7 @@ pub fn text(ctx: &Context, window: Option<&Window>, frame: &FrameInfo, extra: &E
     }
     line("CPU", format!("{}, {} threads", known(s.cpu), known(std::thread::available_parallelism().ok())));
     let used = known(s.ram_used.map(|b| format!("{} MiB", b >> 20)));
-    line("RAM", format!("{} total, {} available, {used} used by 4.fy", gib(s.ram), gib(s.ram_available)));
+    line("RAM", format!("{} total, {} available, {used} used by Fourify", gib(s.ram), gib(s.ram_available)));
     line("Processes", known(s.processes));
     line("GPU", known(Some(&ctx.graphics)));
     let monitor = window.and_then(|w| w.current_monitor()).map(|m| {

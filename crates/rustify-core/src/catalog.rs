@@ -3427,7 +3427,7 @@ pub async fn remove_recent_searches(
 }
 
 /// Saves an entity to Spotify's search history (used for results opened from
-/// 4.fy search).
+/// Fourify search).
 pub async fn save_recent_searches(
     pf: &Pathfinder,
     uris: &[String],

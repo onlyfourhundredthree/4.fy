@@ -87,7 +87,7 @@ enum Auth {
     Ready(AuthSession),
     Approved(login::StoredSession),
 }
-struct FourFy {
+struct Fourify {
     #[cfg(windows)]
     start_minimized: bool,
     window: Option<Arc<Window>>,
@@ -122,7 +122,7 @@ fn display_scale(points: f32) -> f32 {
 fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
 }
-impl FourFy {
+impl Fourify {
     /// Measures the monitor of the window. Returns whether that changes how large things are.
     fn measure_display(&mut self) -> bool {
         let Some(w) = &self.window else { return false };
@@ -383,7 +383,7 @@ impl FourFy {
                     }
                 }
                 Auth::Start(msg) => {
-                    welcome_header(ui, tr("Welcome to 4.fy"), msg, t, false);
+                    welcome_header(ui, tr("Welcome to Fourify"), msg, t, false);
                     let retry = !signed_out().exists();
                     center(
                         ui,
@@ -417,7 +417,7 @@ impl FourFy {
                     }
                 }
                 _ => {
-                    welcome_header(ui, tr("4.fy"), tr("Connecting to Spotify…"), t, true);
+                    welcome_header(ui, tr("Fourify"), tr("Connecting to Spotify…"), t, true);
                     ui.in_rect("busy", sub(a, w * 0.5 - 14., 210., 28., 28.), |ui| {
                         ui.spinner();
                     });
@@ -434,7 +434,7 @@ impl FourFy {
         });
     }
 }
-impl FourFy {
+impl Fourify {
     /// The chosen version of the interface. `None` before the first choice.
     fn skin(&self) -> Option<Skin> {
         self.desk.as_ref().map_or(self.stored_skin, |d| d.extra.skin)
@@ -445,7 +445,7 @@ impl FourFy {
         Look::of(skin, &Default::default()).apply(ctx)
     }
 }
-impl App for FourFy {
+impl App for Fourify {
     fn zoom(&self) -> f32 {
         // Spotify's 100 % is about a step smaller than the glass layout's usual size.
         let usual = if self.skin() == Some(Skin::Spotify) { USUAL * 0.9 } else { USUAL };
@@ -718,7 +718,7 @@ impl App for FourFy {
 }
 /// The name of the desktop file and the icon on Linux. Wayland finds both by the id of the window.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-const APP_ID: &str = "app.fourfy.Player";
+const APP_ID: &str = "app.fourify.Player";
 
 fn run_app() -> Result<(), String> {
     #[cfg(windows)]
@@ -759,7 +759,7 @@ fn run_app() -> Result<(), String> {
     if let Some(e) = &stored {
         themes::start(e.custom.as_deref(), e.theme.as_deref())
     }
-    let app = FourFy {
+    let app = Fourify {
         #[cfg(windows)]
         start_minimized: startup == autostart::Mode::Minimized,
         window: None,
@@ -782,7 +782,7 @@ fn run_app() -> Result<(), String> {
         Options {
             #[cfg(windows)]
             visible: !app.start_minimized,
-            title: tr("4.fy").into(),
+            title: tr("Fourify").into(),
             app_id: APP_ID.into(),
             icon: Some(chrome::app_icon()),
             size: (1340. * USUAL, 844. * USUAL),
@@ -806,11 +806,11 @@ fn report_startup_error(error: &str) {
     {
         use windows::core::PCWSTR;
         use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-        let body: Vec<u16> = format!("{}\n\n{error}", tr("4.fy couldn’t start:"))
+        let body: Vec<u16> = format!("{}\n\n{error}", tr("Fourify couldn’t start:"))
             .encode_utf16()
             .chain(Some(0))
             .collect();
-        let title: Vec<u16> = tr("4.fy").encode_utf16().chain(Some(0)).collect();
+        let title: Vec<u16> = tr("Fourify").encode_utf16().chain(Some(0)).collect();
         unsafe {
             MessageBoxW(
                 None,
@@ -821,7 +821,7 @@ fn report_startup_error(error: &str) {
         }
     }
     #[cfg(not(windows))]
-    eprintln!("4.fy couldn’t start: {error}");
+    eprintln!("Fourify couldn’t start: {error}");
 }
 
 #[test]

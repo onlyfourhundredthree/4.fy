@@ -136,7 +136,7 @@ mod imp {
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, Str, Value};
 
     /// Flatpak lets an app own only names that start with its id.
-    const BUS_NAME: &str = "app.fourfy.Player.Tray";
+    const BUS_NAME: &str = "app.fourify.Player.Tray";
     const ITEM_PATH: &str = "/StatusNotifierItem";
     const ITEM: &str = "org.kde.StatusNotifierItem";
     const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -185,7 +185,7 @@ mod imp {
     fn tip() -> String {
         TIP.lock()
             .map(|s| s.clone())
-            .unwrap_or_else(|_| "4.fy".into())
+            .unwrap_or_else(|_| "Fourify".into())
     }
 
     fn icon_pixmap() -> Vec<Pixmap> {
@@ -220,7 +220,7 @@ mod imp {
         }
         #[zbus(property)]
         fn title(&self) -> String {
-            "4.fy".into()
+            "Fourify".into()
         }
         #[zbus(property)]
         fn status(&self) -> String {
@@ -282,7 +282,7 @@ mod imp {
         fn secondary_activate(&self, _x: i32, _y: i32) {}
         fn scroll(&self, _delta: i32, _orientation: String) {}
         /// Our own addition, for `raise_running`. Started again on another desktop of the same user,
-        /// 4.fy moves there: two of them would take the playback and the settings from each other.
+        /// Fourify moves there: two of them would take the playback and the settings from each other.
         /// `false` when this one is about to end.
         fn open_on(&self, wayland: String, x11: String) -> bool {
             if EXITING.load(Ordering::Relaxed) {
@@ -315,9 +315,9 @@ mod imp {
             let label = match id {
                 1 => {
                     if VISIBLE.load(Ordering::Relaxed) {
-                        tr("Hide 4.fy")
+                        tr("Hide Fourify")
                     } else {
-                        tr("Show 4.fy")
+                        tr("Show Fourify")
                     }
                 }
                 2 => {
@@ -329,7 +329,7 @@ mod imp {
                 }
                 3 => tr("Next track"),
                 4 => tr("Previous track"),
-                5 => tr("Quit 4.fy"),
+                5 => tr("Quit Fourify"),
                 _ => "",
             };
             p.insert("label".into(), sval(label));
@@ -460,7 +460,7 @@ mod imp {
         }
     }
 
-    /// Shows the window of the 4.fy that is already running, unless that one ends.
+    /// Shows the window of the Fourify that is already running, unless that one ends.
     pub fn raise_running() -> bool {
         zbus::blocking::connection::Builder::session()
             .and_then(|b| b.method_timeout(Duration::from_secs(1)).build())
@@ -695,7 +695,7 @@ mod imp {
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         if let Some(button) = item.button(mtm) {
             button.setTitle(&NSString::from_str("♪"));
-            button.setToolTip(Some(&NSString::from_str("4.fy")));
+            button.setToolTip(Some(&NSString::from_str("Fourify")));
         }
         let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
@@ -704,7 +704,7 @@ mod imp {
         let visibility = menu_item(
             &menu,
             mtm,
-            crate::i18n::tr("Hide 4.fy"),
+            crate::i18n::tr("Hide Fourify"),
             sel!(toggleVisibility:),
             target,
         );
@@ -734,7 +734,7 @@ mod imp {
         let quit = menu_item(
             &menu,
             mtm,
-            crate::i18n::tr("Quit 4.fy"),
+            crate::i18n::tr("Quit Fourify"),
             sel!(quitRustify:),
             target,
         );
@@ -760,9 +760,9 @@ mod imp {
 
     fn sync_visibility(tray: &MacTray) {
         let label = if VISIBLE.load(Ordering::Relaxed) {
-            crate::i18n::tr("Hide 4.fy")
+            crate::i18n::tr("Hide Fourify")
         } else {
-            crate::i18n::tr("Show 4.fy")
+            crate::i18n::tr("Show Fourify")
         };
         tray.visibility.setTitle(&NSString::from_str(label));
     }
@@ -782,7 +782,7 @@ mod imp {
                 tray.previous
                     .setTitle(&NSString::from_str(crate::i18n::tr("Previous track")));
                 tray.quit
-                    .setTitle(&NSString::from_str(crate::i18n::tr("Quit 4.fy")));
+                    .setTitle(&NSString::from_str(crate::i18n::tr("Quit Fourify")));
             }
         });
     }
@@ -906,7 +906,7 @@ mod imp {
         data.hIcon = HICON(HICON_RAW.load(Ordering::Relaxed) as *mut _);
         let tip = TIP.lock().map(|s| s.clone()).unwrap_or_default();
         let tip = if tip.is_empty() {
-            "4.fy".to_owned()
+            "Fourify".to_owned()
         } else {
             tip
         };
@@ -983,9 +983,9 @@ mod imp {
             menu,
             1,
             if visible {
-                tr("Hide 4.fy")
+                tr("Hide Fourify")
             } else {
-                tr("Show 4.fy")
+                tr("Show Fourify")
             },
         );
         menu_separator(menu);
@@ -1001,7 +1001,7 @@ mod imp {
         menu_item(menu, 3, tr("Next track"));
         menu_item(menu, 4, tr("Previous track"));
         menu_separator(menu);
-        menu_item(menu, 5, tr("Quit 4.fy"));
+        menu_item(menu, 5, tr("Quit Fourify"));
         let mut point = POINT::default();
         let _ = unsafe { GetCursorPos(&mut point) };
         unsafe {

@@ -378,7 +378,7 @@ pub fn default_css_path() -> PathBuf {
     user_data::data_dir().join("custom.css")
 }
 
-const TEMPLATE_CSS: &str = r#"/* 4.fy Custom CSS — changes apply immediately (hot-reload)
+const TEMPLATE_CSS: &str = r#"/* Fourify Custom CSS — changes apply immediately (hot-reload)
  *
  * Examples:
  *
@@ -473,7 +473,7 @@ pub fn show_folder(path: &Path) {
 }
 
 /// Starts a program and waits for it on the side. Without that it stays in the process list until
-/// 4.fy ends.
+/// Fourify ends.
 #[cfg(unix)]
 fn launch(command: &mut std::process::Command) {
     if let Ok(mut child) = command.spawn() {

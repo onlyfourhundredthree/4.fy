@@ -80,7 +80,7 @@ async fn main() {
     }
     if args[0] == "discord-test" {
         use rustify_core::discord;
-        let details = args.get(1).map(String::as_str).unwrap_or("4.fy");
+        let details = args.get(1).map(String::as_str).unwrap_or("Fourify");
         let state = args.get(2).map(String::as_str).unwrap_or("Test activity");
         let secs = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2);
         let client_id = discord::configured_client_id().expect("Discord application ID");

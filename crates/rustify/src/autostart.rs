@@ -3,7 +3,7 @@ use std::{io, path::Path};
 use windows_registry::CURRENT_USER;
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const NAME: &str = "4.fy";
+const NAME: &str = "Fourify";
 const NORMAL: &str = "--autostart";
 const MINIMIZED: &str = "--autostart-minimized";
 
@@ -111,34 +111,34 @@ mod tests {
 
     #[test]
     fn parses_and_formats_the_run_command() {
-        let value = r#""D:\Музыка и видео\4.fy portable.exe" --autostart-minimized"#;
+        let value = r#""D:\Музыка и видео\Fourify portable.exe" --autostart-minimized"#;
         let (path, arg) = parse(value).unwrap();
         assert_eq!(
             Path::new(path),
-            Path::new(r"D:\Музыка и видео\4.fy portable.exe")
+            Path::new(r"D:\Музыка и видео\Fourify portable.exe")
         );
         assert_eq!(Mode::from_arg(Some(arg)), Mode::Minimized);
-        assert_eq!(parse(r"C:\4fy.exe --autostart"), None);
-        assert_eq!(parse(r#""C:\4fy.exe""#), None);
+        assert_eq!(parse(r"C:\Fourify.exe --autostart"), None);
+        assert_eq!(parse(r#""C:\Fourify.exe""#), None);
         assert_eq!(
-            command(Path::new(r"C:\4fy.exe"), Mode::Off).unwrap(),
+            command(Path::new(r"C:\Fourify.exe"), Mode::Off).unwrap(),
             None
         );
         assert_eq!(
-            command(Path::new(r"C:\4.fy\4fy.exe"), Mode::Normal)
+            command(Path::new(r"C:\Fourify\Fourify.exe"), Mode::Normal)
                 .unwrap()
                 .as_deref(),
-            Some(r#""C:\4.fy\4fy.exe" --autostart"#)
+            Some(r#""C:\Fourify\Fourify.exe" --autostart"#)
         );
-        let long = format!(r"C:\{}\4fy.exe", "a".repeat(260));
+        let long = format!(r"C:\{}\Fourify.exe", "a".repeat(260));
         assert!(command(Path::new(&long), Mode::Normal).is_err());
     }
 
     #[test]
     fn startup_round_trip() -> io::Result<()> {
         let key = format!(r"Software\RustifyTest-{}", uuid::Uuid::new_v4());
-        let installed = Path::new(r"C:\Program Files\4.fy\4fy.exe");
-        let portable = Path::new(r"D:\Музыка и видео\4.fy portable.exe");
+        let installed = Path::new(r"C:\Program Files\Fourify\Fourify.exe");
+        let portable = Path::new(r"D:\Музыка и видео\Fourify portable.exe");
         assert_eq!(read(&key, installed)?, Mode::Off);
         write(&key, installed, Mode::Normal)?;
         assert_eq!(read(&key, installed)?, Mode::Normal);
@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(read(&key, portable)?, Mode::Minimized);
         assert_eq!(
             CURRENT_USER.open(&key)?.get_string(NAME)?,
-            r#""D:\Музыка и видео\4.fy portable.exe" --autostart-minimized"#
+            r#""D:\Музыка и видео\Fourify portable.exe" --autostart-minimized"#
         );
         write(&key, portable, Mode::Off)?;
         write(&key, portable, Mode::Off)?;

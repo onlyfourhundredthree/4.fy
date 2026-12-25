@@ -848,7 +848,7 @@ impl Player {
             id,
             eq,
             1.,
-            "4.fy",
+            "Fourify",
         )
     }
 
@@ -987,7 +987,7 @@ impl Player {
             id,
             eq,
             1.,
-            "4.fy",
+            "Fourify",
         )
     }
 
@@ -1011,7 +1011,7 @@ impl Player {
         eq: Arc<EqShared>,
         initial_volume: f32,
     ) -> Result<Self, String> {
-        Self::open_decoder(reader, duration_ms, id, eq, initial_volume, "4.fy Mix", false)
+        Self::open_decoder(reader, duration_ms, id, eq, initial_volume, "Fourify Mix", false)
     }
 
     fn open_decoder(

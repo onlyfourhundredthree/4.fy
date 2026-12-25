@@ -43,7 +43,7 @@ impl Walk {
         std::env::set_var("SPOTIFY_ACCESS_TOKEN", "fixture");
         assert!(fixture::active(), "set RUSTIFY_FIXTURE, or this test would sign in for real");
         let mut host = Headless::new(size.0, size.1, ppp).expect("a GPU");
-        // The same look as `FourFy::setup`.
+        // The same look as `Fourify::setup`.
         host.ctx.theme.dark = true;
         host.ctx.theme.accent = ACCENT;
         host.ctx.theme.body_size = 15.;
@@ -676,7 +676,7 @@ fn sung_page() -> Page {
         line(21_000, "꽃피는 산골", &[(0, 21_000, 21_600), (10, 21_700, 22_800)]),
         line(32_000, "And start again from two", &[]),
     ];
-    Page::Lyrics(lyrics::Lyrics { sync_type: "SYLLABLE_SYNCED".into(), lines, provider_display_name: Some("4.fy fixtures".into()), ..Default::default() })
+    Page::Lyrics(lyrics::Lyrics { sync_type: "SYLLABLE_SYNCED".into(), lines, provider_display_name: Some("Fourify fixtures".into()), ..Default::default() })
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
@@ -1777,7 +1777,7 @@ async fn two_voices_are_sung_together() {
             line(7_500, 11_500, "Follow the river home"),
             line(12_000, 15_000, "And the lights are calling"),
         ],
-        provider_display_name: Some("4.fy fixtures".into()),
+        provider_display_name: Some("Fourify fixtures".into()),
         ..Default::default()
     };
     w.desk().pages.insert(Route::Lyrics(uri.clone()), Arc::new(Page::Lyrics(page)));
@@ -2055,7 +2055,7 @@ async fn equalizer_in_small_windows() {
         w.desk().v.connect = crate::connect::ConnectState { enabled: true, connected: true, cluster: Some(cluster), ..Default::default() };
         w.wait().await;
         w.save(&format!("9d-equalizer-{tag}-remote"));
-        w.click("Play on 4.fy to see the spectrum");
+        w.click("Play on Fourify to see the spectrum");
         assert!(w.desk().v.pane == Pane::Connect);
     }
 }
@@ -2112,7 +2112,7 @@ async fn zoom_in_settings() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn settings_at_every_size() {
-    const CLOSE: &str = "Close button should minimize the 4.fy window";
+    const CLOSE: &str = "Close button should minimize the Fourify window";
     for (size, tag) in [(SMALL, "small"), (NORMAL, "normal"), (WIDE, "wide"), ((2560, 1400), "huge")] {
         let mut w = Walk::playing(size).await;
         w.go(Route::Settings).await;
@@ -2302,7 +2302,7 @@ async fn covers_and_debug_info_in_settings() {
     w.save("96-debug-info");
     let copied: Vec<_> = w.host.ctx.host_commands.iter().filter_map(|c| if let rust_glass::context::HostCommand::Copy(s) = c { Some(s.clone()) } else { None }).collect();
     let [text] = &copied[..] else { panic!("copied {} times", copied.len()) };
-    assert!(text.starts_with(&format!("**4.fy** {}", debug_info::build())) && text.contains("- RAM: ") && !text.contains("Mira"), "{text}");
+    assert!(text.starts_with(&format!("**Fourify** {}", debug_info::build())) && text.contains("- RAM: ") && !text.contains("Mira"), "{text}");
 }
 
 /// The search is above every page, the player keeps its buttons in place, and the glass can be
@@ -2591,7 +2591,7 @@ async fn what_the_keyboard_and_screen_readers_find() {
     w.wait().await;
     assert!(titles(&w).iter().any(|t| t == "Local files"), "{:?}", titles(&w));
 }
-/// Never goes back to 4.fy's activity: that would connect to Discord.
+/// Never goes back to Fourify's activity: that would connect to Discord.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn discord_activity_in_settings() {
@@ -2607,7 +2607,7 @@ async fn discord_activity_in_settings() {
         w.wait().await;
         assert_eq!(w.desk().extra.discord_source, DiscordSource::Spotify);
         assert!(!w.desk().v.own_presence, "a single change counts at once");
-        for source in ["4.fy", "Spotify", "4.fy", "Spotify"] {
+        for source in ["Fourify", "Spotify", "Fourify", "Spotify"] {
             w.click(source);
             let v = &w.desk().v;
             assert!(!v.own_presence && v.discord_due.is_some(), "more of them wait for the last one");

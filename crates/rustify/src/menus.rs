@@ -1985,7 +1985,7 @@ fn sign_out_dialog(
             center(
                 ui,
                 sub(a, 0., 0., a.width(), 38.),
-                tr("Sign out of 4.fy?"),
+                tr("Sign out of Fourify?"),
                 30.,
                 Weight::Bold,
                 WHITE,

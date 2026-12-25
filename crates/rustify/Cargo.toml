@@ -6,7 +6,7 @@ license.workspace = true
 build = "build.rs"
 
 [[bin]]
-name = "4fy"
+name = "Fourify"
 path = "src/main.rs"
 
 [features]

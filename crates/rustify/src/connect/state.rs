@@ -108,7 +108,7 @@ pub(super) fn controllable(s: &PlayerState) -> bool {
 }
 
 /// The quality fields reported to Spotify Connect, taken from the stream
-/// 4.fy is actually playing rather than fixed constants.
+/// Fourify is actually playing rather than fixed constants.
 fn playback_quality(
     quality: rustify_core::spclient::AudioQuality,
     format: Option<u32>,

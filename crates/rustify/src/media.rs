@@ -63,7 +63,7 @@ mod linux {
         }
         #[zbus(property)]
         fn identity(&self) -> String {
-            "4.fy".into()
+            "Fourify".into()
         }
         #[zbus(property)]
         fn desktop_entry(&self) -> String {
@@ -608,7 +608,7 @@ mod linux {
                 )
                 .unwrap();
             let identity: OwnedValue = reply.body().deserialize().unwrap();
-            assert_eq!(String::try_from(identity).unwrap(), "4.fy");
+            assert_eq!(String::try_from(identity).unwrap(), "Fourify");
 
             conn.call_method(
                 Some(BUS_NAME),

@@ -50,7 +50,7 @@ pub struct Theme {
     pub author: String,
     pub about: String,
     pub version: String,
-    /// The version of 4.fy it was made for, when it uses something new.
+    /// The version of Fourify it was made for, when it uses something new.
     pub needs: String,
     /// The version of the interface it is for. A color theme has none.
     pub base: Option<Skin>,
@@ -133,7 +133,7 @@ impl Theme {
     fn is_unsigned(&self) -> bool {
         matches!(self.author.as_str(), "" | "me")
     }
-    /// Whether this version of 4.fy has all it needs. A preview counts as the version it leads to.
+    /// Whether this version of Fourify has all it needs. A preview counts as the version it leads to.
     fn fits(&self) -> bool {
         let current = updater::CURRENT_VERSION.split('-').next().unwrap_or("");
         self.needs.is_empty() || !updater::version_newer(&self.needs, current)
@@ -470,7 +470,7 @@ struct State {
     own: bool,
     /// The gallery has a newer one.
     old: bool,
-    /// This version of 4.fy cannot show it yet.
+    /// This version of Fourify cannot show it yet.
     ahead: bool,
 }
 
@@ -718,7 +718,7 @@ impl Desk {
     pub fn add_theme(&mut self, ctx: &mut Context, path: &Path) {
         let css = stamp(path).and_then(|_| std::fs::read(path).ok()).map(|b| String::from_utf8_lossy(&b).replace("\r\n", "\n"));
         let Some(css) = css.filter(|css| css::parse_css_with_stats(css).1 > 0) else {
-            ctx.toast(Some(Icon::Warning), tr("This file is no theme for 4.fy"));
+            ctx.toast(Some(Icon::Warning), tr("This file is no theme for Fourify"));
             return;
         };
         let id = slug(&path.file_stem().unwrap_or_default().to_string_lossy());
@@ -1003,7 +1003,7 @@ impl Desk {
         let below = if usual {
             worn.title().to_owned()
         } else if state.ahead {
-            tf("Needs 4.fy {version}", &[("version", &theme.needs)])
+            tf("Needs Fourify {version}", &[("version", &theme.needs)])
         } else if theme.is_unsigned() {
             tr("Your own theme").to_owned()
         } else {
@@ -1030,7 +1030,7 @@ impl Desk {
     /// Who made a theme, in one line. Returns how wide that is.
     fn theme_author(&mut self, ui: &mut Ui, a: Rect, theme: &Theme, state: State, facts: &Facts, size: f32) -> f32 {
         let other = if state.ahead {
-            Some(tf("Needs 4.fy {version}", &[("version", &theme.needs)]))
+            Some(tf("Needs Fourify {version}", &[("version", &theme.needs)]))
         } else if theme.is_unsigned() {
             Some(tr("Your own theme").to_owned())
         } else {
@@ -1272,7 +1272,7 @@ fn copied(ctx: &mut Context, guide: String) {
 fn photo_of(facts: &Facts) -> ImageSet {
     ImageSet { sources: vec![ImageSource { url: facts.avatar.clone(), width: None, height: None }] }
 }
-/// Marks what comes from the makers of 4.fy, on a picture or beside a name. Returns how wide it is.
+/// Marks what comes from the makers of Fourify, on a picture or beside a name. Returns how wide it is.
 fn official_mark(ui: &mut Ui, at: Vec2, on_picture: bool) -> f32 {
     let s = tr("Official");
     let a = rect(at.x, at.y, ui.ctx.measure(s, 12., Weight::Semibold).x + 34., 24.);
@@ -1350,7 +1350,7 @@ mod tests {
                 say("needs an @version such as 1.0.0".into())
             }
             if !t.fits() {
-                say(format!("@needs {} is newer than this 4.fy", t.needs))
+                say(format!("@needs {} is newer than this Fourify", t.needs))
             }
             if t.css.len() > 16 << 10 {
                 say("is larger than 16 KB".into())

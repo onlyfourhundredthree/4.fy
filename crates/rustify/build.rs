@@ -41,20 +41,20 @@ fn main() {
     }
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir");
     let icon = std::path::Path::new(&manifest)
-        .join("../../assets/4fy.ico")
+        .join("../../assets/fourify.ico")
         .canonicalize()
-        .expect("assets/4fy.ico");
+        .expect("assets/fourify.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
 
     let mut res = winresource::WindowsResource::new();
     res.set_language(0x0409);
     res.set_icon(icon.to_str().expect("icon path"));
-    res.set("ProductName", "4.fy");
-    res.set("FileDescription", "4.fy");
-    res.set("OriginalFilename", "4fy.exe");
-    res.set("InternalName", "4.fy");
-    res.set("CompanyName", "4.fy");
+    res.set("ProductName", "Fourify");
+    res.set("FileDescription", "Fourify");
+    res.set("OriginalFilename", "Fourify.exe");
+    res.set("InternalName", "Fourify");
+    res.set("CompanyName", "Fourify");
     res.set("LegalCopyright", "MIT. Based on Rustify (c) 2026 Rustify contributors");
-    res.set("Comments", "4.fy - personal Spotify player");
+    res.set("Comments", "Fourify - personal Spotify player");
     res.compile().expect("compile Windows resources");
 }

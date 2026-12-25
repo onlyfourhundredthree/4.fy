@@ -402,7 +402,7 @@ fn render_lyric_progress() {
             let a = ctx.screen;
             ctx.background().fill(a, 0., Color::hex(0x191927));
             region(ctx, "steps", a, |ui| {
-                let line = lyrics::LyricLine { words: "4.fy".into(), ..Default::default() };
+                let line = lyrics::LyricLine { words: "Fourify".into(), ..Default::default() };
                 let words = sung::words(&line, 1000);
                 let layout = ui.layout_text(&line.words, &TextStyle::new(44.).weight(Weight::Bold));
                 for (i, ms) in [0, 250, 500, 2000].into_iter().enumerate() {

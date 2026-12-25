@@ -20,7 +20,7 @@ pub fn data_dir() -> PathBuf {
     #[cfg(windows)]
     {
         let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
-        PathBuf::from(local).join("4fy")
+        PathBuf::from(local).join("fourify")
     }
     #[cfg(target_os = "macos")]
     {
@@ -29,25 +29,25 @@ pub fn data_dir() -> PathBuf {
                 return PathBuf::from(home)
                     .join("Library")
                     .join("Application Support")
-                    .join("4fy");
+                    .join("fourify");
             }
         }
-        PathBuf::from(".4fy")
+        PathBuf::from(".fourify")
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
             // The specification has a relative path ignored.
             if Path::new(&xdg).is_absolute() {
-                return PathBuf::from(xdg).join("4fy");
+                return PathBuf::from(xdg).join("fourify");
             }
         }
         if let Ok(home) = std::env::var("HOME") {
             if !home.is_empty() {
-                return PathBuf::from(home).join(".local").join("share").join("4fy");
+                return PathBuf::from(home).join(".local").join("share").join("fourify");
             }
         }
-        PathBuf::from(".4fy")
+        PathBuf::from(".fourify")
     }
 }
 

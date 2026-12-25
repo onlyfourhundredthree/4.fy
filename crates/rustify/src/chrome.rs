@@ -55,7 +55,7 @@ pub fn show_minimized(w: &Window) {
 #[cfg(any(windows, target_os = "macos"))]
 static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
 
-/// How far a page stays below the top of the window. `own` is the room for the controls 4.fy
+/// How far a page stays below the top of the window. `own` is the room for the controls Fourify
 /// draws itself. macOS lays its title bar over the page instead, equally tall at any zoom.
 #[cfg(not(target_os = "macos"))]
 pub fn top_inset(own: f32) -> f32 {
@@ -410,7 +410,7 @@ pub fn strip(ctx: &mut Context, maximized: bool, native: bool) -> Option<Action>
     text(
         &mut ui,
         rect(24., 7., 100., 26.),
-        "4.fy",
+        "Fourify",
         13.,
         Weight::Bold,
         text_color(),
@@ -722,7 +722,7 @@ mod tests {
         };
         let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
         let attrs = Window::default_attributes()
-            .with_title("4.fy full screen test")
+            .with_title("Fourify full screen test")
             .with_decorations(false);
         #[allow(deprecated)]
         let w = event_loop.create_window(attrs).unwrap();
@@ -751,7 +751,7 @@ mod tests {
         };
         let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
         let attrs = Window::default_attributes()
-            .with_title("4.fy start test")
+            .with_title("Fourify start test")
             .with_visible(false)
             .with_decorations(false);
         #[allow(deprecated)]
@@ -786,7 +786,7 @@ mod tests {
         let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
         #[allow(deprecated)]
         let w = event_loop
-            .create_window(Window::default_attributes().with_title("4.fy button test").with_decorations(false))
+            .create_window(Window::default_attributes().with_title("Fourify button test").with_decorations(false))
             .unwrap();
         native_frame(&w, true);
         let RawWindowHandle::Win32(raw) = w.window_handle().unwrap().as_raw() else { unreachable!() };
