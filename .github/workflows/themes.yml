@@ -49,7 +49,8 @@ jobs:
           # The app runs without a network here, for which it needs a namespace of its own.
           sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
           printf 'pcm.!default { type null }\nctl.!default { type null }\n' > ~/.asoundrc
-          LAB_OUT="$PWD/shots" scripts/ui-lab.sh walk pictures_of_the_themes
+          # Through bash, so the script runs even where git lost its executable bit.
+          LAB_OUT="$PWD/shots" bash scripts/ui-lab.sh walk pictures_of_the_themes
       - name: Build the gallery
         env:
           GITHUB_TOKEN: ${{ github.token }}
