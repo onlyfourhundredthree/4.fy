@@ -733,7 +733,10 @@ impl Desk {
         self.v.search_at = None;
         self.v.search_history_open = false;
         let q = self.v.query.trim().to_owned();
-        if let Some(route) = Route::link(&q) {
+        let song_link = rustify_core::youtube::from_link(&q).is_some_and(|u| rustify_core::youtube::is_track(&u));
+        if song_link && !rustify_core::youtube::enabled() {
+            ui.ctx.toast(Some(Icon::Warning), tr("Turn on YouTube Music in Settings to hear this song"));
+        } else if let Some(route) = Route::link(&q) {
             ui.ctx.set_focus(None);
             self.go(route)
         } else if matches!(self.route, Route::Search(_)) {

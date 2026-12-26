@@ -309,6 +309,21 @@ mod tests {
         assert!((seconds - known).abs() < 3., "{seconds} vs {known}");
     }
 
+    /// A song that is only a video someone uploaded: found by its whole title, and by its link.
+    /// `cargo test -p rustify-core uploaded -- --ignored`
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn a_song_someone_uploaded_is_found() {
+        // Before the search, which would leave the track known.
+        let uri = from_link("https://music.youtube.com/watch?v=bLmX-J31Tn8").unwrap();
+        let t = innertube::track(&uri).await.unwrap();
+        eprintln!("link: {} - {} ({} ms)", t.artist_names, t.title, t.duration_ms);
+        assert!(!t.title.is_empty() && t.duration_ms > 0);
+        let found = innertube::search("yarın olmaz bugün, yarım olmaz bütün").await.unwrap();
+        eprintln!("{} found, first {} - {}", found.len(), found[0].artist_names, found[0].title);
+        assert_eq!(found[0].uri, uri);
+    }
+
     #[test]
     fn uris() {
         assert_eq!(video_id("ytm:5cLimFRY88U"), Some("5cLimFRY88U"));

@@ -176,6 +176,11 @@ impl Jobs {
             Route::Home(f) => Page::Home(load_home(&pf, f).await?),
             Route::Search(q) if q.is_empty() => Page::Browse(load_browse(&pf).await?),
             Route::Search(q) if youtube::enabled() => {
+                // A song has no page: its link finds that song, rather than the words of the link.
+                if let Some(uri) = youtube::from_link(q).filter(|u| youtube::is_track(u)) {
+                    let song = youtube::innertube::track(&uri).await?;
+                    return Ok(Page::Search(SearchData { query: q.clone(), youtube: vec![song], ..Default::default() }));
+                }
                 // YouTube answers or not within its own time, so a slow site does not hold up
                 // the results of Spotify.
                 let songs = tokio::time::timeout(Duration::from_secs(12), youtube::innertube::search(q));

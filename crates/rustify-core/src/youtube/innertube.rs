@@ -17,6 +17,8 @@ const CLIENT_VERSION: &str = "1.20261201.01.00";
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 /// Search results of songs only.
 const SONGS: &str = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ==";
+/// Search results of videos only. What people upload is not among the songs, however it sounds.
+const VIDEOS: &str = "EgWKAQIQAWoQEAMQBBAJEAoQBRAREBAQFQ==";
 /// Pages of a playlist after the first, a hundred tracks each.
 const MAX_PAGES: usize = 20;
 /// The size Google's image server is asked for. It scales any picture to it.
@@ -64,12 +66,60 @@ async fn call(endpoint: &str, mut body: Value) -> Result<Value, SpotifyError> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-/// Songs for `query`.
+/// Songs for `query`, then videos.
 pub async fn search(query: &str) -> Result<Vec<Track>, SpotifyError> {
-    let answer = call("search", json!({ "query": query, "params": SONGS })).await?;
-    let tracks = search_tracks(&answer);
+    let (songs, videos) = tokio::join!(
+        call("search", json!({ "query": query, "params": SONGS })),
+        call("search", json!({ "query": query, "params": VIDEOS })),
+    );
+    let found = |answer: Result<Value, SpotifyError>| answer.map(|a| search_tracks(&a)).unwrap_or_default();
+    let tracks = match (songs, videos) {
+        (Err(e), Err(_)) => return Err(e),
+        // Either is worth showing without the other.
+        (songs, videos) => merge(query, found(songs), found(videos)),
+    };
     super::remember(&tracks);
     Ok(tracks)
+}
+
+/// The videos after the songs, each once. Whatever is called what was typed comes first, as one
+/// who types a whole title wants that one.
+fn merge(query: &str, songs: Vec<Track>, videos: Vec<Track>) -> Vec<Track> {
+    let mut all = songs;
+    for video in videos {
+        if !all.iter().any(|t| t.uri == video.uri) {
+            all.push(video)
+        }
+    }
+    let wanted = words(query);
+    if !wanted.is_empty() {
+        // Stable: the order of YouTube stays among the rest.
+        all.sort_by_key(|t| words(&t.title) != wanted);
+    }
+    all
+}
+
+/// The words of a title as one would type them, also on a keyboard without Turkish letters: small
+/// letters, no punctuation, and "bugün" as "bugun".
+fn words(s: &str) -> String {
+    let plain: String = s
+        .to_lowercase()
+        .chars()
+        // What is left of the dot of İ.
+        .filter(|&c| c != '\u{307}')
+        .map(|c| match c {
+            'ı' | 'î' => 'i',
+            'ü' | 'û' => 'u',
+            'ö' => 'o',
+            'ç' => 'c',
+            'ş' => 's',
+            'ğ' => 'g',
+            'â' => 'a',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        })
+        .collect();
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A track by its URI: as a page showed it before, or as the site's player has it.
@@ -571,6 +621,44 @@ mod tests {
         assert_eq!(t.duration_ms, 290_000);
         assert!(t.playable && t.explicit);
         assert_eq!(t.art.pick(300).as_deref(), Some("https://yt3.googleusercontent.com/abc=w544-h544-l90-rj"));
+    }
+
+    /// A video someone uploaded, as the videos of the search results have it.
+    fn video() -> Value {
+        json!({
+            "flexColumns": [
+                column(vec![json!({ "text": "yarın olmaz bugün, yarım olmaz bütün", "navigationEndpoint": { "watchEndpoint": { "videoId": "bLmX-J31Tn8" } } })]),
+                column(vec![link("Tuanna", "UCx", "MUSIC_PAGE_TYPE_USER_CHANNEL"), run(" • "), run("160 B görüntüleme"), run(" • "), run("3:05")]),
+            ],
+            "playlistItemData": { "videoId": "bLmX-J31Tn8" },
+        })
+    }
+
+    #[test]
+    fn a_video_of_the_search_results() {
+        let t = list_track(&video(), None).unwrap();
+        assert_eq!((t.uri.as_str(), t.artist_names.as_str(), t.duration_ms), ("ytm:bLmX-J31Tn8", "Tuanna", 185_000));
+        assert!(t.album.is_none(), "{:?}", t.album);
+    }
+
+    #[test]
+    fn the_title_that_was_typed_comes_first() {
+        let song = |id: &str, title: &str| Track { uri: track_uri(id), title: title.into(), ..Default::default() };
+        let songs = vec![song("aaaaaaaaaaa", "İntihaşk"), song("bbbbbbbbbbb", "Yarın")];
+        // The same song can be among both.
+        let videos = vec![song("bbbbbbbbbbb", "Yarın"), song("ccccccccccc", "Feride - İntihaşk"), list_track(&video(), None).unwrap()];
+        let order = |q: &str| {
+            let found = merge(q, songs.clone(), videos.clone());
+            found.iter().map(|t| if t.uri == "ytm:bLmX-J31Tn8" { 't' } else { t.uri.as_bytes()[4] as char }).collect::<String>()
+        };
+        assert_eq!(order("Yarın olmaz bugün, yarım olmaz bütün!"), "tabc");
+        assert_eq!(order("yarin olmaz bugun yarim olmaz butun"), "tabc", "typed without Turkish letters");
+        assert_eq!(order("yarın olmaz"), "abct", "only a whole title");
+        assert_eq!(order("intihaşk"), "abct");
+        assert_eq!(order("INTIHAŞK"), "abct");
+        assert_eq!(order("feride   intihaşk"), "cabt");
+        assert_eq!(order("…"), "abct");
+        assert_eq!(words("Yarın olmaz bugün, yarım olmaz bütün"), "yarin olmaz bugun yarim olmaz butun");
     }
 
     #[test]
