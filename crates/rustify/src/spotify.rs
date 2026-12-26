@@ -312,7 +312,7 @@ impl Desk {
             });
             let mut x = w - 44.;
             self.me(ui, sub(a, x, 16., 32., 32.));
-            for (i, label, route) in [(Icon::Palette, "Themes", Route::Themes), (Icon::Folder, "Local files", Route::Files), (Icon::Clock, "Recents", Route::Recents(0))] {
+            for (i, label, route) in [(Icon::Palette, "Themes", Route::Themes), (Icon::Chart, "Stats", Route::Stats), (Icon::Folder, "Local files", Route::Files), (Icon::Clock, "Recents", Route::Recents(0))] {
                 x -= 40.;
                 let on = self.route == route || route == Route::Themes && matches!(self.route, Route::Theme(_));
                 if icon(ui, label, sub(a, x, 14., 36., 36.), i, tr(label), on) {

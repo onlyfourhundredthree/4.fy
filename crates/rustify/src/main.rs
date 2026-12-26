@@ -49,6 +49,7 @@ mod skin;
 #[cfg(test)]
 mod smoke;
 mod spotify;
+mod stats;
 mod themes;
 mod toolbar;
 mod tray;
@@ -532,6 +533,7 @@ impl App for Fourify {
     }
     fn closed(&mut self) {
         if let Some(d) = &mut self.desk {
+            stats::close();
             d.connect.close();
             // The others hear that it ended, rather than that it was lost.
             if d.jam.take().is_some() {

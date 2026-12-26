@@ -369,6 +369,7 @@ impl Desk {
             d.save();
         }
         if !cfg!(test) {
+            stats::watch(d.player.clone());
             d.jobs.dj_access();
             // YouTube Music is always on, so its first song, or a Jam's, need not wait for yt-dlp.
             d.jobs.youtube_ready();
@@ -567,7 +568,7 @@ impl Desk {
         }
     }
     pub fn reload(&mut self, r: Route) {
-        if matches!(r, Route::Themes | Route::Theme(_)) {
+        if matches!(r, Route::Themes | Route::Theme(_) | Route::Stats) {
             return;
         }
         if r == Route::Settings {

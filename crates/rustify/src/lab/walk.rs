@@ -2349,7 +2349,7 @@ async fn glass_layout() {
         let p = w.top(name);
         w.press(p);
         w.wait().await;
-        assert_eq!(model::sidebar_index(&w.desk().route), Some([0, 6, 2, 3, 4][n]), "{name}");
+        assert_eq!(model::sidebar_index(&w.desk().route), Some([0, 7, 2, 3, 4][n]), "{name}");
         w.save(&format!("86-place-{n}"));
     }
     let p = w.top("Search");

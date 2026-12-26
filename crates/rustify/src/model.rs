@@ -20,6 +20,8 @@ pub enum Route {
     /// One theme, by the name of its file. Without a name it is the usual colors.
     Theme(String),
     Settings,
+    /// What was heard on this computer in a day, a week, a month or a year.
+    Stats,
     Profile,
     Lyrics(String),
     User(String),
@@ -38,7 +40,7 @@ impl Route {
     }
     /// Whether it needs nothing from Spotify, so that there is no page to load.
     pub fn is_local(&self) -> bool {
-        matches!(self, Self::Settings | Self::Themes | Self::Theme(_))
+        matches!(self, Self::Settings | Self::Themes | Self::Theme(_) | Self::Stats)
     }
     pub fn uri(&self) -> &str {
         match self {
@@ -779,6 +781,7 @@ impl StripInertia {
 }
 #[derive(Default)]
 pub struct View {
+    pub stats: stats::Board,
     pub card_seq: u64,
     pub eq: equalizer::Editor,
     pub plan: String,
@@ -1159,7 +1162,7 @@ fn parse_iso_seconds(s: &str) -> Option<i64> {
     Some(days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60 + ss)
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = y - i64::from(m <= 2);
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
@@ -1168,7 +1171,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;
@@ -1236,7 +1239,8 @@ pub fn sidebar_index(route: &Route) -> Option<usize> {
         Route::Recents(_) => Some(3),
         Route::Files => Some(4),
         Route::Themes | Route::Theme(_) => Some(5),
-        Route::Library(_) => Some(6),
+        Route::Stats => Some(6),
+        Route::Library(_) => Some(7),
         _ => None,
     }
 }

@@ -47,6 +47,18 @@
   - Yerel dosyalar paylaşılmaz. YouTube Music herkeste açık olduğundan YT şarkıları her misafirde çalar (eski sürümlerde YouTube Music kapalı olan misafir duyamıyordu). Karşıdan gelen şarkı bilgisi temizlenir: uzunluklar kısaltılır, kapaklar yalnızca Spotify ve YouTube sunucularından alınır.
   - Jam, Ayarlar'daki proxy'yi kullanmaz.
   - Testler: `cargo test -p rustify --bin Fourify jam` (senkron mantığı). İnternetle iki Jam'i bu bilgisayarda bağlayan deneme: `cargo test -p rustify --bin Fourify jam -- --ignored --nocapture`.
+- **İstatistikler (yan menüde, Temalar'ın altında):** Spotify'ın yıllık özeti gibi, ama gün, hafta, ay ve yıl için. Kod `crates/rustify/src/stats.rs`:
+  - Çalar arka planda saniyede bir izlenir; pencere kapalıyken ya da tepsideyken de. Bir şarkı en az 30 saniye, kısaysa en az yarısı çalınınca sayılır (Spotify'ın kuralı). Duraklatılan süre sayılmaz. İki bakış arası 5 saniyeden uzunsa (bilgisayar uyuduysa) en fazla 5 saniye sayılır. DJ'in konuşmaları sayılmaz. Aynı şarkının baştan başlaması yeni bir dinlemedir.
+  - Spotify şarkıları, YouTube Music ve bilgisayardaki dosyalar sayılır. Kayıt Connect'ten bağımsızdır. Yalnızca bu bilgisayarda çalan sayılır: telefonda çalanı Fourify'dan yönetmek sayılmaz. Kapanışta çalan şarkı, sayılacak kadar dinlendiyse kaydedilir.
+  - Her dinleme `%LOCALAPPDATA%\fourify\stats\` içinde ayının dosyasına (ör. `2026-12.jsonl`) bir satır olarak eklenir. Satırda başladığı an, dinlenen süre, saat dilimi, şarkı, sanatçılar, albüm ve kapak adresi durur. Günü o anki saat dilimi belirler. Bozuk satır atlanır. Veriler hiçbir yere gönderilmez; silmek için klasörü silmek yeter.
+  - Sayfada Gün/Hafta/Ay/Yıl seçimi ve öncekilere giden oklar var. Gösterilenler:
+    - dinlenen dakika, dinlenme, şarkı ve sanatçı sayısı;
+    - bir önceki döneme göre değişim;
+    - saatlere, günlere ya da aylara göre grafik;
+    - en çok dinlenen 10 şarkı ve 10 sanatçı (dinlenme sayısına, eşitse süreye göre).
+  - Hafta pazartesi başlar. Sanatçının resmi yerine en son dinlenen şarkısının kapağı görünür.
+  - Özet pencereden ayrı bir iş parçacığında hesaplanır. Yeni dinleme kaydedilince ya da gün değişince yenilenir.
+  - Testler: `cargo test -p rustify --bin Fourify stats`.
 - **Yalnızca Setup:** Kurulumsuz (portable) kullanım yok. Fourify yalnızca Setup'ın kurduğu yerden (kayıt defterindeki `InstallLocation`) çalışır; başka yerdeki her kopya Setup'ı açar (`setup.rs`, `runs_as_player`). Debug derlemeler geliştirme için doğrudan açılır. Sürümlerde yalnızca `-Setup.exe` var; güncelleyici de onu indirir, SHA-256'sını denetler ve sonundaki 16 baytlık `Fourify.Setup.v1` imini silip programı değiştirir.
 
 ## Yeni sürüm çıkarmak
