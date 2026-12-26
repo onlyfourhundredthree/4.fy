@@ -665,6 +665,7 @@ impl Desk {
                 && !self.updater.visible()
                 && self.v.artist_modal.is_none()
                 && self.v.credits.is_none()
+                && self.v.share.is_none()
                 && !self.dj.open
                 && self.v.menu.is_none()
             {

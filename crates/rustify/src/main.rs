@@ -3,6 +3,8 @@ mod artist_modal;
 #[cfg(windows)]
 mod autostart;
 mod chrome;
+#[cfg(windows)]
+mod clipboard;
 mod connect;
 mod cover_cache;
 mod credits;
@@ -41,6 +43,7 @@ mod saving;
 mod session;
 #[cfg(windows)]
 mod setup;
+mod share;
 mod shell;
 mod shortcuts;
 mod sidebar;
@@ -499,7 +502,8 @@ impl App for Fourify {
     }
     fn release_images(&mut self, ctx: &mut Context) {
         if let Some(d) = &mut self.desk {
-            d.art.release(ctx)
+            d.art.release(ctx);
+            d.drop_share(ctx)
         }
         memory::released();
     }
@@ -555,22 +559,7 @@ impl App for Fourify {
         ctx.theme.accent = ACCENT;
         ctx.theme.body_size = 15.;
         ctx.theme.scroll_bars = true;
-        for font in [
-            include_bytes!("../../../assets/fonts/SpotifyMixUI-Regular.ttf").as_slice(),
-            include_bytes!("../../../assets/fonts/SpotifyMixUI-Bold.ttf").as_slice(),
-            include_bytes!("../../../assets/fonts/SpotifyMixUI-Cyrl-Regular.ttf").as_slice(),
-            include_bytes!("../../../assets/fonts/SpotifyMixUI-Cyrl-Bold.ttf").as_slice(),
-            include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Bold.ttf").as_slice(),
-            include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Extrabold.ttf").as_slice(),
-            include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Cyrl-Bold.ttf").as_slice(),
-            include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Cyrl-Extrabold.ttf").as_slice(),
-        ] {
-            ctx.text.add_font(font.to_vec());
-        }
-        ctx.text.sans = "Spotify Mix UI".into();
-        ctx.text.title = "Spotify Mix UI Title".into();
-        ctx.text.sans_cyrillic = "Spotify Mix UI Cyrillic".into();
-        ctx.text.title_cyrillic = "Spotify Mix UI Title Cyrillic".into();
+        add_fonts(ctx);
         self.apply_skin(ctx);
         ctx.theme.reduce_motion = self.stored_reduce;
         ctx.quality = Quality::Reduced;
@@ -738,6 +727,27 @@ impl App for Fourify {
         true
     }
 }
+/// The fonts of the interface, for the window and for the cards that are drawn without one. Other
+/// scripts come from the fonts of the system.
+fn add_fonts(ctx: &mut Context) {
+    for font in [
+        include_bytes!("../../../assets/fonts/SpotifyMixUI-Regular.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/SpotifyMixUI-Bold.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/SpotifyMixUI-Cyrl-Regular.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/SpotifyMixUI-Cyrl-Bold.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Bold.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Extrabold.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Cyrl-Bold.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Cyrl-Extrabold.ttf").as_slice(),
+    ] {
+        ctx.text.add_font(font.to_vec());
+    }
+    ctx.text.sans = "Spotify Mix UI".into();
+    ctx.text.title = "Spotify Mix UI Title".into();
+    ctx.text.sans_cyrillic = "Spotify Mix UI Cyrillic".into();
+    ctx.text.title_cyrillic = "Spotify Mix UI Title Cyrillic".into();
+}
+
 /// The name of the desktop file and the icon on Linux. Wayland finds both by the id of the window.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const APP_ID: &str = "app.fourify.Player";

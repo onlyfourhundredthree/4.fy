@@ -6,7 +6,7 @@ use updater::{update_primary, update_secondary, CURRENT_VERSION};
 
 mod drives;
 mod install;
-pub(crate) use install::{downloads_dir, same_target, strip_trailer};
+pub(crate) use install::{downloads_dir, pictures_dir, same_target, strip_trailer};
 
 /// Fourify runs only where Setup installed it: every other copy, the downloaded Setup among them,
 /// opens Setup. Debug builds run where they are, for development.

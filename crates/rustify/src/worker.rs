@@ -255,25 +255,19 @@ impl Jobs {
             }
         })
     }
+    /// The file of a picture, as [`Self::image`] gets it: from this computer, from the cache of
+    /// covers, or from the web, which keeps it in the cache.
+    pub async fn picture(&self, url: &str) -> Option<Vec<u8>> {
+        if let Some(bytes) = local_cover_bytes(url).or_else(|| cover_cache::load(url)) {
+            return Some(bytes);
+        }
+        let data = tokio::time::timeout(Duration::from_secs(14), self.api.get_public_bytes(url, &[("User-Agent", "Spotify/1.3.14.3042")])).await;
+        let data = data.ok().and_then(Result::ok)?;
+        cover_cache::store(url, &data);
+        Some(data)
+    }
     /// `full` keeps up to 1280 pixels instead of [`COVER_PX`].
     pub fn image(&self, url: String, avatar: bool, full: bool) {
-        fn local_cover_bytes(url: &str) -> Option<Vec<u8>> {
-            use std::path::Component;
-            let raw = url.strip_prefix("rustify-cover:")?;
-            let path = PathBuf::from(raw);
-            let covers = rustify_core::user_data::data_dir().join("covers");
-            if !path.is_absolute()
-                || !path.starts_with(&covers)
-                || path.components().any(|c| c == Component::ParentDir)
-            {
-                return None;
-            }
-            let meta = std::fs::symlink_metadata(&path).ok()?;
-            if !meta.file_type().is_file() || meta.len() > 8 * 1024 * 1024 {
-                return None;
-            }
-            std::fs::read(&path).ok()
-        }
         let j = self.clone();
         tokio::spawn(async move {
             // The profile photo has its own slot, even while Home is fetching covers.
@@ -800,6 +794,25 @@ fn download_error(e: &SpotifyError) -> String {
     }
 }
 
+/// The cover of a file of this computer, which Fourify keeps in its own folder.
+fn local_cover_bytes(url: &str) -> Option<Vec<u8>> {
+    use std::path::Component;
+    let raw = url.strip_prefix("rustify-cover:")?;
+    let path = PathBuf::from(raw);
+    let covers = rustify_core::user_data::data_dir().join("covers");
+    if !path.is_absolute()
+        || !path.starts_with(&covers)
+        || path.components().any(|c| c == Component::ParentDir)
+    {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    std::fs::read(&path).ok()
+}
+
 /// A decoded cover made ready for the GPU: no larger than `most` pixels, with its color, the blurred
 /// backdrop and the smaller levels of both. All the UI thread does with it is copy it.
 fn prepare_cover(img: image::DynamicImage, most: u32) -> Cover {
@@ -834,7 +847,7 @@ fn prepare_cover(img: image::DynamicImage, most: u32) -> Cover {
 }
 
 /// The size that fits `w` by `h` in a square of `most`, as `DynamicImage::resize` makes it.
-fn fitted(w: u32, h: u32, most: u32) -> (u32, u32) {
+pub(crate) fn fitted(w: u32, h: u32, most: u32) -> (u32, u32) {
     let ratio = (most as f64 / w as f64).min(most as f64 / h as f64);
     let side = |n: u32| ((n as f64 * ratio).round() as u32).max(1);
     (side(w), side(h))
@@ -842,7 +855,7 @@ fn fitted(w: u32, h: u32, most: u32) -> (u32, u32) {
 
 /// `img` at `w` by `h` pixels. fast_image_resize does it with the vector units of the processor,
 /// ten times as fast as `image` for a 640 pixel cover; the formats it does not take go to `image`.
-fn resized(img: &image::DynamicImage, w: u32, h: u32, filter: fast_image_resize::FilterType) -> image::DynamicImage {
+pub(crate) fn resized(img: &image::DynamicImage, w: u32, h: u32, filter: fast_image_resize::FilterType) -> image::DynamicImage {
     use fast_image_resize::{IntoImageView, PixelType, ResizeAlg, ResizeOptions, Resizer, images::Image};
     use image::DynamicImage as D;
     let fast = img.pixel_type().filter(|t| matches!(t, PixelType::U8 | PixelType::U8x2 | PixelType::U8x3 | PixelType::U8x4)).and_then(|kind| {

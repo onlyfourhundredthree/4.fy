@@ -940,5 +940,12 @@
  "Most played": "En çok dinlediğiniz",
  "Busiest month": "En yoğun ay",
  "{count} h": "{count} sa",
- "since {date}": "{date} tarihinden beri"
+ "since {date}": "{date} tarihinden beri",
+ "Copy": "Kopyala",
+ "Copied": "Kopyalandı",
+ "{count}-day streak": "{count} günlük seri",
+ "Couldn't make the card": "Kart oluşturulamadı",
+ "Couldn't copy the card": "Kart kopyalanamadı",
+ "Couldn't save the card": "Kart kaydedilemedi",
+ "Saved to {folder}": "{folder} klasörüne kaydedildi"
 }

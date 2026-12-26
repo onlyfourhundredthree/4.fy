@@ -583,6 +583,7 @@ impl Desk {
             p.clear()
         }
         self.art.clear(ctx);
+        self.drop_share(ctx);
         self.extra.history.clear();
         // After what `save` gave the writer, so the history stays cleared.
         if let Ok(b) = serde_json::to_vec(&self.extra) {

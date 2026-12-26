@@ -905,6 +905,8 @@ pub struct View {
     pub create_add_track: Option<Track>,
     pub sleep: Option<SleepTimer>,
     pub credits: Option<credits::Modal>,
+    /// The card being made to share, and then shown.
+    pub share: Option<share::Preview>,
     pub logout: bool,
     pub proxy: proxy::Form,
     /// The proxy changed, so the session has to be built again.

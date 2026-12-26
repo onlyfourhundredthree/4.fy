@@ -493,7 +493,7 @@ pub(crate) fn month(m: i64) -> &'static str {
 pub(crate) fn short_month(m: i64) -> String {
     month(m).chars().take(3).collect()
 }
-fn period(span: Span, back: i64, from: i64, to: i64) -> String {
+pub(crate) fn period(span: Span, back: i64, from: i64, to: i64) -> String {
     match (span, back) {
         (Span::Day, 0) => tr("Today").into(),
         (Span::Day, 1) => tr("Yesterday").into(),
@@ -560,8 +560,8 @@ impl Desk {
             self.v.stats.back = 0;
         }
         ui.space(18.);
-        self.stats_period(ui);
         let (summary, busy) = self.v.stats.summary();
+        self.stats_period(ui, summary.as_deref());
         if busy {
             ui.ctx.request_repaint_after(Duration::from_millis(60))
         }
@@ -588,8 +588,8 @@ impl Desk {
         para(ui, tr("Fourify counts what this computer plays from Spotify, YouTube Music and your files, once a song has played for 30 seconds. These stats stay on this computer."));
         ui.space(12.)
     }
-    /// The span on show, and the way to those before it and back.
-    fn stats_period(&mut self, ui: &mut Ui) {
+    /// The span on show, the way to those before it and back, and to share `shown` of it.
+    fn stats_period(&mut self, ui: &mut Ui, shown: Option<&Summary>) {
         let a = row(ui, 36.);
         let (span, back) = (self.v.stats.span, self.v.stats.back);
         let (from, to) = span.days(today(), back);
@@ -606,7 +606,15 @@ impl Desk {
         if later && back > 0 {
             self.v.stats.back = back - 1
         }
-        text(ui, sub(a, 80., 0., a.width() - 80., 36.), &period(span, back, from, to), 18., Weight::Bold, WHITE)
+        // A card of what was heard, for a span with something in it.
+        let mut room = a.width() - 80.;
+        if let Some(s) = shown.filter(|s| s.plays > 0) {
+            room -= 44.;
+            if icon(ui, "stats-share", sub(a, a.width() - 32., 2., 32., 32.), Icon::Share, tr("Share"), false) {
+                self.share_stats(ui.ctx, s)
+            }
+        }
+        text(ui, sub(a, 80., 0., room, 36.), &period(span, back, from, to), 18., Weight::Bold, WHITE)
     }
     fn stats_top(&mut self, ui: &mut Ui, title: &str, list: &[Ranked], artists: bool) {
         if list.is_empty() {

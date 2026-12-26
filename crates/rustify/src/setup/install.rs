@@ -96,6 +96,10 @@ pub fn downloads_dir() -> Option<PathBuf> {
     folder(&FOLDERID_Downloads).ok()
 }
 
+pub fn pictures_dir() -> Option<PathBuf> {
+    folder(&FOLDERID_Pictures).ok()
+}
+
 pub fn default_dir() -> PathBuf {
     folder(&FOLDERID_LocalAppData)
         .unwrap_or_else(|_| PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()))
