@@ -4506,6 +4506,7 @@ dependencies = [
  "log",
  "pollster",
  "smithay-clipboard",
+ "unicode-script",
  "unicode-segmentation",
  "wgpu",
  "winit",

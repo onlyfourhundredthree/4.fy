@@ -982,49 +982,38 @@ impl Renderer {
             })
         };
         use wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
-        let shape_pipe = pipe(
-            "shape",
-            &pipe_layout(&[Some(&shape_layout), Some(&atlas_layout), Some(&image_layout)]),
-            &shape_mod,
-            ("vs", "fs"),
-            TriangleStrip,
-            SCENE_FORMAT,
-            Some(premultiplied),
-            &[],
-        );
+        let shape_pl = pipe_layout(&[Some(&shape_layout), Some(&atlas_layout), Some(&image_layout)]);
         let glass_pl = pipe_layout(&[Some(&glass_layout), Some(&backdrop_layout)]);
-        let glass_pipe = pipe(
-            "glass",
-            &glass_pl,
-            &glass_mod,
-            ("vs", "fs"),
-            TriangleStrip,
-            SCENE_FORMAT,
-            Some(premultiplied),
-            &[],
-        );
-        let half_pipe = pipe(
-            "glass half",
-            &glass_pl,
-            &glass_mod,
-            ("vs_half", "fs_half"),
-            TriangleStrip,
-            HALF_FORMAT,
-            None,
-            &[],
-        );
         let blur_pl = pipe_layout(&[Some(&blur_layout)]);
-        let blur_pipe =
-            pipe("blur", &blur_pl, &blur_mod, ("vs", "fs"), TriangleList, SCENE_FORMAT, None, &[]);
-        let present_pipe =
-            pipe("present", &blur_pl, &blur_mod, ("vs", "present"), TriangleList, output, None, &[]);
-        let stats_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("stats"),
-            layout: Some(&pipe_layout(&[Some(&stats_layout)])),
-            module: &stats_mod,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
+        // The shader compiler of DX12 takes seconds for the shapes and the two pipelines of glass,
+        // and the window waits for them. Each is compiled on a thread of its own, the small ones
+        // meanwhile here: as long as the slowest, not all of them.
+        let (shape_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, stats_pipe) = std::thread::scope(|s| {
+            let pipe = &pipe;
+            let (shape_pl, glass_pl, shape_mod, glass_mod) = (&shape_pl, &glass_pl, &shape_mod, &glass_mod);
+            let shape = s.spawn(move || {
+                pipe("shape", shape_pl, shape_mod, ("vs", "fs"), TriangleStrip, SCENE_FORMAT, Some(premultiplied), &[])
+            });
+            let glass = s.spawn(move || {
+                pipe("glass", glass_pl, glass_mod, ("vs", "fs"), TriangleStrip, SCENE_FORMAT, Some(premultiplied), &[])
+            });
+            let half = s.spawn(move || {
+                pipe("glass half", glass_pl, glass_mod, ("vs_half", "fs_half"), TriangleStrip, HALF_FORMAT, None, &[])
+            });
+            let blur = pipe("blur", &blur_pl, &blur_mod, ("vs", "fs"), TriangleList, SCENE_FORMAT, None, &[]);
+            let present = pipe("present", &blur_pl, &blur_mod, ("vs", "present"), TriangleList, output, None, &[]);
+            let stats = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("stats"),
+                layout: Some(&pipe_layout(&[Some(&stats_layout)])),
+                module: &stats_mod,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let done = |h: std::thread::ScopedJoinHandle<'_, wgpu::RenderPipeline>| {
+                h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+            };
+            (done(shape), done(glass), done(half), blur, present, stats)
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {

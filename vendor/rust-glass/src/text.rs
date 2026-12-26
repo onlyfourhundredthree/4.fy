@@ -2,6 +2,7 @@
 //! cosmic-text. Layouts are cached, so laying out the same text every frame
 //! is cheap.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -18,6 +19,119 @@ pub(crate) const ATLAS_SIZE: u32 = 2048;
 /// The glyph atlas grows to this size before it is ever cleared.
 pub(crate) const MAX_ATLAS_SIZE: u32 = 4096;
 pub(crate) const SPRITE_ATLAS_SIZE: u32 = 1024;
+
+/// `text` with a stand-in for each character that no font draws: control characters but tab and
+/// line breaks, and the noncharacters of Unicode. cosmic-text looks for those in every font it
+/// may fall back to, each time the text is shaped. A stand-in has as many bytes, so offsets into
+/// the text stay the same, and draws a space or nothing.
+fn drawable(text: &str) -> Cow<'_, str> {
+    let stand_in = |c: char| match c {
+        '\t' | '\n' | '\r' => None,
+        '\0'..='\u{1f}' | '\u{7f}' => Some(' '),
+        '\u{80}'..='\u{9f}' => Some('\u{a0}'),
+        // The word joiner and a tag space draw nothing.
+        '\u{fdd0}'..='\u{fdef}' => Some('\u{2060}'),
+        c if (c as u32) & 0xfffe == 0xfffe => Some(if c.len_utf8() == 3 { '\u{2060}' } else { '\u{e0020}' }),
+        _ => None,
+    };
+    if !text.chars().any(|c| stand_in(c).is_some()) {
+        return Cow::Borrowed(text);
+    }
+    let drawn: String = text.chars().map(|c| stand_in(c).unwrap_or(c)).collect();
+    debug_assert_eq!(drawn.len(), text.len());
+    Cow::Owned(drawn)
+}
+
+/// Where a letter that the font lacks is looked for on Windows: the lists of cosmic-text, the
+/// scripts they miss and a few fonts that cover much. After those cosmic-text tries every font,
+/// and for a letter that none has it opened all of them, hundreds of megabytes, and shaped the
+/// word with each one again whenever it was laid out. The fonts of the system are not tried
+/// there any more, only those an app adds itself.
+#[cfg(windows)]
+struct Fallbacks {
+    /// Every family of the system.
+    forbidden: Vec<&'static str>,
+}
+
+#[cfg(windows)]
+impl Fallbacks {
+    /// Tried for every script after its own list, in this order.
+    const COMMON: &[&str] = &[
+        "Segoe UI",
+        "Segoe UI Emoji",
+        "Segoe UI Symbol",
+        "Segoe UI Historic",
+        "Cambria Math",
+        "Arial Unicode MS",
+        "Ebrima",
+        "Nirmala UI",
+        "Gadugi",
+        "Microsoft YaHei UI",
+        "Yu Gothic UI",
+        "MS Gothic",
+        "Malgun Gothic",
+    ];
+
+    fn new(db: &fontdb::Database) -> Self {
+        let mut forbidden: Vec<&'static str> =
+            db.faces().flat_map(|f| f.families.iter().map(|(name, _)| interned(name))).collect();
+        forbidden.sort_unstable();
+        forbidden.dedup();
+        Self { forbidden }
+    }
+
+    /// What the lists of cosmic-text miss. Its locale here is always `en-US`, for which it gives
+    /// Han the Chinese font.
+    fn script(script: unicode_script::Script) -> Option<&'static [&'static str]> {
+        use unicode_script::Script;
+        Some(match script {
+            // The rare characters beyond the first plane are in the fonts of their own.
+            Script::Han => &["Microsoft YaHei UI", "SimSun-ExtB", "SimSun-ExtG", "MingLiU-ExtB", "Microsoft JhengHei UI"],
+            Script::Hiragana | Script::Katakana => &["Yu Gothic", "Yu Gothic UI", "MS Gothic", "Meiryo"],
+            Script::Bopomofo => &["Microsoft JhengHei UI"],
+            Script::Nko => &["Ebrima"],
+            Script::Syriac => &["Estrangelo Edessa", "Segoe UI Historic"],
+            Script::Tai_Le => &["Microsoft Tai Le"],
+            Script::New_Tai_Lue => &["Microsoft New Tai Lue"],
+            Script::Phags_Pa => &["Microsoft PhagsPa"],
+            Script::Ol_Chiki | Script::Sora_Sompeng => &["Nirmala UI"],
+            Script::Osage => &["Gadugi"],
+            Script::Buginese => &["Leelawadee UI"],
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl cosmic_text::Fallback for Fallbacks {
+    fn common_fallback(&self) -> &[&'static str] {
+        Self::COMMON
+    }
+
+    fn forbidden_fallback(&self) -> &[&'static str] {
+        &self.forbidden
+    }
+
+    fn script_fallback(&self, script: unicode_script::Script, locale: &str) -> &[&'static str] {
+        Self::script(script)
+            .unwrap_or_else(|| cosmic_text::Fallback::script_fallback(&cosmic_text::PlatformFallback, script, locale))
+    }
+}
+
+/// The same name for the same family, so that a new [`TextEngine`] does not keep its own copy.
+#[cfg(windows)]
+fn interned(name: &str) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{LazyLock, Mutex};
+    static NAMES: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Default::default);
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(n) = names.get(name) {
+        return n;
+    }
+    let n: &'static str = Box::leak(name.into());
+    names.insert(n);
+    n
+}
 
 fn is_cyrillic(c: char) -> bool {
     matches!(
@@ -304,6 +418,8 @@ enum Key {
 /// [`Context::text`](crate::Context::text).
 pub struct TextEngine {
     pub(crate) fonts: FontSystem,
+    /// The fonts of the system while they are still being read, see [`Self::ready`].
+    loading: Option<std::thread::JoinHandle<fontdb::Database>>,
     swash: SwashCache,
     buffer: Buffer,
     /// Layouts by key, with the frame and time they were last used.
@@ -344,51 +460,37 @@ impl Default for TextEngine {
 }
 
 impl TextEngine {
-    /// Loads the system fonts and picks the interface font of the platform.
+    /// Reads the system fonts and picks the interface font of the platform.
+    ///
+    /// The fonts are read on a thread of their own, which takes from 25 ms to a few hundred
+    /// while the window and the GPU are set up. Whatever needs them first waits for the rest.
+    /// [`Self::sans`], [`Self::title`] and [`Self::mono`] are empty until then, and those still
+    /// empty get the fonts of the platform.
     pub fn new() -> Self {
-        let mut db = fontdb::Database::new();
-        db.load_system_fonts();
-        let has =
-            |db: &fontdb::Database, name: &str| db.faces().any(|f| f.families.iter().any(|x| x.0 == name));
-        let pick =
-            |db: &fontdb::Database, names: &[&str]| names.iter().find(|n| has(db, n)).map(|n| n.to_string());
-        // The platform's own interface font, so text matches other native apps.
-        let sans = pick(
-            &db,
-            &[
-                "SF Pro Text",
-                ".SF NS",
-                "Inter",
-                "Segoe UI Variable",
-                "Segoe UI",
-                "Cantarell",
-                "Noto Sans",
-                "DejaVu Sans",
-                "Arial",
-            ],
-        )
-        .unwrap_or_else(|| "sans-serif".into());
-        let mono = pick(
-            &db,
-            &["SF Mono", "Cascadia Mono", "Consolas", "JetBrains Mono", "Menlo", "DejaVu Sans Mono"],
-        )
-        .unwrap_or_else(|| "monospace".into());
-        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
-        let buffer = Buffer::new(&mut fonts, Metrics::new(16.0, 20.0));
-        Self {
-            fonts,
+        let read = || {
+            let mut db = fontdb::Database::new();
+            db.load_system_fonts();
+            db
+        };
+        let (now, loading) = match std::thread::Builder::new().name("fonts".into()).spawn(read) {
+            Ok(h) => (None, Some(h)),
+            Err(_) => (Some(read()), None),
+        };
+        let mut t = Self {
+            fonts: FontSystem::new_with_locale_and_db("en-US".into(), fontdb::Database::new()),
+            loading,
             swash: SwashCache::new(),
-            buffer,
+            buffer: Buffer::new_empty(Metrics::new(16.0, 20.0)),
             layouts: HashMap::new(),
             atlas: HashMap::new(),
             shelf: Shelf::new(ATLAS_SIZE),
             sprite_shelf: Shelf::new(SPRITE_ATLAS_SIZE),
             uploads: Vec::new(),
-            title: sans.clone(),
-            sans,
+            title: String::new(),
+            sans: String::new(),
             sans_cyrillic: String::new(),
             title_cyrillic: String::new(),
-            mono,
+            mono: String::new(),
             frame: 0,
             full: false,
             ppp: 1.0,
@@ -397,11 +499,66 @@ impl TextEngine {
             atlas_size: ATLAS_SIZE,
             atlas_reset: false,
             grown: false,
+        };
+        if let Some(db) = now {
+            t.install(db)
         }
+        t
+    }
+
+    /// Waits until the fonts of the system are read, if they are not yet.
+    fn ready(&mut self) {
+        if let Some(h) = self.loading.take() {
+            // Without them the fonts the app adds still work.
+            let db = h.join().unwrap_or_else(|_| fontdb::Database::new());
+            self.install(db)
+        }
+    }
+
+    fn install(&mut self, db: fontdb::Database) {
+        let has =
+            |db: &fontdb::Database, name: &str| db.faces().any(|f| f.families.iter().any(|x| x.0 == name));
+        let pick =
+            |db: &fontdb::Database, names: &[&str]| names.iter().find(|n| has(db, n)).map(|n| n.to_string());
+        if self.sans.is_empty() {
+            // The platform's own interface font, so text matches other native apps.
+            self.sans = pick(
+                &db,
+                &[
+                    "SF Pro Text",
+                    ".SF NS",
+                    "Inter",
+                    "Segoe UI Variable",
+                    "Segoe UI",
+                    "Cantarell",
+                    "Noto Sans",
+                    "DejaVu Sans",
+                    "Arial",
+                ],
+            )
+            .unwrap_or_else(|| "sans-serif".into());
+        }
+        if self.title.is_empty() {
+            self.title = self.sans.clone();
+        }
+        if self.mono.is_empty() {
+            self.mono = pick(
+                &db,
+                &["SF Mono", "Cascadia Mono", "Consolas", "JetBrains Mono", "Menlo", "DejaVu Sans Mono"],
+            )
+            .unwrap_or_else(|| "monospace".into());
+        }
+        #[cfg(windows)]
+        let fallbacks = Fallbacks::new(&db);
+        #[cfg(not(windows))]
+        let fallbacks = cosmic_text::PlatformFallback;
+        self.fonts = FontSystem::new_with_locale_and_db_and_fallback("en-US".into(), db, fallbacks);
+        self.layouts.clear();
     }
 
     /// Adds a font file. Its family becomes available by name.
     pub fn add_font(&mut self, bytes: Vec<u8>) {
+        self.ready();
         self.fonts.db_mut().load_font_data(bytes);
         self.layouts.clear();
     }
@@ -467,6 +624,9 @@ impl TextEngine {
     }
 
     fn shape(&mut self, text: &str, st: &TextStyle) -> TextLayout {
+        self.ready();
+        let drawn = drawable(text);
+        let text: &str = &drawn;
         let ppp = self.ppp;
         let px = st.size * ppp;
         let line_h = (px * 1.28 * st.leading).round();
@@ -608,6 +768,7 @@ impl TextEngine {
         if let Some(e) = self.atlas.get(&k) {
             return e.map(|e| (e, origin));
         }
+        self.ready();
         let entry = self.swash.get_image_uncached(&mut self.fonts, key).and_then(|img| {
             let p = img.placement;
             if p.width == 0 || p.height == 0 {
@@ -723,6 +884,56 @@ mod tests {
         host.step(&mut Buttons(false), 0.016, &[]);
         let changed = host.pixels().iter().zip(&clean).filter(|(a, b)| a != b).count();
         assert_eq!(changed, 0, "neighbor pixels leaked into the filtered icon");
+    }
+
+    #[test]
+    fn what_no_font_draws_gets_a_stand_in_of_the_same_length() {
+        assert!(matches!(drawable("Hello\tworld\r\n¿Qué? 夜 🔥"), Cow::Borrowed(_)));
+        for (text, drawn) in [
+            ("a\0b\u{1f}c\u{7f}", "a b c "),
+            ("a\u{85}b", "a\u{a0}b"),
+            ("\u{fdd0}\u{ffff}x\u{1fffe}", "\u{2060}\u{2060}x\u{e0020}"),
+            ("line\nnext\ttab", "line\nnext\ttab"),
+        ] {
+            assert_eq!(drawable(text), drawn);
+            assert_eq!(drawable(text).len(), text.len(), "{text:?}");
+        }
+        // The offsets still point into the text as it was given.
+        let mut t = TextEngine::new();
+        let l = t.layout("a\u{1}b", &TextStyle::new(16.0));
+        assert!(l.caret(2).0 > l.caret(1).0);
+    }
+
+    #[test]
+    fn the_fonts_of_the_system_are_read_meanwhile() {
+        let mut t = TextEngine::new();
+        assert!(t.loading.is_some());
+        t.sans = "Own".into();
+        t.ready();
+        assert!(t.loading.is_none());
+        assert_eq!((t.sans.as_str(), t.title.as_str()), ("Own", "Own"));
+        assert!(!t.mono.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_letter_no_font_has_does_not_open_every_font() {
+        let mut t = TextEngine::new();
+        t.ready();
+        let opened = |t: &TextEngine| {
+            t.fonts.db().faces().filter(|f| matches!(f.source, fontdb::Source::SharedFile(..))).count()
+        };
+        for text in ["\u{e000}", "\u{f0000}", "\u{30000}x", "Hi \u{1fa70}"] {
+            t.layout(text, &TextStyle::new(16.0));
+        }
+        let faces = t.fonts.db().faces().count();
+        assert!(opened(&t) < 30, "{} of {faces} fonts opened", opened(&t));
+        // N'Ko had no list of its own.
+        let has = |name: &str| t.fonts.db().faces().any(|f| f.families.iter().any(|x| x.0 == name));
+        if has("Ebrima") {
+            let l = t.layout("ߒߞߏ", &TextStyle::new(16.0));
+            assert!(l.glyphs.iter().all(|g| g.glyph != 0), "N'Ko is drawn with Ebrima");
+        }
     }
 
     #[test]
