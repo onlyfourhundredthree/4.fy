@@ -234,6 +234,8 @@ pub struct SearchData {
     pub authors: Vec<Card>,
     /// Offset of the next page of each group that has more results.
     pub next: HashMap<SearchGroup, u64>,
+    /// Songs of YouTube Music, while it is turned on.
+    pub youtube: Vec<Track>,
 }
 
 impl SearchData {

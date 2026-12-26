@@ -17,6 +17,12 @@ use symphonia::core::meta::{Limit, MetadataOptions, MetadataRevision, StandardTa
 use symphonia::core::probe::{Descriptor, Hint, Instantiate, Probe, QueryDescriptor};
 use symphonia::default::formats::IsoMp4Reader;
 
+/// AAC in ADTS frames, as the audio of YouTube is kept: MPEG-4 without a checksum, the only kind
+/// Symphonia reads.
+fn is_adts(header: &[u8]) -> bool {
+    header.len() >= 7 && header[0] == 0xff && header[1] == 0xf1
+}
+
 fn extension_of(path: &Path) -> String {
     path.extension()
         .and_then(|e| e.to_str())
@@ -170,6 +176,10 @@ impl StreamDecoder {
             source.rewind().map_err(|e| e.to_string())?;
             return Self::probe(source, "flac");
         }
+        if is_adts(&header) {
+            source.rewind().map_err(|e| e.to_string())?;
+            return Self::probe(source, "aac");
+        }
         // Skip any leading Ogg metadata pages without reading the whole episode.
         let mut offset = 0;
         while header.starts_with(b"OggS") {
@@ -199,6 +209,8 @@ impl StreamDecoder {
     pub fn audio(data: Arc<Vec<u8>>) -> Result<Self, String> {
         let (range, ext) = if data.starts_with(b"fLaC") {
             (0..data.len(), "flac")
+        } else if is_adts(&data) {
+            (0..data.len(), "aac")
         } else {
             let (start, end) = crate::ogg::ogg_stream_bounds(&data)?;
             (start..end, "ogg")
@@ -887,6 +899,40 @@ mod tests {
             }
         };
         assert!(err.contains("connection lost"), "{err}");
+    }
+
+    /// ADTS frames of stereo AAC at 44.1 kHz, each a channel pair without any band: silence.
+    fn silent_adts(frames: usize) -> Vec<u8> {
+        let header = [0xff, 0xf1, 0x50, 0x80, 0x01, 0xdf, 0xfc];
+        let body = [0x20, 0, 0, 0, 0, 0, 0x0e];
+        (0..frames).flat_map(|_| header.iter().chain(&body).copied()).collect()
+    }
+
+    #[test]
+    fn youtube_audio_plays_from_memory_from_a_file_and_while_it_arrives() {
+        let data: &'static [u8] = Box::leak(silent_adts(200).into_boxed_slice());
+        let mut whole = StreamDecoder::audio(Arc::new(data.to_vec())).unwrap();
+        assert_eq!((whole.rate, whole.channels), (44100, 2));
+        let frames = rest(&mut whole).len() / 2;
+        assert!((199 * 1024..=200 * 1024).contains(&frames), "{frames}");
+        for frame in [44100 * 3, 1000, 0] {
+            assert!(whole.seek(frame).unwrap(), "{frame}");
+        }
+        assert!(!whole.seek(44100 * 60).unwrap());
+
+        let path = std::env::temp_dir().join(format!("rustify-adts-{}.ogg", std::process::id()));
+        std::fs::write(&path, data).unwrap();
+        let mut cached = StreamDecoder::cached(File::open(&path).unwrap()).unwrap();
+        assert_eq!(rest(&mut cached).len() / 2, frames);
+        std::fs::remove_file(&path).unwrap();
+
+        let (audio, go) = half_arrived(data);
+        let mut stream = StreamDecoder::growing(audio.clone()).unwrap();
+        go.send(()).unwrap();
+        // Into the half that is still on its way, and back.
+        for frame in [44100 * 4, 0, 44100] {
+            assert!(stream.seek(frame).unwrap(), "{frame}");
+        }
     }
 
     fn atom(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {

@@ -33,6 +33,7 @@ Fourify yalnızca kurulduğu yerden çalışır; kurulumsuz (portable) kullanım
 - Discord'da "Fourify dinliyor" kartı ya da her zamanki Spotify kartı
 - Medya tuşları, kulaklık kontrolleri ve sistem tepsisi
 - Spotify Connect (beta) ile telefondan kontrol ve cihaz değiştirme
+- İsteğe bağlı YouTube Music: hesapsız arama, listeler, albümler ve çalma ([yt-dlp](https://github.com/yt-dlp/yt-dlp) ile; Ayarlar'da Spotify Connect'in altında)
 - Tek kopya: Fourify'ı yeniden açmak, açık pencereyi öne getirir
 
 ## Discord
@@ -63,6 +64,8 @@ cargo test --locked --workspace
 ## Veri ve gizlilik
 
 Giriş bilgileri ve ayarlar yalnızca bu bilgisayarda, `%LOCALAPPDATA%\fourify` klasöründe tutulur. Spotify Connect açıkken çalınan şarkılar Spotify geçmişine işlenir. Sorun giderme için tutulan `connect.log` dosyası 64 KiB'de sıfırlanır; anahtar, cihaz kimliği ya da şarkı bilgisi içermez.
+
+YouTube Music açılırsa Fourify, yt-dlp'yi GitHub'dan indirip `%LOCALAPPDATA%\fourify\yt-dlp` klasörüne koyar. YouTube'a hesap bilgisi gönderilmez. YouTube Music resmî bir API sunmadığı için bu özellik her an çalışmaz hâle gelebilir.
 
 ## Sınırlamalar
 

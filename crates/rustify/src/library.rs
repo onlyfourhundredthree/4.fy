@@ -1631,6 +1631,29 @@ impl Desk {
                 );
             }
         }
+        if self.setting_switch(ui, tr("YouTube Music"), self.extra.youtube_music) {
+            self.extra.youtube_music ^= true;
+            youtube::set_enabled(self.extra.youtube_music);
+            if self.extra.youtube_music {
+                self.jobs.youtube_ready();
+            }
+            // Searches made before have no songs of YouTube Music, or have them still.
+            self.pages.retain(|r, _| !matches!(r, Route::Search(_)));
+            self.save();
+        }
+        if self.extra.youtube_music {
+            let status = match youtube::ytdlp::status() {
+                youtube::ytdlp::Status::Missing => tr("yt-dlp is downloaded from GitHub before the first song").to_string(),
+                youtube::ytdlp::Status::Installing => {
+                    ui.ctx.request_repaint_after(Duration::from_millis(500));
+                    tr("Downloading yt-dlp…").to_string()
+                }
+                youtube::ytdlp::Status::Ready(version) => tf("yt-dlp {version} is ready", &[("version", &version)]),
+                youtube::ytdlp::Status::Failed(error) => tf("Couldn’t download yt-dlp: {error}", &[("error", &error)]),
+            };
+            note(ui, &status);
+            note(ui, tr("Songs play without an account, through yt-dlp. YouTube may stop this at any time."));
+        }
         if !searching { group(ui, tr("Appearance")); }
         if settings_hit_any(&q, &["Appearance", "Themes", "skin", "Spotify", "Liquid Glass", "interface", "Color themes"]) {
             if searching {

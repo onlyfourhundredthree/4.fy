@@ -831,5 +831,11 @@
  "My colors": "Warna saya",
  "Picture": "Gambar",
  "Colors|theme": "Warna",
- "This file is no theme for Fourify": "File ini bukan tema untuk Fourify"
+ "This file is no theme for Fourify": "File ini bukan tema untuk Fourify",
+ "YouTube Music": "YouTube Music",
+ "yt-dlp is downloaded from GitHub before the first song": "yt-dlp diunduh dari GitHub sebelum lagu pertama",
+ "Downloading yt-dlp…": "Mengunduh yt-dlp…",
+ "yt-dlp {version} is ready": "yt-dlp {version} siap",
+ "Couldn’t download yt-dlp: {error}": "Tidak dapat mengunduh yt-dlp: {error}",
+ "Songs play without an account, through yt-dlp. YouTube may stop this at any time.": "Lagu diputar tanpa akun, melalui yt-dlp. YouTube dapat menghentikannya kapan saja."
 }

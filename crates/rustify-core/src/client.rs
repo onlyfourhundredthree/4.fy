@@ -28,6 +28,14 @@ pub fn language_code() -> Option<String> {
     Some(first.split('-').next().unwrap_or(&first).to_string())
 }
 
+/// The region of the first language tag ("TR" from "tr-TR,tr;q=0.9"), if it has one.
+pub fn region_code() -> Option<String> {
+    let full = accept_language()?;
+    let first = full.split(',').next()?.split(';').next()?.trim();
+    let region = first.split('-').nth(1)?;
+    (region.len() == 2 && region.bytes().all(|b| b.is_ascii_alphabetic())).then(|| region.to_ascii_uppercase())
+}
+
 /// Thin authenticated HTTP client for Spotify spclient / api-partner.
 ///
 /// Can be built either from a static token (`ApiClient::new`) or from a shared

@@ -1444,7 +1444,7 @@ impl Engine {
     fn start_load(&mut self, uri: &str) {
         self.release_load(Some(uri));
         if self.active.is_none()
-            && uri.starts_with("spotify:")
+            && (uri.starts_with("spotify:") || rustify_core::youtube::is_track(uri))
             && !rustify_core::local_files::is_local_uri(uri)
             && self.cache.open(uri).is_none()
         {
@@ -1804,6 +1804,7 @@ impl Engine {
             22 => "FLAC 24-bit",
             100 => "Local file",
             101 => "Spotify DJ",
+            rustify_core::youtube::FORMAT => "YouTube Music AAC",
             _ => "Audio",
         };
         if sample_rate > 0 {
@@ -1813,7 +1814,16 @@ impl Engine {
         }
     }
 
-    fn play_stream(&mut self, track: Track, format: u32, audio: StreamDecoder) {
+    fn play_stream(&mut self, mut track: Track, format: u32, audio: StreamDecoder) {
+        // The shelves of YouTube Music leave out the length, which the lookup of the audio found.
+        if track.duration_ms == 0 {
+            if let Some(ms) = rustify_core::youtube::known_duration(&track.uri) {
+                track.duration_ms = ms;
+                if let Some(now) = self.state.now_playing.as_mut().filter(|t| t.uri == track.uri) {
+                    now.duration_ms = ms;
+                }
+            }
+        }
         let sample_rate = audio.sample_rate();
         let output = AudioOutput::play_decoder(
             audio, track.duration_ms, self.output.as_deref(), self.eq.clone(), self.state.volume, &stream_title(&track),

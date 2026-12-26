@@ -27,7 +27,15 @@ const SEARCH_FILTERS: &[&str] = &[
     "Podcasts & Shows",
     "Audiobooks",
     "Authors",
+    "YouTube Music",
 ];
+/// The filter of YouTube Music songs, the last one.
+const YOUTUBE_FILTER: usize = 9;
+
+/// The filters there are: YouTube Music only while it is turned on.
+fn search_filter_count() -> usize {
+    if youtube::enabled() { SEARCH_FILTERS.len() } else { YOUTUBE_FILTER }
+}
 
 /// What the head of a playlist, album, artist, song or podcast says.
 pub struct Head<'a> {
@@ -127,6 +135,10 @@ impl<'a> Head<'a> {
             }
             _ => (),
         }
+        // The library and downloads are Spotify's, and its owners are not people of Spotify.
+        if youtube::is_uri(uri) {
+            (h.saves, h.download, h.owner) = (None, None, "");
+        }
         h.facts.retain(|f| !f.is_empty());
         if h.title.is_empty() {
             h.title = tr("Untitled");
@@ -211,14 +223,19 @@ impl Desk {
         let w = ui.available_width().min(most);
         ui.vertical(w, draw)
     }
+    /// The filter of search results, or All where the chosen one is gone.
+    fn search_filter(&self) -> usize {
+        Some(self.v.search_filter).filter(|f| *f < search_filter_count()).unwrap_or(0)
+    }
     fn search_filters(&self, ui: &mut Ui) -> usize {
         let mut selected = self.v.search_filter;
+        let shown = self.search_filter();
         let full = ui.available_width();
         let gap = 8.;
         let mut lines: Vec<Vec<(usize, f32)>> = Vec::new();
         let mut line = Vec::new();
         let mut used = 0.;
-        for (i, label) in SEARCH_FILTERS.iter().enumerate() {
+        for (i, label) in SEARCH_FILTERS.iter().enumerate().take(search_filter_count()) {
             let w = ui.ctx.measure(tr(label), 13.5, Weight::Semibold).x + 26.;
             if !line.is_empty() && used + w > full {
                 lines.push(std::mem::take(&mut line));
@@ -241,7 +258,7 @@ impl Desk {
                     b,
                     tr(SEARCH_FILTERS[i]),
                     None,
-                    self.v.search_filter == i,
+                    shown == i,
                 ) {
                     selected = i;
                 }
@@ -904,6 +921,9 @@ impl Desk {
         if !chips.iter().any(|c| c.0.is_empty()) {
             chips.insert(0, (String::new(), tr("All").into()))
         }
+        if youtube::enabled() {
+            chips.push((youtube::HOME.into(), tr("YouTube Music").into()))
+        }
         let labels: Vec<_> = chips.iter().map(|c| c.1.as_str()).collect();
         let active = chips.iter().position(|c| c.0 == id).unwrap_or(0);
         if let Some(n) = self.choices(ui, "facets", &labels, active) {
@@ -1299,7 +1319,7 @@ impl Desk {
     }
     fn results(&mut self, ui: &mut Ui, s: &SearchData) {
         ui.spacing = 0.;
-        let filter = self.v.search_filter.min(SEARCH_FILTERS.len() - 1);
+        let filter = self.search_filter();
         let route = self.route.clone();
         match filter {
             0 => {
@@ -1316,7 +1336,7 @@ impl Desk {
                 .into_iter()
                 .filter(|k| !k.1.is_empty())
                 .collect();
-                if s.top.is_none() && s.tracks.is_empty() && kinds.is_empty() {
+                if s.top.is_none() && s.tracks.is_empty() && kinds.is_empty() && s.youtube.is_empty() {
                     return self.no_results(ui);
                 }
                 let shown = if ui.available_width() >= 760. && s.top.is_some() {
@@ -1367,6 +1387,16 @@ impl Desk {
                     },
                 );
                 self.search_more(ui, &route, s, SearchGroup::Tracks);
+            }
+            YOUTUBE_FILTER => {
+                if s.youtube.is_empty() {
+                    return self.empty_filter(ui, filter);
+                }
+                section_title(ui, tr("YouTube Music"));
+                ui.space(8.);
+                self.v.search_list = Some((ListKind::Tracks, ui.next_pos().y));
+                let art = ui.available_width() >= TIGHT;
+                self.rows(ui, Rows { name: tr("YouTube Music"), uri: "", tracks: &s.youtube, order: None, own: None, limit: usize::MAX, art });
             }
             6 => {
                 if s.episodes.is_empty() {
@@ -1494,6 +1524,12 @@ impl Desk {
                 ui.space(8.);
                 self.rows(ui, songs(5))
             }
+        }
+        if !s.youtube.is_empty() {
+            ui.space(24.);
+            section_title(ui, tr("YouTube Music"));
+            ui.space(8.);
+            self.rows(ui, Rows { name: tr("YouTube Music"), uri: "", tracks: &s.youtube, order: None, own: None, limit: 5, art: true });
         }
         for (label, cards) in kinds {
             // The best match is on the page already.
@@ -1901,7 +1937,8 @@ impl Desk {
         inside(ui, a) && !ui.ctx.input.pointer.is_some_and(above)
     }
     pub fn heart(&mut self, ui: &mut Ui, key: impl Hash, a: Rect, t: &Track, shown: f32) {
-        if local_files::is_local_uri(&t.uri) || t.narration.is_some() {
+        // Liked Songs are Spotify's.
+        if local_files::is_local_uri(&t.uri) || youtube::is_track(&t.uri) || t.narration.is_some() {
             return;
         }
         let on = self.saved(&t.uri);

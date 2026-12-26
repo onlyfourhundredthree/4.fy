@@ -470,6 +470,19 @@ fn best_lrclib_search(found: &[Value], duration_ms: u64) -> Option<Lyrics> {
 
 async fn load_lrclib(api: &ApiClient, track_uri: &str) -> Option<Lyrics> {
     let t = load_track(&Pathfinder::new(api.clone()), track_uri).await.ok()?;
+    lrclib_for(api, &t).await
+}
+
+/// Lyrics of a YouTube Music track (`ytm:<id>`), which only LRCLIB has.
+pub async fn load_youtube_lyrics(api: &ApiClient, track_uri: &str) -> Result<Lyrics, SpotifyError> {
+    let mut t = crate::youtube::innertube::track(track_uri).await?;
+    if t.duration_ms == 0 {
+        t.duration_ms = crate::youtube::known_duration(track_uri).unwrap_or(0);
+    }
+    lrclib_for(api, &t).await.ok_or_else(|| SpotifyError::Status { status: 404, body: "LRCLIB has no lyrics for this track".into() })
+}
+
+async fn lrclib_for(api: &ApiClient, t: &crate::catalog::Track) -> Option<Lyrics> {
     let artist = t.artists.first().map_or(&t.artist_names, |a| &a.name);
     let seconds = (t.duration_ms as f64 / 1000.).round().to_string();
     let album = t.album.as_ref().map_or("", |a| &a.name);

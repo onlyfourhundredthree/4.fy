@@ -732,7 +732,7 @@ fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->Option<MiniAction>{
 }
 
 fn remote_lyrics_route(uri: &str) -> Option<Route> {
-    uri.starts_with("spotify:track:").then(|| Route::Lyrics(uri.to_owned()))
+    has_lyrics(uri).then(|| Route::Lyrics(uri.to_owned()))
 }
 
 /// Shared normal/local/remote adapter renderer. A remote command is emitted
@@ -1172,6 +1172,8 @@ mod tests {
         assert!(matches!(remote_lyrics_route(uri), Some(Route::Lyrics(u)) if u == uri));
         assert!(remote_lyrics_route("spotify:episode:123").is_none());
         assert!(remote_lyrics_route("spotify:local:a:b:c").is_none());
+        assert!(matches!(remote_lyrics_route("ytm:5cLimFRY88U"), Some(Route::Lyrics(u)) if u == "ytm:5cLimFRY88U"));
+        assert!(remote_lyrics_route("ytm:album:MPREb_x").is_none());
     }
 
     /// Zero credentials and zero Desk construction. Actual Rust Glass GPU

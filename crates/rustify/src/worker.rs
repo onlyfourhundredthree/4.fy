@@ -172,11 +172,34 @@ impl Jobs {
         let sp = SpClient::new(api.clone());
         let user = (!self.user.is_empty()).then_some(self.user.as_str());
         Ok(match r {
+            Route::Home(f) if f == youtube::HOME => Page::Home(youtube::innertube::home().await?),
             Route::Home(f) => Page::Home(load_home(&pf, f).await?),
             Route::Search(q) if q.is_empty() => Page::Browse(load_browse(&pf).await?),
+            Route::Search(q) if youtube::enabled() => {
+                // YouTube answers or not within its own time, so a slow site does not hold up
+                // the results of Spotify.
+                let songs = tokio::time::timeout(Duration::from_secs(12), youtube::innertube::search(q));
+                let (spotify, songs) = tokio::join!(load_search(&pf, q), songs);
+                let songs = songs.ok().and_then(Result::ok).unwrap_or_default();
+                let mut data = match spotify {
+                    Ok(data) => data,
+                    Err(_) if !songs.is_empty() => SearchData { query: q.clone(), ..Default::default() },
+                    Err(e) => return Err(e),
+                };
+                data.youtube = songs;
+                Page::Search(data)
+            }
             Route::Search(q) => {
                 Page::Search(load_search(&pf, q).await?)
             }
+            Route::Item(u, _) if youtube::is_uri(u) => match youtube::container(u) {
+                Some((youtube::Kind::Album, _)) => Page::Album(youtube::innertube::album(u).await?),
+                Some((youtube::Kind::Playlist, _)) => Page::List(youtube::innertube::playlist(u).await?),
+                _ => {
+                    return Err(SpotifyError::Status { status: 404, body: format!("Fourify cannot show {u} yet") });
+                }
+            },
+            Route::Lyrics(u) if youtube::is_track(u) => Page::Lyrics(lyrics::load_youtube_lyrics(api, u).await?),
             Route::Library(f) => Page::Library(if f.is_empty() {
                 load_library_v3(&pf, user).await?
             } else {
@@ -495,6 +518,13 @@ impl Jobs {
     pub fn readings(&self, uri: String, lines: Vec<String>) {
         let j = self.clone();
         tokio::task::spawn_blocking(move || j.send(Event::Readings(uri, rustify_core::readings::read(&lines))));
+    }
+    /// Gets yt-dlp ready before the first song of YouTube Music, so that the song does not wait
+    /// for the download. Settings shows how it went.
+    pub fn youtube_ready(&self) {
+        tokio::spawn(async {
+            let _ = youtube::ytdlp::ensure().await;
+        });
     }
     pub fn credits(&self, uri: String) {
         let j = self.clone();

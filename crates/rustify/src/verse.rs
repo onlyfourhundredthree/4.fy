@@ -129,7 +129,7 @@ impl Desk {
     }
     pub fn verse(&mut self, ui: &mut Ui, a: Rect, song: &Track, pos: u64, big: bool) {
         let key = Route::Lyrics(song.uri.clone());
-        if song.uri.starts_with("spotify:track:") {
+        if has_lyrics(&song.uri) {
             self.ensure(&key)
         }
         let page = self.pages.get(&key).cloned();
@@ -139,7 +139,7 @@ impl Desk {
                 return;
             }
             center(ui, a, tr("Lyrics unavailable"), 21., Weight::Bold, WHITE);
-            if song.uri.starts_with("spotify:track:")
+            if has_lyrics(&song.uri)
                 && pill(
                     ui,
                     "retry",

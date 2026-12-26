@@ -18,6 +18,13 @@
 - **Discord:** Varsayılan olarak her zamanki Spotify kartı gösterilir. "Fourify" seçilirse kart "Fourify dinliyor" olur: şarkı, sanatçı, albüm kapağı (üstüne gelince albüm adı) ve ilerleme çubuğu. Bunun için `crates/rustify-core/src/discord.rs` içindeki `DEFAULT_CLIENT_ID`, adı "Fourify" olan Discord uygulamasının kimliği olmalı. GitHub butonu yok.
 - **RAM:** Bellekteki kapak önbelleği 32 MB / 64 resim (orijinali 64 MB / 96), belleğe alınan parça sınırı 24 MB (orijinali 64 MB). Pencere tepsiye ya da simge durumuna küçültüldükten birkaç saniye sonra kullanılmayan bellek Windows'a geri verilir (`memory.rs`).
 - Linux/macOS paketleme dosyaları kaldırıldı; sürümler yalnızca Windows için çıkıyor.
+- **YouTube Music (Ayarlar'da Spotify Connect'in altında, varsayılan kapalı):** Hesap gerekmez. Açılınca aramada "YouTube Music" filtresi ve bölümü, ana sayfada "YouTube Music" çipi gelir (listeler, listelerin çalma listeleri, albümler). Kod `crates/rustify-core/src/youtube/`:
+  - `innertube.rs`: music.youtube.com'un web API'si (istemci `WEB_REMIX`); arama, ana sayfa, listeler, albüm ve çalma listesi sayfaları.
+  - `ytdlp.rs`: Şarkının ses adresini [yt-dlp](https://github.com/yt-dlp/yt-dlp) bulur. Fourify onu kendisi taşımaz; ilk şarkıdan önce GitHub sürümlerinden indirir, `SHA2-256SUMS` ile denetler, `%LOCALAPPDATA%\fourify\yt-dlp` altına koyar ve günde bir yeni sürüme bakar. `player_client=visionos` istemcisiyle çalışır, Deno/JavaScript gerekmez.
+  - `hls.rs`: Ses HLS parçaları hâlinde gelir (ID3 + ADTS AAC, ~130 kbps). Parçalar birleştirilip çalara ve ses önbelleğine verilir (biçim `102`).
+  - Şarkılar `ytm:<video id>`, albümler/listeler `ytm:album:<id>`, `ytm:playlist:<id>`. YouTube Music linkleri arama kutusuna yapıştırılabilir.
+  - YT şarkılarında beğenme, çalma listesine ekleme, indirme, Canvas, Connect ve Discord linki yok (yerel dosyalardaki gibi). Sözler LRCLIB'den.
+  - YouTube bir gün bu yolu kapatabilir; o zaman önce yt-dlp'nin yeni sürümü beklenir (Fourify onu kendisi indirir).
 - **Yalnızca Setup:** Kurulumsuz (portable) kullanım yok. Fourify yalnızca Setup'ın kurduğu yerden (kayıt defterindeki `InstallLocation`) çalışır; başka yerdeki her kopya Setup'ı açar (`setup.rs`, `runs_as_player`). Debug derlemeler geliştirme için doğrudan açılır. Sürümlerde yalnızca `-Setup.exe` var; güncelleyici de onu indirir, SHA-256'sını denetler ve sonundaki 16 baytlık `Fourify.Setup.v1` imini silip programı değiştirir.
 
 ## Yeni sürüm çıkarmak
@@ -41,8 +48,9 @@ Uygulamanın bağlandığı adresler:
 - Bilgisayardaki Discord uygulaması (yerel bağlantı): Rich Presence
 - `raw.githubusercontent.com/onlyfourhundredthree/4.fy` (`theme-gallery` dalı): paylaşılan CSS temaları. Bu dosyalar kod değil, sadece stil içerir.
 - `api.github.com` ve `github.com`: güncelleyici, yalnızca `onlyfourhundredthree/4.fy` reposu için.
+- YouTube Music açıksa: `music.youtube.com` (arama ve sayfalar), `*.googlevideo.com` (ses), `*.googleusercontent.com` / `i.ytimg.com` (kapaklar), `api.github.com` ve `github.com/yt-dlp/yt-dlp` (yt-dlp'nin kendisi).
 
-Bilinmeyen bir sunucuya veri gönderen kod bulunmadı. Program yalnızca şu durumlarda başka program çalıştırıyor: dosya gezginini açmak, kaldırma sırasında kendi dosyasını silmek ve güncelleme. `build.rs` yalnızca git sürüm bilgisini okuyor ve Windows kaynaklarını derliyor.
+Bilinmeyen bir sunucuya veri gönderen kod bulunmadı. Program yalnızca şu durumlarda başka program çalıştırıyor: dosya gezginini açmak, kaldırma sırasında kendi dosyasını silmek, güncelleme ve YouTube Music açıksa yt-dlp (yalnızca şarkının ses adresini sormak için, `--ignore-config` ile). `build.rs` yalnızca git sürüm bilgisini okuyor ve Windows kaynaklarını derliyor.
 
 Dikkat edilmesi gerekenler:
 - `crates/rustify-core/src/playplay/data/*.bin.gz` (~13 MB): Spotify'ın şifre çözme adımı için hazır veri dosyaları (SpotiRip-Lossless, CC BY-NC-SA 4.0). Yerel bir sanal makinede yorumlanıyorlar, doğrudan makine kodu olarak çalışmıyorlar. Yalnızca indirme sırasında bellekte duruyorlar. Bu lisans yüzünden Fourify ticari amaçla dağıtılamaz.

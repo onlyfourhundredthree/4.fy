@@ -4,6 +4,10 @@ pub use rustify_core::spclient::AudioQuality;
 
 pub const LIKED: &str = COLLECTION_TRACKS_URI;
 pub const LOCAL: &str = "rustify:files";
+/// Whether lyrics of a song can be looked up: songs of Spotify and of YouTube Music.
+pub fn has_lyrics(uri: &str) -> bool {
+    uri.starts_with("spotify:track:") || youtube::is_track(uri)
+}
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Route {
     Home(String),
@@ -45,6 +49,13 @@ impl Route {
     }
     pub fn link(raw: &str) -> Option<Self> {
         let raw = raw.trim();
+        // Albums and playlists of YouTube Music have pages. Its songs play from where they are.
+        let youtube = rustify_core::youtube::from_link(raw).or_else(|| rustify_core::youtube::is_uri(raw).then(|| raw.to_owned()));
+        if let Some(uri) = youtube {
+            return rustify_core::youtube::container(&uri)
+                .filter(|(kind, _)| *kind != rustify_core::youtube::Kind::Artist)
+                .map(|_| Self::item(&uri));
+        }
         let uri = if let Some(link) = raw.strip_prefix("https://open.spotify.com/") {
             let mut parts = link
                 .split(['?', '#'])
@@ -546,6 +557,8 @@ pub struct Extras {
     pub discord_migrated: bool,
     pub discord_source: DiscordSource,
     pub canvas: bool,
+    /// Search, Home and playback of YouTube Music, without an account.
+    pub youtube_music: bool,
     pub reduce: bool,
     /// The library is folded to covers.
     pub compact: bool,

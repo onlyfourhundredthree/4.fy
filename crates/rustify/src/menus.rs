@@ -236,10 +236,11 @@ enum Do {
 use Menu::*;
 
 pub fn copy(ctx: &mut Context, uri: &str) {
-    let link = uri.strip_prefix("spotify:").map_or_else(
+    let youtube = rustify_core::youtube::web_link(uri);
+    let link = youtube.unwrap_or_else(|| uri.strip_prefix("spotify:").map_or_else(
         || uri.to_owned(),
         |s| format!("https://open.spotify.com/{}", s.replace(':', "/")),
-    );
+    ));
     ctx.copy_text(link);
     ctx.toast(Some(Icon::Copy), tr("Link copied"))
 }
@@ -362,7 +363,9 @@ impl Desk {
             }
             Song(t, src) => {
                 let track = (**t).clone();
-                let local = local_files::is_local_uri(&track.uri);
+                // Spotify knows neither files nor songs of YouTube Music.
+                let youtube = rustify_core::youtube::is_track(&track.uri);
+                let local = local_files::is_local_uri(&track.uri) || youtube;
                 list.push(Entry::new(Icon::Play, tr("Play"), Do::PlayTrack));
                 list.push(Entry::new(Icon::Forward, tr("Play next"), Do::Queue(true)));
                 if !local {
@@ -550,6 +553,12 @@ impl Desk {
                         }
                         .divider(),
                     );
+                }
+                if youtube {
+                    if let Some(al) = track.album.as_ref().filter(|a| rustify_core::youtube::container(&a.uri).is_some()) {
+                        list.push(Entry::new(Icon::Layers, tr("Go to album"), Do::Open(Route::item(&al.uri))).divider());
+                    }
+                    list.push(Entry::new(Icon::Copy, tr("Copy link"), Do::Copy(track.uri.clone())).divider());
                 }
             }
             Artist { uri, name } => {
@@ -751,7 +760,8 @@ impl Desk {
                         ));
                     }
                 }
-                if matches!(m, Details(..)) {
+                // Saving files of songs is for Spotify's.
+                if matches!(m, Details(..)) && !rustify_core::youtube::is_uri(&u) {
                     if let Some(tracks) = self.export_tracks_for(&u) {
                         list.push(Entry::new(
                             Icon::Download,

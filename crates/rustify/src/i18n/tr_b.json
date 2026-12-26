@@ -824,5 +824,11 @@
  "My colors": "Renklerim",
  "Picture": "Görsel",
  "Colors|theme": "Renkler",
- "This file is no theme for Fourify": "Bu dosya bir Fourify teması değil"
+ "This file is no theme for Fourify": "Bu dosya bir Fourify teması değil",
+ "YouTube Music": "YouTube Music",
+ "yt-dlp is downloaded from GitHub before the first song": "yt-dlp, ilk şarkıdan önce GitHub'dan indirilir",
+ "Downloading yt-dlp…": "yt-dlp indiriliyor…",
+ "yt-dlp {version} is ready": "yt-dlp {version} hazır",
+ "Couldn’t download yt-dlp: {error}": "yt-dlp indirilemedi: {error}",
+ "Songs play without an account, through yt-dlp. YouTube may stop this at any time.": "Şarkılar hesap gerekmeden, yt-dlp üzerinden çalınır. YouTube bunu her an engelleyebilir."
 }

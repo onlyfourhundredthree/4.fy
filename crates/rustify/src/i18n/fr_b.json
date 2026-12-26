@@ -823,5 +823,11 @@
  "My colors": "Mes couleurs",
  "Picture": "Image",
  "Colors|theme": "Couleurs",
- "This file is no theme for Fourify": "Ce fichier n’est pas un thème pour Fourify"
+ "This file is no theme for Fourify": "Ce fichier n’est pas un thème pour Fourify",
+ "YouTube Music": "YouTube Music",
+ "yt-dlp is downloaded from GitHub before the first song": "yt-dlp est téléchargé depuis GitHub avant le premier titre",
+ "Downloading yt-dlp…": "Téléchargement de yt-dlp…",
+ "yt-dlp {version} is ready": "yt-dlp {version} est prêt",
+ "Couldn’t download yt-dlp: {error}": "Impossible de télécharger yt-dlp : {error}",
+ "Songs play without an account, through yt-dlp. YouTube may stop this at any time.": "Les titres sont lus sans compte, via yt-dlp. YouTube peut l’empêcher à tout moment."
 }

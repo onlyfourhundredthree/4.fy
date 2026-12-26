@@ -262,6 +262,7 @@ impl Desk {
         css::set_colors(extra.colors);
         css::set_backdrop(extra.theme_background, false);
         rustify_core::spclient::set_audio_quality(extra.audio_quality);
+        rustify_core::youtube::set_enabled(extra.youtube_music);
         let cached_access = extra.dj_access;
         let skin = extra.skin.unwrap_or_default();
         let glass = extra.glass;
@@ -420,7 +421,7 @@ impl Desk {
         self.jobs.history();
     }
     pub fn remember_history(&mut self, item: RecentItem) {
-        if item.uri.is_empty() || local_files::is_local_uri(&item.uri) {
+        if item.uri.is_empty() || local_files::is_local_uri(&item.uri) || youtube::is_track(&item.uri) {
             return;
         }
         self.extra.hidden_recent.retain(|u| u != &item.uri);

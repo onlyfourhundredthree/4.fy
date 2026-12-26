@@ -332,7 +332,8 @@ impl Desk {
     pub fn remember_played(&mut self) {
         let Some(t) = self.audio.now_playing.as_ref().filter(|t| self.audio.is_playing() && t.uri != self.v.played_last) else { return };
         self.v.played_last = t.uri.clone();
-        if t.narration.is_some() || local_files::is_local_uri(&t.uri) || self.extra.played.first().is_some_and(|p| p.uri == t.uri) {
+        // A song of YouTube Music cannot be played again from its URI alone.
+        if t.narration.is_some() || local_files::is_local_uri(&t.uri) || youtube::is_track(&t.uri) || self.extra.played.first().is_some_and(|p| p.uri == t.uri) {
             return;
         }
         self.extra.played.insert(0, RecentItem { added_at: session::iso(session::now_ms()), ..recent_item_from_track(t) });

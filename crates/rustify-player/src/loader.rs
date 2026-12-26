@@ -151,6 +151,20 @@ impl Loader {
     pub(crate) fn open(&self, uri: &str, urgent: bool) -> Arc<Load> {
         let sp = self.sp.clone();
         let cache = self.cache.clone();
+        if rustify_core::youtube::is_track(uri) {
+            let api = self.api.clone();
+            return self.open_with(uri, urgent, move |load| async move {
+                if cache.open(&load.uri).is_some() {
+                    load.set(Progress::Cached(load.uri.clone()));
+                    return Ok(());
+                }
+                let ready = {
+                    let load = load.clone();
+                    move |format, audio| load.set(Progress::Ready(format, audio))
+                };
+                rustify_core::youtube::stream_audio(&api, &load.uri, Some(&cache), ready).await
+            });
+        }
         self.open_with(uri, urgent, move |load| async move {
             let cache_uri = load.uri.clone();
             if cache.open(&cache_uri).is_some() {

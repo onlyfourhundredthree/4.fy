@@ -46,6 +46,8 @@ pub fn quality_line(format_label: &str) -> Option<(String, bool)> {
         Some((tr("Lossless").to_string(), true))
     } else if format_label.starts_with("Local file") {
         Some((tr("Local file").to_string(), false))
+    } else if format_label.starts_with("YouTube Music") {
+        Some((tr("YouTube Music").to_string(), false))
     } else {
         None
     }
@@ -62,6 +64,8 @@ pub fn stream_name(format_label: &str) -> Option<&'static str> {
         Some("Ogg Vorbis")
     } else if format_label.starts_with("Local file") {
         Some(tr("Local file"))
+    } else if format_label.starts_with("YouTube Music") {
+        Some(tr("YouTube Music"))
     } else {
         None
     }
@@ -575,7 +579,7 @@ impl Desk {
             };
             title.max(artists + if t.explicit { 24. } else { 0. }).ceil()
         };
-        let can_like = !local_files::is_local_uri(&t.uri) && t.narration.is_none();
+        let can_like = !local_files::is_local_uri(&t.uri) && !youtube::is_track(&t.uri) && t.narration.is_none();
         let show_heart;
         if let Some(b) = show_tempo {
             // Tempo sits right after the text, with the heart after it as on Spotify's bar.
@@ -881,7 +885,7 @@ impl Desk {
                     self.cycle_repeat_active()
                 }
             }
-            if let Some(t) = audio.now_playing.as_ref().filter(|t| width < SMALL_BAR && t.narration.is_none() && !local_files::is_local_uri(&t.uri)) {
+            if let Some(t) = audio.now_playing.as_ref().filter(|t| width < SMALL_BAR && t.narration.is_none() && !local_files::is_local_uri(&t.uri) && !youtube::is_track(&t.uri)) {
                 if ui.add(MenuItem::new(tr("Liked")).icon(Icon::Heart).checked(self.saved(&t.uri))).clicked() {
                     self.like(ui.ctx, t)
                 }
