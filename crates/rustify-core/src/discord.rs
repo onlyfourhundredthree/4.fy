@@ -6,16 +6,18 @@
 //! The CLI accepts `FOURIFY_DISCORD_CLIENT_ID` for development/testing.
 //! Optional application logo asset key (e.g. `fourify_logo`) via
 //! `FOURIFY_DISCORD_ASSET` or `discord_asset.txt` in the data folder.
+//!
+//! Discord can have several accounts signed in, each with a pipe of its own, and the card shows
+//! on every one: a connection per account. `discord.log` in the data folder notes what happens
+//! to them, without what plays.
 
 use crate::{catalog::Track, user_data::data_dir};
 use serde_json::{json, Value};
 use std::fs;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
-use std::thread;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug, Default)]
@@ -143,12 +145,18 @@ fn public_cover(url: &str) -> bool {
 #[derive(Clone)]
 pub struct DiscordPresence {
     tx: Sender<Option<DiscordActivity>>,
-    connected: Arc<AtomicBool>,
+    shared: Arc<Shared>,
 }
 
 impl DiscordPresence {
+    /// Whether some Discord account shows the activity.
     pub fn connected(&self) -> bool {
-        self.connected.load(Ordering::Relaxed)
+        self.accounts() > 0
+    }
+
+    /// How many Discord accounts show the activity: those with a connection made.
+    pub fn accounts(&self) -> usize {
+        self.shared.shown().len()
     }
 
     pub fn set(&self, activity: DiscordActivity) {
@@ -205,12 +213,59 @@ pub fn test_handshake(client_id: &str) -> bool {
 
 /// Starts Rich Presence with an explicit client id (used by tests/CLI).
 pub fn spawn_with_client_id(client_id: &str, asset: Option<String>) -> DiscordPresence {
+    spawn_at(DISCORD_PIPES, client_id, asset)
+}
+
+/// Starts Rich Presence on the pipes named `base` and a number. Tests have pipes of their own.
+fn spawn_at(base: &str, client_id: &str, asset: Option<String>) -> DiscordPresence {
     let (tx, rx) = mpsc::channel::<Option<DiscordActivity>>();
-    let client_id = client_id.trim().to_string();
-    let connected = Arc::new(AtomicBool::new(false));
-    let status = connected.clone();
-    thread::spawn(move || run_loop(client_id, asset, rx, status));
-    DiscordPresence { tx, connected }
+    let shared = Arc::new(Shared {
+        base: base.to_owned(),
+        client_id: client_id.trim().to_owned(),
+        asset,
+        shown: Mutex::default(),
+    });
+    let dispatcher = shared.clone();
+    thread::spawn(move || dispatch(dispatcher, rx));
+    DiscordPresence { tx, shared }
+}
+
+/// What the connections of one presence share.
+struct Shared {
+    base: String,
+    client_id: String,
+    asset: Option<String>,
+    /// The accounts that show the activity, by user id, with the pipe of each. Only the user id
+    /// tells accounts apart: Discord numbers their pipes anew when it starts them again.
+    shown: Mutex<Vec<(String, usize)>>,
+}
+
+impl Shared {
+    fn shown(&self) -> MutexGuard<'_, Vec<(String, usize)>> {
+        self.shown.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the account for pipe `index`, or gives the pipe that shows it already.
+    fn claim(self: &Arc<Self>, user: &str, index: usize) -> Result<Claim, usize> {
+        let mut shown = self.shown();
+        if let Some(&(_, other)) = shown.iter().find(|(u, _)| u == user) {
+            return Err(other);
+        }
+        shown.push((user.to_owned(), index));
+        Ok(Claim { shared: self.clone(), index })
+    }
+}
+
+/// An account that pipe `index` shows, until this is dropped.
+struct Claim {
+    shared: Arc<Shared>,
+    index: usize,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.shared.shown().retain(|&(_, index)| index != self.index);
+    }
 }
 
 /// Discord refuses an activity with a text shorter than 2 or longer than 128 units of UTF-16.
@@ -288,23 +343,36 @@ fn set_activity_json(
 
 /// Discord lets an application connect twice a minute, and the next one waits for its turn. Who
 /// hangs up before that has to wait again.
-const TURN: Duration = Duration::from_secs(70);
+const TURN: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(70) };
+/// A wait for its turn longer than this goes into the log.
+const LONG_WAIT: Duration = Duration::from_secs(3);
 /// How long Discord may take to answer an activity. A slower answer is no reason to hang up: that
 /// clears the card, and connecting again may take a minute.
 const ANSWER: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(5) };
 /// Discord shows five activities in 20 seconds. Of a quick row of them, such as songs skipped
 /// through or a seek bar dragged about, it gets the last.
-const SPACING: Duration = Duration::from_secs(4);
+const SPACING: Duration = if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(4) };
+/// How often an idle connection answers Discord's pings, and finds out that it was closed.
+const PUMP: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(5) };
+/// How often to look for pipes without a connection while there is something to show: an account
+/// signed in, a connection lost, or Discord starting its pipes anew under other numbers.
+const LOOK: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(3) };
+/// Discord's pipes are named this and a number below [`PIPES`].
+const DISCORD_PIPES: &str = "discord-ipc-";
+const PIPES: usize = 10;
 
-fn connect(client_id: &str, stop: &mut dyn FnMut() -> bool) -> Option<imp::Pipe> {
-    handshake(imp::pipes(), client_id, stop)
+/// The first Discord pipe that lets this application in, with its READY.
+fn connect(client_id: &str, stop: &mut dyn FnMut() -> bool) -> Option<(imp::Pipe, Value)> {
+    handshake(imp::pipes(DISCORD_PIPES), client_id, stop)
 }
 
+/// Says hello on every pipe and gives the first that answers READY, with that READY. Waits for a
+/// pipe whose turn has not come, until `stop`.
 fn handshake(
     pipes: impl Iterator<Item = imp::Pipe>,
     client_id: &str,
     stop: &mut dyn FnMut() -> bool,
-) -> Option<imp::Pipe> {
+) -> Option<(imp::Pipe, Value)> {
     let hello = json!({ "v": 1, "client_id": client_id }).to_string();
     let mut waiting = Vec::new();
     for mut pipe in pipes {
@@ -312,7 +380,11 @@ fn handshake(
             continue;
         }
         match pipe.read_frame(Duration::from_secs(2)) {
-            Ok(Some((1, payload))) if ready(&payload) => return Some(pipe),
+            Ok(Some((1, payload))) => {
+                if let Some(ready) = ready(&payload) {
+                    return Some((pipe, ready));
+                }
+            }
             Ok(None) => waiting.push(pipe),
             _ => {}
         }
@@ -321,11 +393,15 @@ fn handshake(
     while !waiting.is_empty() && start.elapsed() < TURN && !stop() {
         let mut i = 0;
         while i < waiting.len() {
-            match waiting[i].read_frame(Duration::from_millis(300)) {
-                Ok(Some((1, payload))) if ready(&payload) => return Some(waiting.swap_remove(i)),
-                Ok(None) => i += 1,
-                _ => {
-                    waiting.remove(i);
+            let answer = waiting[i].read_frame(Duration::from_millis(300));
+            if let Ok(None) = answer {
+                i += 1;
+                continue;
+            }
+            let pipe = waiting.remove(i);
+            if let Ok(Some((1, payload))) = answer {
+                if let Some(ready) = ready(&payload) {
+                    return Some((pipe, ready));
                 }
             }
         }
@@ -333,159 +409,235 @@ fn handshake(
     None
 }
 
-fn run_loop(
-    client_id: String,
-    asset: Option<String>,
-    rx: Receiver<Option<DiscordActivity>>,
-    status: Arc<AtomicBool>,
-) {
-    let mut conn: Option<imp::Pipe> = None;
-    let mut pending: Option<Option<DiscordActivity>> = None;
-    let mut nonce = 1u64;
-    let mut last = None;
-    let mut sent_at: Option<Instant> = None;
+/// The connection of one pipe, as the dispatcher has it.
+struct Worker {
+    index: usize,
+    tx: Sender<Option<DiscordActivity>>,
+    thread: JoinHandle<()>,
+}
+
+/// Passes what plays on to a connection per pipe, and while there is something to show, starts
+/// one for every pipe that has none. Every account that Discord has signed in has a pipe.
+fn dispatch(shared: Arc<Shared>, rx: Receiver<Option<DiscordActivity>>) {
+    let mut latest: Option<DiscordActivity> = None;
+    let mut workers: Vec<Worker> = Vec::new();
+    // The pipes there were at the last look, and those there ever were, as bits by number.
+    let (mut listed, mut ever) = (0u16, 0u16);
+    let mut look = Instant::now();
     loop {
-        status.store(conn.is_some(), Ordering::Relaxed);
-        if conn.is_none() {
-            // A disconnected Discord must not leave a retry thread alive after
-            // sign-out or publish stale activity when Discord finally starts.
-            loop {
-                match rx.try_recv() {
-                    Ok(activity) => pending = Some(activity),
-                    Err(mpsc::TryRecvError::Disconnected) => return,
-                    Err(mpsc::TryRecvError::Empty) => break,
+        // Nothing to show needs no new connection.
+        let msg = match latest {
+            Some(_) => rx.recv_timeout(look.saturating_duration_since(Instant::now())),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match msg {
+            Ok(m) => {
+                if latest.is_none() {
+                    look = Instant::now();
                 }
+                workers.retain(|w| w.tx.send(m.clone()).is_ok());
+                latest = m;
             }
-            let msg = match pending.take() {
-                Some(m) => Some(m),
-                None => match rx.recv_timeout(Duration::from_secs(2)) {
-                    Ok(m) => Some(m),
-                    Err(mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                },
-            };
-            if let Some(m) = msg {
-                last = m.clone();
-                if m.is_none() {
-                    continue;
-                }
-                // What plays can change until Discord answers.
-                let mut now = m;
-                let mut gone = false;
-                conn = connect(&client_id, &mut || {
-                    loop {
-                        match rx.try_recv() {
-                            Ok(activity) => now = activity,
-                            Err(e) => {
-                                gone = e == mpsc::TryRecvError::Disconnected;
-                                return gone;
-                            }
-                        }
-                    }
-                });
-                if gone {
-                    return;
-                }
-                last = now.clone();
-                pending = Some(now);
-                if conn.is_none() {
-                    thread::sleep(Duration::from_millis(1000));
-                }
-            }
+            Err(RecvTimeoutError::Timeout) => {}
+            // Each connection clears the card and ends once its sender goes with `workers`.
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if latest.is_none() || Instant::now() < look {
             continue;
         }
-        if let Some(m) = pending.take() {
-            sent_at = Some(Instant::now());
-            if lost(show(conn.as_mut().unwrap(), m.as_ref(), asset.as_deref(), &mut nonce)) {
-                conn = None;
-                pending = Some(m);
-                thread::sleep(Duration::from_millis(1000));
+        look = Instant::now() + LOOK;
+        let now = imp::present(&shared.base);
+        for index in (0..PIPES).filter(|&i| (now ^ listed) & 1 << i != 0) {
+            let name = format!("{}{index}", shared.base);
+            if now & 1 << index == 0 {
+                log(&format!("{name} is gone"));
+            } else if ever & 1 << index != 0 {
+                log(&format!("{name} is back"));
+            } else {
+                log(&format!("{name} is there"));
             }
-            continue;
         }
-        let pipe = conn.as_mut().unwrap();
-        match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(mut m) => {
-                let until = sent_at.map_or_else(Instant::now, |at| at + SPACING);
-                loop {
-                    let left = until.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        break;
-                    }
-                    match rx.recv_timeout(left) {
-                        Ok(latest) => m = latest,
-                        Err(mpsc::RecvTimeoutError::Timeout) => break,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            let _ = send_activity(pipe, pid(), None, asset.as_deref(), &mut nonce);
-                            return;
-                        }
-                    }
-                }
-                while let Ok(latest) = rx.try_recv() {
-                    m = latest;
-                }
-                last = m.clone();
-                sent_at = Some(Instant::now());
-                if lost(show(pipe, m.as_ref(), asset.as_deref(), &mut nonce)) {
-                    conn = None;
-                    pending = Some(m);
-                }
+        (listed, ever) = (now, ever | now);
+        workers.retain(|w| !w.thread.is_finished());
+        for index in (0..PIPES).filter(|&i| now & 1 << i != 0) {
+            if workers.iter().any(|w| w.index == index) {
+                continue;
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if pump(pipe).is_err() {
-                    conn = None;
-                    pending = Some(last.clone());
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let _ = send_activity(pipe, pid(), None, asset.as_deref(), &mut nonce);
-                return;
-            }
+            let (tx, rx) = mpsc::channel();
+            let _ = tx.send(latest.clone());
+            let shared = shared.clone();
+            let thread = thread::spawn(move || work(shared, index, rx));
+            workers.push(Worker { index, tx, thread });
         }
     }
+}
+
+/// Shows what plays on the account of pipe `index`, until the connection ends. Two pipes of one
+/// account would show it twice, so a pipe of an account that another one shows stays idle. Ends
+/// when nothing connects: the dispatcher starts another one while the pipe is there.
+fn work(shared: Arc<Shared>, index: usize, rx: Receiver<Option<DiscordActivity>>) {
+    let name = format!("{}{index}", shared.base);
+    let Ok(mut latest) = rx.recv() else { return };
+    let started = Instant::now();
+    // What plays can change until Discord answers.
+    let found = handshake(imp::open(&shared.base, index).into_iter(), &shared.client_id, &mut || loop {
+        match rx.try_recv() {
+            Ok(m) => latest = m,
+            Err(e) => return e == TryRecvError::Disconnected,
+        }
+    });
+    let Some((mut pipe, ready)) = found else { return };
+    let user = user_id(&ready).unwrap_or_else(|| name.clone());
+    let account = account_no(&user);
+    let _claim = match shared.claim(&user, index) {
+        Ok(claim) => claim,
+        Err(other) => {
+            drop(pipe);
+            log(&format!(
+                "{name}: account {account} shows on {}{other} already, closed without sending",
+                shared.base
+            ));
+            // Connecting again would find the same account, until the other pipe lets it go.
+            while shared.shown().iter().any(|(u, _)| *u == user) && there(&shared.base, index) {
+                if let Err(RecvTimeoutError::Disconnected) = rx.recv_timeout(LOOK) {
+                    break;
+                }
+            }
+            return;
+        }
+    };
+    let waited = started.elapsed();
+    let turn = if waited > LONG_WAIT {
+        format!(", after waiting {} s for its turn", waited.as_secs())
+    } else {
+        String::new()
+    };
+    log(&format!("{name}: connected, account {account}{turn}"));
+    let who = format!("{name}, account {account}");
+    if let Err(lost) = serve(&mut pipe, &rx, latest, shared.asset.as_deref(), &who) {
+        let why = match lost {
+            Lost::Closed(close) => format!("Discord closed it ({close})"),
+            _ if !there(&shared.base, index) => "the pipe is gone".to_owned(),
+            Lost::Write => "write failed".to_owned(),
+            Lost::Read => "read failed or the pipe broke".to_owned(),
+        };
+        log(&format!("{who}: lost, {why}"));
+    }
+}
+
+/// Whether pipe `index` is there, looked up without connecting to it.
+fn there(base: &str, index: usize) -> bool {
+    imp::present(base) & 1 << index != 0
+}
+
+/// Sends what plays over a connection made, `first` at once, and answers Discord meanwhile. `Err`
+/// and why when the connection ends, `Ok` when the presence is dropped and the card cleared.
+fn serve(
+    pipe: &mut imp::Pipe,
+    rx: &Receiver<Option<DiscordActivity>>,
+    first: Option<DiscordActivity>,
+    asset: Option<&str>,
+    who: &str,
+) -> Result<(), Lost> {
+    let mut nonce = 1u64;
+    let mut sent_at = Instant::now();
+    show(pipe, first.as_ref(), asset, &mut nonce, who)?;
+    'serve: loop {
+        let mut m = match rx.recv_timeout(PUMP) {
+            Ok(m) => m,
+            Err(RecvTimeoutError::Timeout) => {
+                pump(pipe)?;
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let until = sent_at + SPACING;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(left) {
+                Ok(latest) => m = latest,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => break 'serve,
+            }
+        }
+        while let Ok(latest) = rx.try_recv() {
+            m = latest;
+        }
+        sent_at = Instant::now();
+        show(pipe, m.as_ref(), asset, &mut nonce, who)?;
+    }
+    let _ = send_activity(pipe, pid(), None, asset, &mut nonce);
+    Ok(())
 }
 
 fn pid() -> u32 {
     std::process::id()
 }
 
+/// Why a connection ended.
 #[derive(Debug, PartialEq)]
-enum Failure {
-    Refused,
-    Lost,
+enum Lost {
+    Write,
+    Read,
+    /// Discord closed it, with the code and message of its close.
+    Closed(String),
 }
 
-impl From<()> for Failure {
-    fn from(_: ()) -> Self {
-        Self::Lost
+#[derive(Debug, PartialEq)]
+enum Failure {
+    /// Discord refused the activity, with its code and message.
+    Refused(String),
+    Lost(Lost),
+}
+
+impl From<Lost> for Failure {
+    fn from(lost: Lost) -> Self {
+        Self::Lost(lost)
     }
 }
 
-/// Whether to connect again. Discord would refuse the same activity again too.
-fn lost(sent: Result<Value, Failure>) -> bool {
-    matches!(sent, Err(Failure::Lost))
-}
-
 /// Sends the activity, or where Discord refuses it, the same without pictures and links, so that
-/// the card still shows what plays rather than what played before.
+/// the card still shows what plays rather than what played before. `Err` when the connection is
+/// lost. A refusal keeps it: Discord would refuse the same activity again too.
 fn show(
     pipe: &mut imp::Pipe,
     activity: Option<&DiscordActivity>,
     asset: Option<&str>,
     nonce: &mut u64,
-) -> Result<Value, Failure> {
-    match (send_activity(pipe, pid(), activity, asset, nonce), activity) {
-        (Err(Failure::Refused), Some(a)) => send_activity(pipe, pid(), Some(&a.plain()), asset, nonce),
-        (sent, _) => sent,
+    who: &str,
+) -> Result<(), Lost> {
+    let why = match send_activity(pipe, pid(), activity, asset, nonce) {
+        Ok(_) => return Ok(()),
+        Err(Failure::Lost(lost)) => return Err(lost),
+        Err(Failure::Refused(why)) => why,
+    };
+    let Some(activity) = activity else {
+        log(&format!("{who}: Discord refused to clear the activity ({why})"));
+        return Ok(());
+    };
+    let plain = send_activity(pipe, pid(), Some(&activity.plain()), asset, nonce);
+    let then = match &plain {
+        Ok(Value::Null) => "the plain one got no answer in time".to_owned(),
+        Ok(_) => "the plain one was accepted".to_owned(),
+        Err(Failure::Refused(again)) => format!("the plain one was refused too ({again})"),
+        Err(Failure::Lost(_)) => "the connection ended on the plain one".to_owned(),
+    };
+    log(&format!("{who}: Discord refused the activity ({why}), {then}"));
+    match plain {
+        Err(Failure::Lost(lost)) => Err(lost),
+        _ => Ok(()),
     }
 }
 
 /// Answers what Discord sent meanwhile: a ping wants its pong. `Err` when the connection is gone
 /// or Discord closes it.
-fn pump(pipe: &mut imp::Pipe) -> Result<(), ()> {
+fn pump(pipe: &mut imp::Pipe) -> Result<(), Lost> {
     while let Some((op, bytes)) = pipe.read_frame(Duration::ZERO)? {
         match op {
-            2 => return Err(()),
+            2 => return Err(Lost::Closed(closing(&bytes))),
             3 => pipe.write_frame(4, &bytes)?,
             _ => {}
         }
@@ -504,7 +656,7 @@ fn send_activity(
 ) -> Result<Value, Failure> {
     let msg = set_activity_json(pid, activity, asset, *nonce);
     *nonce = nonce.wrapping_add(1);
-    let data = serde_json::to_vec(&msg).map_err(|_| Failure::Refused)?;
+    let data = serde_json::to_vec(&msg).map_err(|_| Failure::Refused("not JSON".into()))?;
     pipe.write_frame(1, &data)?;
     // A successful pipe write does not mean Discord accepted the activity.
     let until = Instant::now() + ANSWER;
@@ -519,18 +671,111 @@ fn send_activity(
                     continue;
                 };
                 if let Some(ok) = accepted(&v, &msg) {
-                    return if ok { Ok(v) } else { Err(Failure::Refused) };
+                    return if ok { Ok(v) } else { Err(Failure::Refused(refusal(&v, &msg))) };
                 }
             }
-            2 => return Err(Failure::Lost),
+            2 => return Err(Lost::Closed(closing(&bytes)).into()),
             3 => pipe.write_frame(4, &bytes)?,
             _ => {}
         }
     }
 }
 
-fn ready(payload: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(payload).is_ok_and(|v| v["evt"] == "READY")
+/// The READY that lets a connection in, or `None` for any other message.
+fn ready(payload: &[u8]) -> Option<Value> {
+    serde_json::from_slice::<Value>(payload).ok().filter(|v| v["evt"] == "READY")
+}
+
+/// The user id of the account that a READY is for.
+fn user_id(ready: &Value) -> Option<String> {
+    ready["data"]["user"]["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
+}
+
+/// The number of an account in the log, so that the log has no user id: 1 for the first one this
+/// run saw, 2 for the next.
+fn account_no(user: &str) -> usize {
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let at = seen.iter().position(|u| u == user).unwrap_or_else(|| {
+        seen.push(user.to_owned());
+        seen.len() - 1
+    });
+    at + 1
+}
+
+/// Discord's code and message of a refusal, for the log. The message may quote what it refused,
+/// and the log keeps no song titles or artists, so every text that was sent is left out.
+fn refusal(reply: &Value, request: &Value) -> String {
+    let error = &reply["data"];
+    let mut message = error["message"].as_str().unwrap_or_default().to_owned();
+    redact(&mut message, &request["args"]["activity"]);
+    format!("{}: {}", error["code"], one_line(&message))
+}
+
+fn redact(text: &mut String, sent: &Value) {
+    match sent {
+        Value::String(s) if !s.is_empty() => *text = text.replace(s.as_str(), "…"),
+        Value::Array(items) => items.iter().for_each(|v| redact(text, v)),
+        Value::Object(fields) => fields.values().for_each(|v| redact(text, v)),
+        _ => {}
+    }
+}
+
+/// The code and message with which Discord closed a connection, for the log.
+fn closing(payload: &[u8]) -> String {
+    let close: Value = serde_json::from_slice(payload).unwrap_or_default();
+    format!("code {}: {}", close["code"], one_line(close["message"].as_str().unwrap_or_default()))
+}
+
+/// A text from Discord for a line of the log, of a sane length.
+fn one_line(text: &str) -> String {
+    text.chars().take(300).map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+/// When `discord.log` is moved to `discord.log.1` and begun anew.
+const LOG_LIMIT: u64 = 256 * 1024;
+
+/// Notes in `discord.log` in the data folder which pipe and account connected, why a connection
+/// ended and what Discord refused. Never what plays, nor a user id or name.
+fn log(line: &str) {
+    // Tests leave the data folder alone.
+    if !cfg!(test) {
+        append(&data_dir().join("discord.log"), line, SystemTime::now());
+    }
+}
+
+/// Adds a line with the time to the log at `path`, after moving a full one to `path.1`. The log is
+/// no reason to fail, so its errors are passed over.
+fn append(path: &Path, line: &str, now: SystemTime) {
+    use std::io::Write;
+    // Connections of several accounts write at once.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    if fs::metadata(path).is_ok_and(|m| m.len() > LOG_LIMIT) {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".1");
+        let _ = fs::rename(path, old);
+    }
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(format!("{} {line}\n", utc(now)).as_bytes());
+    }
+}
+
+/// The time in UTC, as `2026-12-26 15:08:03`.
+fn utc(time: SystemTime) -> String {
+    let secs = time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // The date of a day, after Howard Hinnant's `civil_from_days`: eras of 400 years, each year
+    // from March on so that a leap day comes last.
+    let days = secs / 86_400 + 719_468;
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day_of_year = day - (365 * year + year / 4 - year / 100);
+    let m = (5 * day_of_year + 2) / 153;
+    let date = day_of_year - (153 * m + 2) / 5 + 1;
+    let month = if m < 10 { m + 3 } else { m - 9 };
+    let year = year + era * 400 + u64::from(month <= 2);
+    let t = secs % 86_400;
+    format!("{year:04}-{month:02}-{date:02} {:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)
 }
 
 fn accepted(reply: &Value, request: &Value) -> Option<bool> {
@@ -549,19 +794,19 @@ fn frame(op: u32, payload: &[u8]) -> Vec<u8> {
 
 impl imp::Pipe {
     /// The next frame, or `None` when none came in time.
-    fn read_frame(&mut self, timeout: Duration) -> Result<Option<(u32, Vec<u8>)>, ()> {
+    fn read_frame(&mut self, timeout: Duration) -> Result<Option<(u32, Vec<u8>)>, Lost> {
         let mut header = [0u8; 8];
-        if !self.fill(&mut header, timeout)? {
+        if !self.fill(&mut header, timeout).map_err(|()| Lost::Read)? {
             return Ok(None);
         }
         let [op, len] = [0, 4].map(|i| u32::from_le_bytes(header[i..i + 4].try_into().unwrap()));
         if len > 1024 * 1024 {
-            return Err(());
+            return Err(Lost::Read);
         }
         let mut payload = vec![0u8; len as usize];
         // The rest of a frame that has begun is on its way.
-        if !self.fill(&mut payload, timeout.max(Duration::from_secs(2)))? {
-            return Err(());
+        if !self.fill(&mut payload, timeout.max(Duration::from_secs(2))).map_err(|()| Lost::Read)? {
+            return Err(Lost::Read);
         }
         Ok(Some((op, payload)))
     }
@@ -615,6 +860,26 @@ mod imp {
         fn CloseHandle(handle: Handle) -> i32;
     }
 
+    // Fake Discord servers for tests.
+    #[cfg(test)]
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateNamedPipeW(
+            name: *const u16,
+            open: u32,
+            mode: u32,
+            instances: u32,
+            out: u32,
+            inn: u32,
+            timeout: u32,
+            sa: *mut c_void,
+        ) -> Handle;
+        fn ConnectNamedPipe(handle: Handle, overlapped: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+    #[cfg(test)]
+    const PIPE_ACCESS_DUPLEX: u32 = 3;
+
     pub struct Pipe {
         handle: Handle,
     }
@@ -630,8 +895,8 @@ mod imp {
     }
 
     impl Pipe {
-        pub fn write_frame(&mut self, op: u32, payload: &[u8]) -> Result<(), ()> {
-            self.write_all(&super::frame(op, payload))
+        pub fn write_frame(&mut self, op: u32, payload: &[u8]) -> Result<(), super::Lost> {
+            self.write_all(&super::frame(op, payload)).map_err(|()| super::Lost::Write)
         }
 
         fn write_all(&mut self, mut data: &[u8]) -> Result<(), ()> {
@@ -703,21 +968,6 @@ mod imp {
     /// Both ends of a pipe, the first one as Fourify has it.
     #[cfg(test)]
     pub fn pair() -> (Pipe, Pipe) {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn CreateNamedPipeW(
-                name: *const u16,
-                open: u32,
-                mode: u32,
-                instances: u32,
-                out: u32,
-                inn: u32,
-                timeout: u32,
-                sa: *mut c_void,
-            ) -> Handle;
-            fn ConnectNamedPipe(handle: Handle, overlapped: *mut c_void) -> i32;
-        }
-        const PIPE_ACCESS_DUPLEX: u32 = 3;
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name: Vec<u16> = format!("\\\\.\\pipe\\fourify-test-{}-{n}", std::process::id())
@@ -745,11 +995,41 @@ mod imp {
         (Pipe { handle: client }, Pipe { handle: server })
     }
 
-    fn open_pipe(index: usize) -> Option<Pipe> {
-        let path: Vec<u16> = format!("\\\\.\\pipe\\discord-ipc-{index}")
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+    /// A new instance of pipe `index`, as Discord makes one for every connection, once a client
+    /// has come to it.
+    #[cfg(test)]
+    pub fn listen(base: &str, index: usize) -> Option<Pipe> {
+        const PIPE_UNLIMITED_INSTANCES: u32 = 255;
+        const ERROR_PIPE_CONNECTED: u32 = 535;
+        let path = path(base, index);
+        let handle = unsafe {
+            CreateNamedPipeW(
+                path.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                0,
+                PIPE_UNLIMITED_INSTANCES,
+                65536,
+                65536,
+                0,
+                ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let pipe = Pipe { handle };
+        // A client that came before the wait is there already.
+        let came = unsafe { ConnectNamedPipe(handle, ptr::null_mut()) } != 0
+            || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+        came.then_some(pipe)
+    }
+
+    fn path(base: &str, index: usize) -> Vec<u16> {
+        format!(r"\\.\pipe\{base}{index}").encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn open(base: &str, index: usize) -> Option<Pipe> {
+        let path = path(base, index);
         let handle = unsafe {
             CreateFileW(
                 path.as_ptr(),
@@ -768,8 +1048,28 @@ mod imp {
         }
     }
 
-    pub fn pipes() -> impl Iterator<Item = Pipe> {
-        (0..10).filter_map(open_pipe)
+    pub fn pipes(base: &str) -> impl Iterator<Item = Pipe> + '_ {
+        (0..super::PIPES).filter_map(move |i| open(base, i))
+    }
+
+    /// The pipes there are, as bits by number. A listing of the pipes, unlike opening one, leaves
+    /// it free for whoever connects.
+    pub fn present(base: &str) -> u16 {
+        let Ok(pipes) = std::fs::read_dir(r"\\.\pipe\") else {
+            return 0;
+        };
+        pipes
+            .flatten()
+            .filter_map(|pipe| number(base, pipe.file_name().to_str()?))
+            .fold(0, |found, i| found | 1 << i)
+    }
+
+    /// The number of the pipe of this name, like 1 of `discord-ipc-1`.
+    pub fn number(base: &str, name: &str) -> Option<usize> {
+        match name.strip_prefix(base)?.as_bytes() {
+            [digit @ b'0'..=b'9'] => Some(usize::from(digit - b'0')),
+            _ => None,
+        }
     }
 }
 
@@ -785,9 +1085,9 @@ mod imp {
     }
 
     impl Pipe {
-        pub fn write_frame(&mut self, op: u32, payload: &[u8]) -> Result<(), ()> {
+        pub fn write_frame(&mut self, op: u32, payload: &[u8]) -> Result<(), super::Lost> {
             let _ = self.stream.set_write_timeout(Some(Duration::from_secs(2)));
-            self.stream.write_all(&super::frame(op, payload)).map_err(|_| ())
+            self.stream.write_all(&super::frame(op, payload)).map_err(|_| super::Lost::Write)
         }
 
         /// Fills `buf`. `false` when nothing came in time.
@@ -821,8 +1121,8 @@ mod imp {
         (Pipe { stream: fourify }, Pipe { stream: discord })
     }
 
-    fn socket_paths(index: usize) -> Vec<PathBuf> {
-        let name = format!("discord-ipc-{index}");
+    fn socket_paths(base: &str, index: usize) -> Vec<PathBuf> {
+        let name = format!("{base}{index}");
         let mut dirs: Vec<PathBuf> = Vec::new();
         for key in ["XDG_RUNTIME_DIR", "TMPDIR"] {
             if let Some(dir) = std::env::var_os(key).filter(|v| !v.is_empty()) {
@@ -849,11 +1149,22 @@ mod imp {
         dirs.into_iter().map(|d| d.join(&name)).collect()
     }
 
-    pub fn pipes() -> impl Iterator<Item = Pipe> {
-        (0..10)
-            .flat_map(socket_paths)
-            .filter_map(|path| UnixStream::connect(path).ok())
+    pub fn open(base: &str, index: usize) -> Option<Pipe> {
+        socket_paths(base, index)
+            .into_iter()
+            .find_map(|path| UnixStream::connect(path).ok())
             .map(|stream| Pipe { stream })
+    }
+
+    pub fn pipes(base: &str) -> impl Iterator<Item = Pipe> + '_ {
+        (0..super::PIPES).filter_map(move |i| open(base, i))
+    }
+
+    /// The sockets there are, as bits by number, looked up without connecting.
+    pub fn present(base: &str) -> u16 {
+        (0..super::PIPES)
+            .filter(|&i| socket_paths(base, i).iter().any(|path| path.exists()))
+            .fold(0, |found, i| found | 1 << i)
     }
 }
 
@@ -864,16 +1175,24 @@ mod imp {
     pub struct Pipe;
 
     impl Pipe {
-        pub fn write_frame(&mut self, _op: u32, _payload: &[u8]) -> Result<(), ()> {
-            Err(())
+        pub fn write_frame(&mut self, _op: u32, _payload: &[u8]) -> Result<(), super::Lost> {
+            Err(super::Lost::Write)
         }
         pub fn fill(&mut self, _buf: &mut [u8], _timeout: Duration) -> Result<bool, ()> {
             Err(())
         }
     }
 
-    pub fn pipes() -> impl Iterator<Item = Pipe> {
+    pub fn open(_base: &str, _index: usize) -> Option<Pipe> {
+        None
+    }
+
+    pub fn pipes(_base: &str) -> impl Iterator<Item = Pipe> {
         std::iter::empty()
+    }
+
+    pub fn present(_base: &str) -> u16 {
+        0
     }
 }
 
@@ -996,8 +1315,11 @@ mod tests {
         assert!(public_link("spotify:track:0123456789abcdefghijkL?token").is_none());
         assert!(public_link("ytm:album:MPREb_1").is_none());
         assert!(public_link("ytm:dQw4w9WgXc").is_none());
-        assert!(ready(br#"{"evt":"READY"}"#));
-        assert!(!ready(br#"{"evt":"ERROR","data":"READY"}"#));
+        assert!(ready(br#"{"evt":"READY"}"#).is_some());
+        assert!(ready(br#"{"evt":"ERROR","data":"READY"}"#).is_none());
+        let answer = ready(br#"{"cmd":"DISPATCH","evt":"READY","data":{"v":1,"user":{"id":"42","username":"x"}}}"#);
+        assert_eq!(user_id(&answer.unwrap()).as_deref(), Some("42"));
+        assert_eq!(user_id(&json!({ "evt": "READY", "data": {} })), None);
     }
 
     #[test]
@@ -1040,7 +1362,7 @@ mod tests {
     #[test]
     #[ignore = "briefly sets and clears a diagnostic activity in Discord desktop"]
     fn live_discord_application() {
-        let mut pipe = connect(DEFAULT_CLIENT_ID, &mut || false).expect("Discord READY");
+        let (mut pipe, _) = connect(DEFAULT_CLIENT_ID, &mut || false).expect("Discord READY");
         let mut nonce = 1;
         let mut activity = DiscordActivity::now("Fourify", "Rich Presence");
         activity.end_timestamp = activity.start_timestamp.map(|s| s + 60);
@@ -1116,7 +1438,7 @@ mod tests {
             ..Default::default()
         };
         let activity = DiscordActivity::for_track(&track, 0, 180_000).with_button("Play on Spotify");
-        assert!(show(&mut fourify, Some(&activity), None, &mut nonce).is_ok());
+        assert!(show(&mut fourify, Some(&activity), None, &mut nonce, "test").is_ok());
         let until = Instant::now() + Duration::from_secs(5);
         while pump(&mut fourify).is_ok() {
             assert!(Instant::now() < until, "Discord closed the connection");
@@ -1152,5 +1474,292 @@ mod tests {
         assert!(handshake([pipe(None)].into_iter(), "1", &mut stop).is_none());
         assert!(handshake([pipe(Some((9000, "READY")))].into_iter(), "1", &mut || true).is_none());
         assert!(start.elapsed() < Duration::from_secs(8));
+    }
+
+    #[test]
+    fn the_log_has_the_time_and_moves_a_full_one_aside() {
+        let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
+        assert_eq!(utc(at(0)), "1970-01-01 00:00:00");
+        assert_eq!(utc(at(951_868_800)), "2000-03-01 00:00:00");
+        assert_eq!(utc(at(1_709_251_199)), "2024-02-29 23:59:59");
+        assert_eq!(utc(at(1_798_297_683)), "2026-12-26 15:08:03");
+        let dir = std::env::temp_dir().join(format!("fourify-discord-log-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("discord.log");
+        append(&path, "discord-ipc-1: connected, account 1", at(1_798_297_683));
+        append(&path, "discord-ipc-1 is gone", at(1_798_297_684));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "2026-12-26 15:08:03 discord-ipc-1: connected, account 1\n2026-12-26 15:08:04 discord-ipc-1 is gone\n"
+        );
+        // The second time, the older one goes.
+        for full in [b'x', b'y'] {
+            let old = vec![full; LOG_LIMIT as usize + 1];
+            fs::write(&path, &old).unwrap();
+            append(&path, "discord-ipc-0 is back", at(0));
+            assert_eq!(fs::read_to_string(&path).unwrap(), "1970-01-01 00:00:00 discord-ipc-0 is back\n");
+            assert!(fs::read(dir.join("discord.log.1")).unwrap() == old);
+        }
+        // Without its folder there is no log, and no fuss.
+        append(&dir.join("missing").join("discord.log"), "nothing", at(0));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_log_has_no_activity_texts_nor_user_ids() {
+        assert_eq!(closing(br#"{"code":1000,"message":"bye"}"#), "code 1000: bye");
+        assert_eq!(closing(b"not JSON"), "code null: ");
+        let activity = DiscordActivity::now("Secret Song", "Some Artist");
+        let request = set_activity_json(1, Some(&activity), None, 1);
+        let message = "\"details\" with value \"Secret Song\" fails\nfor Some Artist";
+        let reply = json!({ "evt": "ERROR", "data": { "code": 4000, "message": message } });
+        assert_eq!(refusal(&reply, &request), "4000: \"details\" with value \"…\" fails for …");
+        let user = format!("fourify-test-{}", std::process::id());
+        let number = account_no(&user);
+        assert_eq!(account_no(&user), number);
+        assert_ne!(account_no(&format!("{user}-other")), number);
+    }
+
+    /// Accounts that a fake Discord has signed in, each on a Windows pipe of this test's own.
+    #[cfg(windows)]
+    mod accounts {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        /// Names of pipes that only one test has.
+        fn pipes() -> String {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            format!("fourify-fake-{}-{}-ipc-", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
+        }
+
+        #[derive(Debug, PartialEq)]
+        enum Seen {
+            Activity(Value),
+            HungUp,
+        }
+
+        /// One account of Discord: a pipe with an instance for every connection, which says READY
+        /// with the user id and takes every activity.
+        struct Account {
+            base: String,
+            index: usize,
+            stop: Arc<AtomicBool>,
+            close: Arc<AtomicBool>,
+            hellos: Arc<AtomicUsize>,
+            seen: Receiver<Seen>,
+            listener: Option<JoinHandle<()>>,
+        }
+
+        impl Account {
+            fn sign_in(base: &str, index: usize, user: &str) -> Self {
+                let (tx, seen) = mpsc::channel();
+                let stop = Arc::new(AtomicBool::new(false));
+                let close = Arc::new(AtomicBool::new(false));
+                let hellos = Arc::new(AtomicUsize::new(0));
+                let (name, user, until, closing, count) =
+                    (base.to_owned(), user.to_owned(), stop.clone(), close.clone(), hellos.clone());
+                let listener = thread::spawn(move || {
+                    while !until.load(Ordering::Relaxed) {
+                        let Some(conn) = imp::listen(&name, index) else {
+                            thread::sleep(Duration::from_millis(10));
+                            continue;
+                        };
+                        if until.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let (user, closing, count, tx) = (user.clone(), closing.clone(), count.clone(), tx.clone());
+                        thread::spawn(move || answer(conn, &user, &closing, &count, &tx));
+                    }
+                });
+                Self { base: base.to_owned(), index, stop, close, hellos, seen, listener: Some(listener) }
+            }
+
+            /// Signs the account out: Discord closes its connections, and its pipe goes.
+            fn sign_out(&mut self) {
+                self.close.store(true, Ordering::Relaxed);
+                self.stop.store(true, Ordering::Relaxed);
+                if let Some(listener) = self.listener.take() {
+                    // It waits for a client to come.
+                    while !listener.is_finished() {
+                        drop(imp::open(&self.base, self.index));
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                }
+            }
+
+            fn hellos(&self) -> usize {
+                self.hellos.load(Ordering::Relaxed)
+            }
+
+            fn next(&self) -> Option<Seen> {
+                self.seen.recv_timeout(Duration::from_secs(5)).ok()
+            }
+
+            /// The next activity that Fourify sends, past connections that end.
+            fn next_activity(&self) -> Option<Value> {
+                loop {
+                    if let Seen::Activity(activity) = self.next()? {
+                        return Some(activity);
+                    }
+                }
+            }
+
+            /// How many activities came since the last look.
+            fn activities(&self) -> usize {
+                self.seen.try_iter().filter(|seen| matches!(seen, Seen::Activity(_))).count()
+            }
+        }
+
+        impl Drop for Account {
+            fn drop(&mut self) {
+                self.sign_out();
+            }
+        }
+
+        /// Discord's side of one connection.
+        fn answer(mut conn: imp::Pipe, user: &str, close: &AtomicBool, hellos: &AtomicUsize, seen: &Sender<Seen>) {
+            while !close.load(Ordering::Relaxed) {
+                match conn.read_frame(Duration::from_millis(20)) {
+                    Ok(None) => {}
+                    Ok(Some((0, _))) => {
+                        hellos.fetch_add(1, Ordering::Relaxed);
+                        let ready = json!({
+                            "cmd": "DISPATCH",
+                            "evt": "READY",
+                            "data": { "v": 1, "user": { "id": user, "username": "fake" } }
+                        });
+                        let _ = conn.write_frame(1, ready.to_string().as_bytes());
+                    }
+                    Ok(Some((1, payload))) => {
+                        let request: Value = serde_json::from_slice(&payload).unwrap();
+                        let _ = seen.send(Seen::Activity(request["args"]["activity"].clone()));
+                        let reply = json!({ "cmd": "SET_ACTIVITY", "nonce": request["nonce"], "data": {} });
+                        let _ = conn.write_frame(1, reply.to_string().as_bytes());
+                    }
+                    Ok(Some(_)) => {}
+                    Err(_) => {
+                        let _ = seen.send(Seen::HungUp);
+                        return;
+                    }
+                }
+            }
+            let _ = conn.write_frame(2, br#"{"code":1000,"message":"signed out"}"#);
+            // Fourify hangs up on that.
+            while let Ok(Some(_)) = conn.read_frame(Duration::from_secs(5)) {}
+            let _ = seen.send(Seen::HungUp);
+        }
+
+        fn wait_for(what: impl Fn() -> bool) {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !what() {
+                assert!(Instant::now() < until, "timed out");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        #[test]
+        fn a_look_at_the_pipes_leaves_them_free() {
+            let base = pipes();
+            let name = base.clone();
+            let server = thread::spawn(move || imp::listen(&name, 6).map(|mut pipe| pipe.read_frame(Duration::from_secs(5))));
+            wait_for(|| imp::present(&base) == 1 << 6);
+            for _ in 0..5 {
+                assert_eq!(imp::present(&base), 1 << 6);
+            }
+            // Had a look connected to it, the one instance there is would be taken.
+            let mut client = imp::open(&base, 6).expect("a free pipe");
+            client.write_frame(0, b"hello").unwrap();
+            assert_eq!(server.join().unwrap(), Some(Ok(Some((0, b"hello".to_vec())))));
+            assert_eq!(imp::number(DISCORD_PIPES, "discord-ipc-7"), Some(7));
+            for name in ["discord-ipc-10", "discord-ipc-", "discord-ipc-x", "my-discord-ipc-1", r"Local\discord-ipc-1"] {
+                assert_eq!(imp::number(DISCORD_PIPES, name), None, "{name}");
+            }
+        }
+
+        #[test]
+        fn every_account_shows_the_card() {
+            let base = pipes();
+            let accounts = [Account::sign_in(&base, 1, "111"), Account::sign_in(&base, 2, "222")];
+            let presence = spawn_at(&base, DEFAULT_CLIENT_ID, None);
+            presence.set(DiscordActivity::now("Song", "Artist"));
+            for account in &accounts {
+                assert_eq!(account.next_activity().unwrap()["details"], "Song");
+            }
+            wait_for(|| presence.accounts() == 2);
+            assert!(presence.connected());
+        }
+
+        #[test]
+        fn an_account_signed_in_again_gets_what_plays() {
+            let base = pipes();
+            let mut first = Account::sign_in(&base, 0, "111");
+            let second = Account::sign_in(&base, 1, "222");
+            let presence = spawn_at(&base, DEFAULT_CLIENT_ID, None);
+            presence.set(DiscordActivity::now("First", "Artist"));
+            for account in [&first, &second] {
+                assert_eq!(account.next_activity().unwrap()["details"], "First");
+            }
+            wait_for(|| presence.accounts() == 2);
+            // Discord closes the connection of the first account, and its pipe goes.
+            first.sign_out();
+            wait_for(|| presence.accounts() == 1);
+            presence.set(DiscordActivity::now("Second", "Artist"));
+            assert_eq!(second.next_activity().unwrap()["details"], "Second");
+            // Back on its pipe, it gets what plays without a new song.
+            let again = Account::sign_in(&base, 0, "111");
+            assert_eq!(again.next_activity().unwrap()["details"], "Second");
+            wait_for(|| presence.accounts() == 2);
+            assert_eq!(second.activities(), 0);
+        }
+
+        #[test]
+        fn one_account_on_two_pipes_shows_once() {
+            let base = pipes();
+            let mut accounts = [Account::sign_in(&base, 4, "333"), Account::sign_in(&base, 7, "333")];
+            let hellos = |accounts: &[Account; 2]| accounts.iter().map(Account::hellos).sum::<usize>();
+            let presence = spawn_at(&base, DEFAULT_CLIENT_ID, None);
+            presence.set(DiscordActivity::now("Song", "Artist"));
+            wait_for(|| presence.accounts() == 1 && hellos(&accounts) == 2);
+            // Time for many looks, and the other pipe does not connect again.
+            thread::sleep(LOOK * 10);
+            assert_eq!(hellos(&accounts), 2);
+            assert_eq!(presence.accounts(), 1);
+            let shown = accounts.each_ref().map(Account::activities);
+            assert!(matches!(shown, [1, 0] | [0, 1]), "{shown:?}");
+            // When the pipe that shows it goes, the other one takes over.
+            let [a, b] = &mut accounts;
+            let (gone, other) = if shown[0] == 1 { (a, b) } else { (b, a) };
+            gone.sign_out();
+            assert_eq!(other.next_activity().unwrap()["details"], "Song");
+            wait_for(|| presence.accounts() == 1);
+        }
+
+        #[test]
+        fn clear_and_the_end_reach_every_account() {
+            let base = pipes();
+            let accounts = [Account::sign_in(&base, 0, "111"), Account::sign_in(&base, 1, "222")];
+            let presence = spawn_at(&base, DEFAULT_CLIENT_ID, None);
+            presence.set(DiscordActivity::now("Song", "Artist"));
+            for account in &accounts {
+                assert_eq!(account.next_activity().unwrap()["details"], "Song");
+            }
+            presence.clear();
+            for account in &accounts {
+                assert_eq!(account.next_activity(), Some(Value::Null));
+            }
+            // The connections stay, as Discord takes two of them a minute.
+            assert_eq!(presence.accounts(), 2);
+            presence.set(DiscordActivity::now("Again", "Artist"));
+            for account in &accounts {
+                assert_eq!(account.next_activity().unwrap()["details"], "Again");
+            }
+            // A presence dropped clears the card and hangs up everywhere.
+            drop(presence);
+            for account in &accounts {
+                assert_eq!(account.next(), Some(Seen::Activity(Value::Null)));
+                assert_eq!(account.next(), Some(Seen::HungUp));
+            }
+        }
     }
 }

@@ -1789,8 +1789,16 @@ impl Desk {
         note(
             ui,
             if self.extra.own_presence() {
+                let accounts;
                 let status = match &self.presence {
                     Some(_) if self.v.last_presence.is_none() => tr("Ready to share when you play music."),
+                    Some(p) if p.accounts() >= 2 => {
+                        accounts = tf(
+                            "Discord shows your listening activity on {count} accounts.",
+                            &[("count", &p.accounts().to_string())],
+                        );
+                        &accounts
+                    }
                     Some(p) if p.connected() => tr("Discord accepted your listening activity."),
                     _ => tr("Waiting for the Discord desktop app."),
                 };
