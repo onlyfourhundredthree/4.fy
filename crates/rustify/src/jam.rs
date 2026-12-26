@@ -48,6 +48,11 @@ const LOAD_WAIT: Duration = Duration::from_secs(15);
 const EDGE_MS: u64 = 5000;
 /// The most a seek is pushed ahead to make up for the time it takes.
 const MAX_LEAD_MS: i64 = 1500;
+/// The most songs a guest who controls the music sends to be played.
+pub const MAX_PLAY: usize = 20;
+/// How often a guest may change the song, and pause or seek.
+const PLAY_EVERY: Duration = Duration::from_millis(500);
+const TURN_EVERY: Duration = Duration::from_millis(100);
 
 // ---------------------------------------------------------------- invites
 
@@ -85,11 +90,105 @@ enum Msg {
     Hello { name: String },
     Ping { id: u64, t0_us: u64 },
     QueueAdd { track: Track, next: bool },
+    // A guest to the host, which plays it for everyone when it lets that guest.
+    Play { label: String, uri: String, tracks: Vec<Track> },
+    Skip { step: i8 },
+    SetPaused { paused: bool },
+    Seek { position_ms: u64 },
     // The host to its guests.
     Welcome { host: String },
     Now(Now),
     Pong { id: u64, t0_us: u64, t1_us: u64 },
     Members { names: Vec<String> },
+    /// What the host lets this guest do. A host before it lets them queue songs, and no more.
+    Allowed(May),
+}
+
+/// What the host lets a guest do.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(default)]
+pub struct May {
+    /// Add songs to the queue of the host.
+    pub queue: bool,
+    /// Play songs, skip, pause and seek, for everyone.
+    pub control: bool,
+}
+
+impl Default for May {
+    fn default() -> Self {
+        Self { queue: true, control: false }
+    }
+}
+
+/// What a guest does to the music, for everyone.
+#[derive(Clone, Debug)]
+pub enum Steer {
+    /// The first of `tracks` now, then the rest, out of the list `uri` named `label`. A song alone
+    /// has no list.
+    Play { label: String, uri: String, tracks: Vec<Track> },
+    Skip(i8),
+    Pause(bool),
+    Seek(u64),
+}
+
+impl Steer {
+    /// The line a guest sends: only songs everyone can play, and no longer than a line may be.
+    fn line(self) -> Option<Arc<str>> {
+        let (label, uri, tracks) = match self {
+            Steer::Play { label, uri, tracks } => (label, uri, tracks),
+            Steer::Skip(0) => return None,
+            Steer::Skip(step) => return Some(line(&Msg::Skip { step: step.signum() })),
+            Steer::Pause(paused) => return Some(line(&Msg::SetPaused { paused })),
+            Steer::Seek(position_ms) => return Some(line(&Msg::Seek { position_ms })),
+        };
+        let mut tracks = playable(tracks)?;
+        let (label, uri) = (short(&label, 200), clean_uri(&uri));
+        loop {
+            let l = line(&Msg::Play { label: label.clone(), uri: uri.clone(), tracks: tracks.clone() });
+            if l.len() <= MAX_LINE {
+                return Some(l);
+            }
+            if tracks.len() == 1 {
+                return None;
+            }
+            tracks.truncate(tracks.len() / 2);
+        }
+    }
+}
+
+/// The songs that can be played of those asked for, when the first one can.
+fn playable(tracks: Vec<Track>) -> Option<Vec<Track>> {
+    let mut asked = tracks.into_iter().take(MAX_PLAY);
+    let first = clean(asked.next()?)?;
+    Some(std::iter::once(first).chain(asked.filter_map(clean)).collect())
+}
+
+/// What a guest asks the host for, as far as the host lets them.
+#[derive(Debug)]
+enum Wish {
+    Queue(Track, bool),
+    Steer(Steer),
+}
+
+fn wish(msg: Msg, may: May) -> Option<Wish> {
+    match msg {
+        Msg::QueueAdd { track, next } if may.queue => Some(Wish::Queue(clean(track)?, next)),
+        Msg::Play { label, uri, tracks } if may.control => {
+            Some(Wish::Steer(Steer::Play { label: short(&label, 200), uri: clean_uri(&uri), tracks: playable(tracks)? }))
+        }
+        Msg::Skip { step } if may.control && step != 0 => Some(Wish::Steer(Steer::Skip(step.signum()))),
+        Msg::SetPaused { paused } if may.control => Some(Wish::Steer(Steer::Pause(paused))),
+        Msg::Seek { position_ms } if may.control => Some(Wish::Steer(Steer::Seek(position_ms))),
+        _ => None,
+    }
+}
+
+/// Someone in the Jam. Only the host knows their number and what they may do.
+#[derive(Clone, Debug)]
+pub struct Member {
+    pub no: u64,
+    pub name: String,
+    pub may: May,
 }
 
 /// What plays at the host.
@@ -389,6 +488,13 @@ impl Follower {
         *self = Self { lead_ms: self.lead_ms, ..Self::default() }
     }
 
+    /// The listener seeked here as they asked the host to: the place of the host is not looked at
+    /// until it has heard.
+    pub fn hold(&mut self, now: Instant) {
+        self.last_fix = Some(now);
+        self.after_seek = false;
+    }
+
     pub fn note(&self, host: Option<&Shared>, youtube: bool) -> Option<Note> {
         let Some(host) = host else { return Some(Note::Waiting) };
         let Some(track) = &host.track else {
@@ -500,13 +606,17 @@ pub enum Event {
     Hosting { code: String },
     /// In the Jam of this host.
     Joined { host: String },
-    /// The guests, by name.
-    Members(Vec<String>),
+    /// The guests.
+    Members(Vec<Member>),
     Arrived(String),
     Left(String),
     Host(Shared),
     /// A guest asks for a song.
     Asked { name: String, track: Track, next: bool },
+    /// A guest who may do so changes the music.
+    Steer { name: String, steer: Steer },
+    /// What the host lets this guest do now.
+    Allowed(May),
     Ended(End),
 }
 
@@ -523,6 +633,9 @@ pub enum End {
 
 enum Cmd {
     Ask(Track, bool),
+    Steer(Steer),
+    /// The host lets a guest do this.
+    Allow(u64, May),
     Stop,
 }
 
@@ -550,7 +663,9 @@ pub struct Jam {
     pub code: Option<String>,
     /// The name of the host, once in.
     pub host: Option<String>,
-    pub members: Vec<String>,
+    pub members: Vec<Member>,
+    /// What the host lets this guest do.
+    pub may: May,
     /// What the host plays, as last heard.
     pub shared: Option<Shared>,
     pub follower: Follower,
@@ -562,7 +677,17 @@ impl Jam {
     fn new(host_role: bool, waker: Option<Waker>) -> (Self, mpsc::UnboundedReceiver<Cmd>, Out) {
         let (cmds, cmd_rx) = mpsc::unbounded_channel();
         let (tx, events) = std_mpsc::channel();
-        let jam = Self { host_role, code: None, host: None, members: Vec::new(), shared: None, follower: Follower::default(), cmds, events };
+        let jam = Self {
+            host_role,
+            code: None,
+            host: None,
+            members: Vec::new(),
+            may: May::default(),
+            shared: None,
+            follower: Follower::default(),
+            cmds,
+            events,
+        };
         (jam, cmd_rx, Out { tx, waker })
     }
 
@@ -596,6 +721,19 @@ impl Jam {
     /// Asks the host to queue a song.
     pub fn ask(&self, track: Track, next: bool) {
         let _ = self.cmds.send(Cmd::Ask(track, next));
+    }
+
+    /// Asks the host to change the music for everyone.
+    pub fn steer(&self, steer: Steer) {
+        let _ = self.cmds.send(Cmd::Steer(steer));
+    }
+
+    /// The host lets guest `no` do this from now on.
+    pub fn allow(&mut self, no: u64, may: May) {
+        if let Some(m) = self.members.iter_mut().find(|m| m.no == no) {
+            m.may = may
+        }
+        let _ = self.cmds.send(Cmd::Allow(no, may));
     }
 }
 
@@ -660,6 +798,9 @@ struct Guest {
     no: u64,
     name: String,
     conn: Connection,
+    may: May,
+    /// What is said to this guest alone.
+    direct: mpsc::UnboundedSender<Arc<str>>,
 }
 
 struct Room {
@@ -675,15 +816,32 @@ impl Room {
     fn names(&self) -> Vec<String> {
         self.guests.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|g| g.name.clone()).collect()
     }
+    fn members(&self) -> Vec<Member> {
+        let guests = self.guests.lock().unwrap_or_else(|e| e.into_inner());
+        guests.iter().map(|g| Member { no: g.no, name: g.name.clone(), may: g.may }).collect()
+    }
+    /// What guest `no` may do. Nothing once they are gone.
+    fn may(&self, no: u64) -> May {
+        let guests = self.guests.lock().unwrap_or_else(|e| e.into_inner());
+        guests.iter().find(|g| g.no == no).map_or(May { queue: false, control: false }, |g| g.may)
+    }
+    /// Lets guest `no` do this, and tells them.
+    fn allow(&self, no: u64, may: May) {
+        let mut guests = self.guests.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(g) = guests.iter_mut().find(|g| g.no == no) {
+            g.may = may;
+            let _ = g.direct.send(line(&Msg::Allowed(may)));
+        }
+    }
     /// A place in the room, unless it is full.
-    fn enter(&self, name: &str, conn: &Connection) -> Option<u64> {
+    fn enter(&self, name: &str, conn: &Connection, direct: &mpsc::UnboundedSender<Arc<str>>) -> Option<u64> {
         let mut guests = self.guests.lock().unwrap_or_else(|e| e.into_inner());
         if guests.len() >= MAX_GUESTS {
             return None;
         }
         let mut next = self.next_no.lock().unwrap_or_else(|e| e.into_inner());
         *next += 1;
-        guests.push(Guest { no: *next, name: name.into(), conn: conn.clone() });
+        guests.push(Guest { no: *next, name: name.into(), conn: conn.clone(), may: May::default(), direct: direct.clone() });
         Some(*next)
     }
     fn leave(&self, no: u64) {
@@ -749,7 +907,11 @@ async fn host(playing: impl Fn() -> Arc<PlayerState>, name: String, mut cmds: mp
                 }
             }
             cmd = cmds.recv() => match cmd {
-                Some(Cmd::Ask(..)) => {}
+                Some(Cmd::Allow(no, may)) => {
+                    room.allow(no, may);
+                    out.send(Event::Members(room.members()));
+                }
+                Some(Cmd::Ask(..) | Cmd::Steer(_)) => {}
                 Some(Cmd::Stop) | None => break false,
             },
         }
@@ -763,7 +925,7 @@ async fn host(playing: impl Fn() -> Arc<PlayerState>, name: String, mut cmds: mp
 
 /// Waits for the window to end the Jam.
 async fn stopped(cmds: &mut mpsc::UnboundedReceiver<Cmd>) {
-    while let Some(Cmd::Ask(..)) = cmds.recv().await {}
+    while let Some(Cmd::Ask(..) | Cmd::Steer(_) | Cmd::Allow(..)) = cmds.recv().await {}
 }
 
 async fn serve(inc: Incoming, room: Arc<Room>, out: Out, greeting: OwnedSemaphorePermit) {
@@ -781,13 +943,14 @@ async fn serve(inc: Incoming, room: Arc<Room>, out: Out, greeting: OwnedSemaphor
         }
     };
     drop(greeting);
-    let Some(no) = room.enter(&name, &conn) else {
+    let (direct, rx) = mpsc::unbounded_channel();
+    let Some(no) = room.enter(&name, &conn, &direct) else {
         reader.abort();
         return conn.close(VarInt::from_u32(FULL), b"full");
     };
-    let (direct, rx) = mpsc::unbounded_channel();
     let all = room.all.subscribe();
     let _ = direct.send(line(&Msg::Welcome { host: room.name.clone() }));
+    let _ = direct.send(line(&Msg::Allowed(room.may(no))));
     let last = room.last.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(l) = last {
         let _ = direct.send(l);
@@ -795,21 +958,34 @@ async fn serve(inc: Incoming, room: Arc<Room>, out: Out, greeting: OwnedSemaphor
     let writer = tokio::spawn(write_lines(send, rx, Some(all)));
     room.tell_members();
     out.send(Event::Arrived(name.clone()));
-    out.send(Event::Members(room.names()));
-    let mut asked: Option<Instant> = None;
+    out.send(Event::Members(room.members()));
+    // When each last asked for a song, changed one, and paused or seeked.
+    let (mut asked, mut played, mut turned): (Option<Instant>, Option<Instant>, Option<Instant>) = (None, None, None);
+    let soon = |last: &mut Option<Instant>, every: Duration| {
+        let soon = last.is_some_and(|t| t.elapsed() < every);
+        if !soon {
+            *last = Some(Instant::now())
+        }
+        soon
+    };
     while let Some(msg) = msgs.recv().await {
-        match msg {
-            Msg::Ping { id, t0_us } => {
-                let _ = direct.send(line(&Msg::Pong { id, t0_us, t1_us: wall_us() }));
+        if let Msg::Ping { id, t0_us } = msg {
+            let _ = direct.send(line(&Msg::Pong { id, t0_us, t1_us: wall_us() }));
+            continue;
+        }
+        // What they may do is looked up each time, as the host may have changed it.
+        match wish(msg, room.may(no)) {
+            // One song in a while from each.
+            Some(Wish::Queue(track, next)) if !soon(&mut asked, Duration::from_millis(800)) => {
+                out.send(Event::Asked { name: name.clone(), track, next })
             }
-            Msg::QueueAdd { track, next } => {
-                // One song in a while from each.
-                if asked.is_some_and(|t| t.elapsed() < Duration::from_millis(800)) {
-                    continue;
-                }
-                if let Some(track) = clean(track) {
-                    asked = Some(Instant::now());
-                    out.send(Event::Asked { name: name.clone(), track, next });
+            Some(Wish::Steer(steer)) => {
+                let (last, every) = match steer {
+                    Steer::Play { .. } | Steer::Skip(_) => (&mut played, PLAY_EVERY),
+                    Steer::Pause(_) | Steer::Seek(_) => (&mut turned, TURN_EVERY),
+                };
+                if !soon(last, every) {
+                    out.send(Event::Steer { name: name.clone(), steer })
                 }
             }
             _ => {}
@@ -820,7 +996,7 @@ async fn serve(inc: Incoming, room: Arc<Room>, out: Out, greeting: OwnedSemaphor
     room.leave(no);
     room.tell_members();
     out.send(Event::Left(name));
-    out.send(Event::Members(room.names()));
+    out.send(Event::Members(room.members()));
 }
 
 // ---------------------------------------------------------------- a guest
@@ -892,7 +1068,11 @@ async fn visit(ep: &Endpoint, id: EndpointId, name: String, cmds: &mut mpsc::Unb
                         welcomed = true;
                         out.send(Event::Joined { host: clean_name(&host) });
                     }
-                    Msg::Members { names } => out.send(Event::Members(names.iter().take(MAX_GUESTS).map(|n| clean_name(n)).collect())),
+                    Msg::Members { names } => {
+                        let members = names.iter().take(MAX_GUESTS).map(|n| Member { no: 0, name: clean_name(n), may: May::default() });
+                        out.send(Event::Members(members.collect()))
+                    }
+                    Msg::Allowed(may) => out.send(Event::Allowed(may)),
                     Msg::Pong { id, t0_us, t1_us } => {
                         if let Some(sent) = pings.remove(&id).filter(|sent| *sent >= reset_at) {
                             clock.add(at.duration_since(sent).as_secs_f64() * 1000., offset_ms(t0_us, t1_us, wall_us()));
@@ -916,6 +1096,12 @@ async fn visit(ep: &Endpoint, id: EndpointId, name: String, cmds: &mut mpsc::Unb
                         let _ = direct.send(line(&Msg::QueueAdd { track, next }));
                     }
                 }
+                Some(Cmd::Steer(steer)) => {
+                    if let Some(l) = steer.line() {
+                        let _ = direct.send(l);
+                    }
+                }
+                Some(Cmd::Allow(..)) => {}
                 Some(Cmd::Stop) | None => {
                     conn.close(VarInt::from_u32(BYE), b"bye");
                     break None;
@@ -987,6 +1173,61 @@ mod tests {
         let hello = line(&Msg::Hello { name: "Ada".into() });
         assert_eq!(&*hello, "{\"type\":\"hello\",\"name\":\"Ada\"}\n");
         assert!(serde_json::from_str::<Msg>(r#"{"type":"chat","text":"hi"}"#).is_err(), "a later kind is skipped");
+    }
+
+    #[test]
+    fn permissions_cross_and_a_host_before_them_lets_guests_queue() {
+        let l = line(&Msg::Allowed(May { queue: false, control: true }));
+        assert_eq!(&*l, "{\"type\":\"allowed\",\"queue\":false,\"control\":true}\n");
+        let Ok(Msg::Allowed(may)) = serde_json::from_str::<Msg>(r#"{"type":"allowed"}"#) else { panic!() };
+        assert_eq!(may, May { queue: true, control: false });
+        assert_eq!(May::default(), may, "what a host before permissions allowed");
+    }
+
+    #[test]
+    fn a_guest_gets_only_what_the_host_lets_them() {
+        let all = May { queue: true, control: true };
+        let none = May { queue: false, control: false };
+        let queue = || Msg::QueueAdd { track: song(A, 1000), next: true };
+        assert!(matches!(wish(queue(), May::default()), Some(Wish::Queue(t, true)) if t.uri == A));
+        assert!(wish(queue(), none).is_none());
+        assert!(wish(Msg::Skip { step: 1 }, May::default()).is_none(), "the host alone changes the song");
+        assert!(wish(Msg::SetPaused { paused: true }, May::default()).is_none());
+        assert!(wish(Msg::Seek { position_ms: 9 }, May::default()).is_none());
+        assert!(matches!(wish(Msg::Skip { step: -7 }, all), Some(Wish::Steer(Steer::Skip(-1)))));
+        assert!(wish(Msg::Skip { step: 0 }, all).is_none());
+        assert!(matches!(wish(Msg::SetPaused { paused: true }, all), Some(Wish::Steer(Steer::Pause(true)))));
+        assert!(matches!(wish(Msg::Seek { position_ms: 9 }, all), Some(Wish::Steer(Steer::Seek(9)))));
+        let local = song("spotify:local:a:b:c:1", 1);
+        let play = |tracks: Vec<Track>| Msg::Play { label: "x".repeat(400), uri: "spotify:album:1".into(), tracks };
+        assert!(wish(play(vec![local.clone(), song(A, 1)]), all).is_none(), "a file of the guest's computer first");
+        assert!(wish(play(vec![song(A, 1)]), May { queue: true, control: false }).is_none());
+        let Some(Wish::Steer(Steer::Play { label, uri, tracks })) = wish(play(vec![song(A, 1), local, song(B, 1)]), all) else { panic!() };
+        assert_eq!((label.chars().count(), uri.as_str()), (200, "spotify:album:1"));
+        assert_eq!(tracks.iter().map(|t| t.uri.as_str()).collect::<Vec<_>>(), [A, B]);
+        let many = (0..30).map(|_| song(A, 1)).collect();
+        let Some(Wish::Steer(Steer::Play { tracks, .. })) = wish(play(many), all) else { panic!() };
+        assert_eq!(tracks.len(), MAX_PLAY);
+    }
+
+    #[test]
+    fn songs_a_guest_plays_fit_on_a_line() {
+        assert!(Steer::Skip(0).line().is_none());
+        assert_eq!(Steer::Skip(-3).line().as_deref(), Some("{\"type\":\"skip\",\"step\":-1}\n"));
+        assert!(Steer::Play { label: String::new(), uri: String::new(), tracks: vec![song("spotify:local:a:b:c:1", 1)] }.line().is_none());
+        // Songs as long as a song may be.
+        let big = |n: usize| {
+            let mut t = song(A, 1000);
+            t.title = "t".repeat(300);
+            t.artists = (0..20).map(|i| ArtistRef { uri: format!("spotify:artist:{i}"), name: "a".repeat(200) }).collect();
+            t.art.sources = (0..8).map(|i| ImageSource { url: format!("https://i.scdn.co/image/{n}{i}{}", "x".repeat(470)), width: None, height: None }).collect();
+            t
+        };
+        let l = Steer::Play { label: "Album".into(), uri: "spotify:album:1".into(), tracks: (0..MAX_PLAY).map(big).collect() }.line().expect("a line");
+        assert!(l.len() <= MAX_LINE, "{}", l.len());
+        let Ok(Msg::Play { tracks, uri, .. }) = serde_json::from_str::<Msg>(&l) else { panic!() };
+        assert!(!tracks.is_empty() && tracks.len() < MAX_PLAY, "{}", tracks.len());
+        assert_eq!(uri, "spotify:album:1");
     }
 
     #[test]
@@ -1246,6 +1487,12 @@ mod tests {
         })
         .await;
         assert_eq!(arrived, "Bo");
+        let bo = wait_for(&host, "the guests", |e| match e {
+            Event::Members(m) => m.first().map(|m| (m.no, m.may)),
+            _ => None,
+        })
+        .await;
+        assert_eq!(bo.1, May::default());
         guest.ask(song(B, 1000), true);
         let (who, uri, next) = wait_for(&host, "the asked song", |e| match e {
             Event::Asked { name, track, next } => Some((name, track.uri, next)),
@@ -1253,6 +1500,20 @@ mod tests {
         })
         .await;
         assert_eq!((who.as_str(), uri.as_str(), next), ("Bo", B, true));
+        // The host lets the guest control the music, and no longer add songs.
+        let mut host = host;
+        host.allow(bo.0, May { queue: false, control: true });
+        wait_for(&guest, "the permission", |e| matches!(e, Event::Allowed(may) if may.control && !may.queue).then_some(())).await;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        guest.ask(song(B, 1000), false);
+        guest.steer(Steer::Skip(1));
+        let first = wait_for(&host, "the skip", |e| match e {
+            Event::Asked { .. } => Some(false),
+            Event::Steer { name, steer: Steer::Skip(1) } if name == "Bo" => Some(true),
+            _ => None,
+        })
+        .await;
+        assert!(first, "the song asked for went to the queue");
         // The host pauses, and the guest hears of it at once.
         let paused_at = Instant::now();
         *state.lock().unwrap() = Arc::new(PlayerState { now_playing: Some(song(A, 200_000)), paused: true, position_ms: 43_000, ..Default::default() });

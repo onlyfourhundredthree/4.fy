@@ -335,18 +335,17 @@ mod tests {
 
     #[test]
     fn every_language_has_translations() {
-        let base = catalog(Language::Russian).expect("catalog");
+        // Turkish has every text. New ones may wait in the other languages, which show them in
+        // English until then.
+        let base = catalog(Language::Turkish).expect("catalog");
         for language in Language::ALL {
             if language == Language::English {
                 continue;
             }
             let map = catalog(language).expect("catalog");
             assert!(map.len() > 100, "{language:?} catalog too small");
-            assert_eq!(map.len(), base.len(), "{language:?} key count");
-            for key in base.keys() {
-                let value = map
-                    .get(key)
-                    .unwrap_or_else(|| panic!("{language:?} missing {key:?}"));
+            for (key, value) in map {
+                assert!(base.contains_key(key), "{language:?} has {key:?}, Turkish not");
                 assert!(!value.trim().is_empty(), "{language:?} empty {key:?}");
                 let placeholders = |s: &str| {
                     let mut found: Vec<String> = s

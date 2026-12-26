@@ -11,6 +11,7 @@
   - `logo_wordmark.png`, `fourify_wordmark.svg`: logo ve yanında "Fourify" yazısı (README başlığı).
   - Logoyu değiştirmek için dosyayı aynı adla değiştirip yeniden derlemek yeter.
 - Uygulama Türkçe açılır (`i18n/tr_a.json`, `i18n/tr_b.json`). Diğer diller Ayarlar'dan seçilebilir.
+  - Yeni metinler yalnızca Türkçe'ye çevrilir. Diğer dillerde eksik olanlar İngilizce görünür. Test (`every_language_has_translations`), diğer dillerdeki her metnin Türkçe'de de olmasına ve `{...}` yer tutucularının tutmasına bakar. Bir dilin eksikleri, Türkçe dosyalarda olup o dilin dosyalarında olmayan anahtarlardır.
 - Yazar bilgisi her yerde **403 Developer Team**: Cargo, Windows dosya özellikleri, "Yüklü uygulamalar" kaydı, LICENSE. MIT gereği orijinal telif satırı LICENSE'ta duruyor.
 - Veriler `%LOCALAPPDATA%\fourify` klasöründe tutulur. Orijinal Rustify ile ayar ya da oturum paylaşılmaz.
 - **Otomatik güncelleme yalnızca bu repodan:** Uygulama `onlyfourhundredthree/4.fy` reposunun en son GitHub sürümüne bakar (`crates/rustify/src/updater.rs` içinde `RELEASES_API`).
@@ -31,6 +32,10 @@
   - "Bağlantıyı kopyala" `fourify://jam/<kod>` linkini kopyalar. Kurulu Fourify, açılışta `HKCU\Software\Classes\fourify` altına kendini yazar (güncellemeler Setup'ı çalıştırmadığı için her açılışta bakılır); kaldırınca silinir. Windows linki `Fourify.exe --link "<link>"` olarak açar. Fourify açıksa link `WM_COPYDATA` ile açık pencereye geçer (`instance.rs`). Link Jam'e kendiliğinden katılmaz, çünkü katılmak IP adresini host'a gösterir: kodu karta yazar, cihazlar panelini açar ve "Katıl"ı bekler. `--link` ile açılışta satırdaki başka seçenekler dikkate alınmaz. Debug derlemeler linki üstlenmez.
   - Host, çalanı (şarkı, konum, saat, duraklatma) saniyede bir, değişince de hemen yollar. Misafir host'un saatini ping'le ölçer (NTP gibi, en hızlı cevap esas alınır) ve 300 ms'den fazla kayınca o yere atlar.
   - Misafir kendi başına duraklatabilir. Başka bir şarkı açarsa takip durur, "Birlikte dinle" ile geri döner. Misafirin "Sıraya ekle" ve "Sonra çal" istekleri host'un sırasına gider.
+  - İzinler: Host, kartındaki listede her misafir için iki anahtar görür. Varsayılan olarak "Şarkı ekleyebilir" açık, "Çalmayı yönetebilir" kapalıdır.
+    - Çalmayı yönetebilen misafir host'u takip ederken bir şarkı açarsa (en fazla 20 şarkılık listesiyle), atlarsa, duraklatırsa ya da ileri sararsa bu host'a gider ve herkeste olur.
+    - İzni olmayan misafir şarkı açarsa eskisi gibi kendi başına kalır; duraklatma yine yalnızca kendisinde olur. Atlama ve ileri sarma ise "Jam sahibi çalmayı yönetmenize izin vermiyor" der.
+    - Host her isteği o anki izne göre kendi tarafında da denetler. İzin değişince misafire `allowed` mesajıyla bildirilir. Eski sürüm misafirler bu mesajı yok sayar; eski sürüm host'a bağlanan misafir de eskisi gibi yalnızca şarkı ekleyebilir.
   - Takip sürerken misafirin otomatik devamı (autoplay ve geçişler) kapalı tutulur, Jam bitince ya da misafir kendi başına kalınca eski hâline döner; kapanışta kaydedilen de kullanıcının ayarıdır. Player yine de kendiliğinden başka şarkıya geçerse (çalan, Jam'in açtığı şarkının bağlamındaysa) bu misafirin seçimi sayılmaz, host'un şarkısı yeniden açılır. Host dururken açılan şarkı duraklatılmış yüklenir ve host çalmaya başlayınca o da çalar.
   - Yerel dosyalar paylaşılmaz. YouTube Music şarkıları misafirde yalnızca YouTube Music açıksa çalar. Karşıdan gelen şarkı bilgisi temizlenir: uzunluklar kısaltılır, kapaklar yalnızca Spotify ve YouTube sunucularından alınır.
   - Jam, Ayarlar'daki proxy'yi kullanmaz.

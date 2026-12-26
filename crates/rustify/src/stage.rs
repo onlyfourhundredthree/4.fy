@@ -93,6 +93,9 @@ fn draw_connect_active(
 }
 impl Desk {
     pub fn skip(&mut self, step: i8) {
+        if self.jam_steer(jam::Steer::Skip(step)) {
+            return;
+        }
         self.v.stage.requested = step;
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.v.remote_ab.clear();

@@ -984,6 +984,9 @@ impl Desk {
         }
     }
     pub fn seek_active(&mut self, ms: u64) {
+        if self.jam_steer(jam::Steer::Seek(ms)) {
+            return;
+        }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             if self.v.remote_ab.markers() != rustify_player::AbRepeat::Off {
                 let key = connect::AbKey::current(&self.v.connect, &id);
@@ -1080,6 +1083,9 @@ impl Desk {
         if let Some(jam) = self.jam_guest() {
             if !jam::shareable(&track.uri) {
                 return "Songs from your computer can’t be shared in a Jam";
+            }
+            if !jam.may.queue {
+                return "The host doesn’t let you add songs";
             }
             jam.ask(track.clone(), next);
             return "Sent to the Jam queue";
@@ -1457,6 +1463,12 @@ impl Desk {
         if ts.is_empty() {
             return;
         }
+        if self.jam_guest().is_some() {
+            let tracks = ts[idx.min(ts.len() - 1)..].iter().take(jam::MAX_PLAY).cloned().collect();
+            if self.jam_steer(jam::Steer::Play { label: label.into(), uri: uri.into(), tracks }) {
+                return;
+            }
+        }
         let tracks: Vec<Track> = if self.extra.blocked_artists.is_empty() {
             ts.to_vec()
         } else {
@@ -1481,6 +1493,9 @@ impl Desk {
     }
     pub fn single(&mut self, t: &Track) {
         if self.track_blocked(t) {
+            return;
+        }
+        if self.jam_guest().is_some() && self.jam_steer(jam::Steer::Play { label: String::new(), uri: String::new(), tracks: vec![t.clone()] }) {
             return;
         }
         self.dj.cancel();
@@ -1612,6 +1627,9 @@ impl Desk {
         self.resolve(ctx)
     }
     pub fn toggle(&mut self) {
+        if self.audio.now_playing.is_some() && self.jam_steer(jam::Steer::Pause(self.audio.is_playing())) {
+            return;
+        }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             let pause = self.audio.is_playing();
             self.connect.set_paused(&id, pause);

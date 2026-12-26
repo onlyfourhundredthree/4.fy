@@ -869,5 +869,16 @@
  "Sent to the Jam queue": "Jam sırasına gönderildi",
  "Invite link copied": "Davet bağlantısı kopyalandı",
  "Leave this Jam to join another": "Başka bir Jam'e katılmak için bu Jam'den ayrılın",
- "Press Join to listen along": "Birlikte dinlemek için Katıl'a basın"
+ "Press Join to listen along": "Birlikte dinlemek için Katıl'a basın",
+ "The host doesn’t let you control playback": "Jam sahibi çalmayı yönetmenize izin vermiyor",
+ "The host doesn’t let you add songs": "Jam sahibi şarkı eklemenize izin vermiyor",
+ "{name} changed the song": "{name} şarkıyı değiştirdi",
+ "Couldn’t play {name}’s song: YouTube Music is off": "{name} bir YouTube Music şarkısı açmak istedi ama YouTube Music kapalı",
+ "{name} lets you add songs": "{name} artık şarkı eklemenize izin veriyor",
+ "{name} no longer lets you add songs": "{name} artık şarkı eklemenize izin vermiyor",
+ "{name} lets you control playback": "{name} artık çalmayı yönetmenize izin veriyor",
+ "{name} no longer lets you control playback": "{name} artık çalmayı yönetmenize izin vermiyor",
+ "Can add songs": "Şarkı ekleyebilir",
+ "Can control playback": "Çalmayı yönetebilir",
+ "Choose who can add songs and control playback": "Şarkı ekleme ve çalmayı yönetme izinlerini seçin"
 }

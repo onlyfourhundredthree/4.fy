@@ -802,6 +802,8 @@ pub struct View {
     pub jam_invite: String,
     /// Auto-advance as the listener had it, while following a host keeps it off.
     pub jam_advance: Option<bool>,
+    /// What to tell a guest whose press the host does not let through.
+    pub jam_notice: Option<&'static str>,
     /// The search field has it.
     pub searching: bool,
     /// Library filter, an index into `library::KINDS`. `None` shows everything.
