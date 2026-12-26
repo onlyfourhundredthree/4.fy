@@ -32,11 +32,6 @@ const SEARCH_FILTERS: &[&str] = &[
 /// The filter of YouTube Music songs, the last one.
 const YOUTUBE_FILTER: usize = 9;
 
-/// The filters there are: YouTube Music only while it is turned on.
-fn search_filter_count() -> usize {
-    if youtube::enabled() { SEARCH_FILTERS.len() } else { YOUTUBE_FILTER }
-}
-
 /// What the head of a playlist, album, artist, song or podcast says.
 pub struct Head<'a> {
     pub title: &'a str,
@@ -225,7 +220,7 @@ impl Desk {
     }
     /// The filter of search results, or All where the chosen one is gone.
     fn search_filter(&self) -> usize {
-        Some(self.v.search_filter).filter(|f| *f < search_filter_count()).unwrap_or(0)
+        Some(self.v.search_filter).filter(|f| *f < SEARCH_FILTERS.len()).unwrap_or(0)
     }
     fn search_filters(&self, ui: &mut Ui) -> usize {
         let mut selected = self.v.search_filter;
@@ -235,7 +230,7 @@ impl Desk {
         let mut lines: Vec<Vec<(usize, f32)>> = Vec::new();
         let mut line = Vec::new();
         let mut used = 0.;
-        for (i, label) in SEARCH_FILTERS.iter().enumerate().take(search_filter_count()) {
+        for (i, label) in SEARCH_FILTERS.iter().enumerate() {
             let w = ui.ctx.measure(tr(label), 13.5, Weight::Semibold).x + 26.;
             if !line.is_empty() && used + w > full {
                 lines.push(std::mem::take(&mut line));
@@ -921,9 +916,7 @@ impl Desk {
         if !chips.iter().any(|c| c.0.is_empty()) {
             chips.insert(0, (String::new(), tr("All").into()))
         }
-        if youtube::enabled() {
-            chips.push((youtube::HOME.into(), tr("YouTube Music").into()))
-        }
+        chips.push((youtube::HOME.into(), tr("YouTube Music").into()));
         let labels: Vec<_> = chips.iter().map(|c| c.1.as_str()).collect();
         let active = chips.iter().position(|c| c.0 == id).unwrap_or(0);
         if let Some(n) = self.choices(ui, "facets", &labels, active) {

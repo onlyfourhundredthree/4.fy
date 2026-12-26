@@ -1617,43 +1617,26 @@ impl Desk {
                 }
             }
         }
-        if self.setting_switch(ui, tr("Spotify Connect (beta)"), !self.extra.no_connect) {
-            self.extra.no_connect ^= true;
-            self.connect.enable(!self.extra.no_connect);
-            self.save();
+        // Spotify Connect and YouTube Music are always on, so they only say how they are.
+        let connect = tr(&self.connect.status()).to_string();
+        note(ui, &tf("Spotify Connect: {status}", &[("status", &connect)]));
+        if self.extra.private_session() {
+            note(
+                ui,
+                tr("Connect uses a private Spotify session, so Discord shows only Fourify."),
+            );
         }
-        if !self.extra.no_connect {
-            note(ui, tr(&self.connect.status()));
-            if self.extra.private_session() {
-                note(
-                    ui,
-                    tr("Connect uses a private Spotify session, so Discord shows only Fourify."),
-                );
+        let status = match youtube::ytdlp::status() {
+            youtube::ytdlp::Status::Missing => tr("yt-dlp is downloaded from GitHub before the first song").to_string(),
+            youtube::ytdlp::Status::Installing => {
+                ui.ctx.request_repaint_after(Duration::from_millis(500));
+                tr("Downloading yt-dlp…").to_string()
             }
-        }
-        if self.setting_switch(ui, tr("YouTube Music"), self.extra.youtube_music) {
-            self.extra.youtube_music ^= true;
-            youtube::set_enabled(self.extra.youtube_music);
-            if self.extra.youtube_music {
-                self.jobs.youtube_ready();
-            }
-            // Searches made before have no songs of YouTube Music, or have them still.
-            self.pages.retain(|r, _| !matches!(r, Route::Search(_)));
-            self.save();
-        }
-        if self.extra.youtube_music {
-            let status = match youtube::ytdlp::status() {
-                youtube::ytdlp::Status::Missing => tr("yt-dlp is downloaded from GitHub before the first song").to_string(),
-                youtube::ytdlp::Status::Installing => {
-                    ui.ctx.request_repaint_after(Duration::from_millis(500));
-                    tr("Downloading yt-dlp…").to_string()
-                }
-                youtube::ytdlp::Status::Ready(version) => tf("yt-dlp {version} is ready", &[("version", &version)]),
-                youtube::ytdlp::Status::Failed(error) => tf("Couldn’t download yt-dlp: {error}", &[("error", &error)]),
-            };
-            note(ui, &status);
-            note(ui, tr("Songs play without an account, through yt-dlp. YouTube may stop this at any time."));
-        }
+            youtube::ytdlp::Status::Ready(version) => tf("yt-dlp {version} is ready", &[("version", &version)]),
+            youtube::ytdlp::Status::Failed(error) => tf("Couldn’t download yt-dlp: {error}", &[("error", &error)]),
+        };
+        note(ui, &tf("YouTube Music: {status}", &[("status", &status)]));
+        note(ui, tr("Songs play without an account, through yt-dlp. YouTube may stop this at any time."));
         if !searching { group(ui, tr("Appearance")); }
         if settings_hit_any(&q, &["Appearance", "Themes", "skin", "Spotify", "Liquid Glass", "interface", "Color themes"]) {
             if searching {
@@ -1847,12 +1830,13 @@ impl Desk {
                 &own_status
             } else if !self.extra.discord {
                 tr("Sharing is off.")
-            } else if self.extra.no_connect {
-                tr("Turn on Spotify Connect (beta) so that Discord can see what you play.")
             } else {
                 tr("Discord shows your usual Spotify activity. Link Spotify in Discord under Connections and turn on showing it as your status there.")
             },
         );
+        if self.extra.fill_presence() {
+            note(ui, tr("Spotify can’t show songs of YouTube Music or files of this computer, so Fourify shows them on its own card."));
+        }
         if !searching { group(ui, tr("Storage")); }
         if let Some(a) = self.setting(ui, tr("Cache limit after restart")) {
             let limits = [128, 256, 512, 1024, 2048];

@@ -175,7 +175,7 @@ impl Jobs {
             Route::Home(f) if f == youtube::HOME => Page::Home(youtube::innertube::home().await?),
             Route::Home(f) => Page::Home(load_home(&pf, f).await?),
             Route::Search(q) if q.is_empty() => Page::Browse(load_browse(&pf).await?),
-            Route::Search(q) if youtube::enabled() => {
+            Route::Search(q) => {
                 // A song has no page: its link finds that song, rather than the words of the link.
                 if let Some(uri) = youtube::from_link(q).filter(|u| youtube::is_track(u)) {
                     let song = youtube::innertube::track(&uri).await?;
@@ -193,9 +193,6 @@ impl Jobs {
                 };
                 data.youtube = songs;
                 Page::Search(data)
-            }
-            Route::Search(q) => {
-                Page::Search(load_search(&pf, q).await?)
             }
             Route::Item(u, _) if youtube::is_uri(u) => match youtube::container(u) {
                 Some((youtube::Kind::Album, _)) => Page::Album(youtube::innertube::album(u).await?),

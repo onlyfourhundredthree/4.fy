@@ -40,6 +40,12 @@ fn timestamp() -> u64 {
 
 pub(crate) fn ab_clock_ms() -> u64 { timestamp() }
 
+/// Whether Connect tells Spotify of what plays, so that Spotify can show it on Discord: its
+/// songs and episodes, and DJ. Not songs of YouTube Music or files of this computer.
+pub(crate) fn reported(s: &PlayerState) -> bool {
+    state::controllable(s)
+}
+
 // Only labels, `commands::shape` and numbers. Transport errors may contain the access token.
 fn diagnostic(event: &str, detail: u64) {
     use std::io::Write;

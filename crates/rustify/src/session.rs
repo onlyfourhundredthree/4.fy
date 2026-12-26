@@ -262,7 +262,6 @@ impl Desk {
         css::set_colors(extra.colors);
         css::set_backdrop(extra.theme_background, false);
         rustify_core::spclient::set_audio_quality(extra.audio_quality);
-        rustify_core::youtube::set_enabled(extra.youtube_music);
         let cached_access = extra.dj_access;
         let skin = extra.skin.unwrap_or_default();
         let glass = extra.glass;
@@ -328,7 +327,7 @@ impl Desk {
                 jobs.clone(),
                 player.clone(),
                 extra.connect_id.clone(),
-                !extra.no_connect && !cfg!(test),
+                !cfg!(test),
                 extra.private_session(),
             ),
             media: None,
@@ -371,10 +370,13 @@ impl Desk {
         }
         if !cfg!(test) {
             d.jobs.dj_access();
-        }
-        if d.extra.own_presence() && !cfg!(test) {
-            d.presence = discord::spawn();
-            d.v.own_presence = true;
+            // YouTube Music is always on, so its first song, or a Jam's, need not wait for yt-dlp.
+            d.jobs.youtube_ready();
+            d.v.fill_presence = d.extra.fill_presence();
+            if d.extra.own_presence() {
+                d.presence = discord::spawn();
+                d.v.own_presence = true;
+            }
         }
         for r in [
             Route::home(),
@@ -951,7 +953,7 @@ impl Desk {
     pub fn poll_remote_ab_minimized(&mut self, local: &PlayerState) {
         if !self.remote_ab_active() { return; }
         let state = self.connect.snapshot();
-        let device = if !self.extra.no_connect && !local.is_playing() && !local.audio_loading
+        let device = if !local.is_playing() && !local.audio_loading
             && self.v.connect_pending.is_none()
         {
             state.cluster.as_ref().filter(|c| c.active_is_remote(&self.extra.connect_id))
@@ -964,7 +966,7 @@ impl Desk {
     }
 
     fn active_remote_id(&self, local: &PlayerState) -> Option<String> {
-        if self.extra.no_connect || !self.v.connect.enabled || !self.v.connect.connected {
+        if !self.v.connect.enabled || !self.v.connect.connected {
             return None;
         }
         let cluster = self.v.connect.cluster.as_ref()?;
@@ -1270,7 +1272,7 @@ impl Desk {
                 self.v.connect_pending = None;
             }
         }
-        if !self.extra.no_connect && self.v.connect.enabled && self.v.connect.connected {
+        if self.v.connect.enabled && self.v.connect.connected {
             if let Some(cluster) = self.v.connect.cluster.clone() {
                 if cluster.active_is_remote(&self.extra.connect_id) {
                     let current = cluster.player.track.uri.as_str();
@@ -1398,12 +1400,10 @@ impl Desk {
     }
     fn apply_discord(&mut self) {
         self.v.own_presence = self.extra.own_presence();
-        if !self.v.own_presence {
-            // The connection stays, as Discord takes two of them a minute.
-            if let Some(p) = self.presence.as_ref().filter(|_| self.v.last_presence.take().is_some()) {
-                p.clear()
-            }
-        } else if self.presence.is_none() {
+        self.v.fill_presence = self.extra.fill_presence();
+        // What no longer belongs on the card goes in `sync_discord`. The connection stays, as
+        // Discord takes two of them a minute.
+        if self.v.own_presence && self.presence.is_none() {
             self.presence = discord::spawn()
         }
         self.connect.set_private(self.extra.private_session());
@@ -1413,36 +1413,44 @@ impl Desk {
             self.v.discord_due = None;
             self.apply_discord();
         }
-        let Some(p) = self.presence.as_ref().filter(|_| self.v.own_presence) else { return };
         let a = &self.audio;
+        // With the Spotify card, Spotify shows its own songs and Fourify the rest: songs of
+        // YouTube Music and files of this computer, which Connect does not pass on.
+        let shown = a.now_playing.as_ref().filter(|_| {
+            a.playing && !a.paused && (self.v.own_presence || self.v.fill_presence && !connect::reported(a))
+        });
         // Discord can show an elapsed timer even for a timestamp-free Listening activity.
-        if let Some(t) = a.now_playing.as_ref().filter(|_| a.playing && !a.paused) {
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as i64
-                - a.position_ms as i64;
-            if self
-                .v
-                .last_presence
-                .as_ref()
-                .is_some_and(|(u, s)| *u == t.uri && (s - stamp).abs() < 1100)
-            {
-                return;
+        let Some(t) = shown else {
+            if let Some(p) = self.presence.as_ref().filter(|_| self.v.last_presence.take().is_some()) {
+                p.clear()
             }
-            self.v.last_presence = Some((t.uri.clone(), stamp));
-            let duration = if a.duration_ms > 0 {
-                a.duration_ms
-            } else {
-                t.duration_ms
-            };
-            p.set(
-                discord::DiscordActivity::for_track(t, a.position_ms, duration)
-                    .with_button(tr("Play on Spotify")),
-            );
-        } else if self.v.last_presence.take().is_some() {
-            p.clear()
+            return;
+        };
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64
+            - a.position_ms as i64;
+        if self
+            .v
+            .last_presence
+            .as_ref()
+            .is_some_and(|(u, s)| *u == t.uri && (s - stamp).abs() < 1100)
+        {
+            return;
         }
+        if self.presence.is_none() && !cfg!(test) {
+            self.presence = discord::spawn()
+        }
+        let Some(p) = &self.presence else { return };
+        self.v.last_presence = Some((t.uri.clone(), stamp));
+        let duration = if a.duration_ms > 0 {
+            a.duration_ms
+        } else {
+            t.duration_ms
+        };
+        let button = if youtube::is_track(&t.uri) { tr("Play on YouTube Music") } else { tr("Play on Spotify") };
+        p.set(discord::DiscordActivity::for_track(t, a.position_ms, duration).with_button(button));
     }
     pub fn sync_tray(&mut self) {
         let a = &self.audio;

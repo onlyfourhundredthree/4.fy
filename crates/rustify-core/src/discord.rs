@@ -28,7 +28,8 @@ pub struct DiscordActivity {
     link: Option<String>,
     /// The album, which Discord shows over the cover, like the Spotify card.
     album: Option<String>,
-    /// The words on a button that opens the track on Spotify. Discord shows it to others only.
+    /// The words on a button that opens the track on Spotify or YouTube Music. Discord shows it
+    /// to others only.
     button: Option<String>,
 }
 
@@ -61,14 +62,7 @@ impl DiscordActivity {
         let cover = link
             .as_ref()
             .and_then(|_| track.art.pick(512))
-            .filter(|url| {
-                url.strip_prefix("https://i.scdn.co/image/")
-                    .is_some_and(|id| {
-                        !id.is_empty()
-                            && id.len() <= 128
-                            && id.bytes().all(|c| c.is_ascii_alphanumeric())
-                    })
-            });
+            .filter(|url| public_cover(url));
         Self {
             details: track.title.clone(),
             state: track.artist_names.trim().to_owned(),
@@ -85,7 +79,8 @@ impl DiscordActivity {
         }
     }
 
-    /// Adds a button with these words that opens the track on Spotify, when it has a public link.
+    /// Adds a button with these words that opens the track on Spotify or YouTube Music, when it
+    /// has a public link.
     pub fn with_button(mut self, label: &str) -> Self {
         self.button = button_label(label);
         self
@@ -109,6 +104,9 @@ fn button_label(s: &str) -> Option<String> {
 
 // Never turn local paths, private playlist URIs or DJ requests into public links.
 fn public_link(uri: &str) -> Option<String> {
+    if let Some(id) = crate::youtube::video_id(uri) {
+        return Some(format!("https://music.youtube.com/watch?v={id}"));
+    }
     let (kind, id) = uri.strip_prefix("spotify:")?.split_once(':')?;
     if matches!(kind, "track" | "episode")
         && id.len() == 22
@@ -118,6 +116,23 @@ fn public_link(uri: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Covers Discord may fetch to show: Spotify's, and those of YouTube Music on Google's image
+/// servers. Discord takes an image link of at most 256 letters.
+fn public_cover(url: &str) -> bool {
+    if let Some(id) = url.strip_prefix("https://i.scdn.co/image/") {
+        return !id.is_empty() && id.len() <= 128 && id.bytes().all(|c| c.is_ascii_alphanumeric());
+    }
+    let Some((host, path)) = url.strip_prefix("https://").and_then(|rest| rest.split_once('/')) else {
+        return false;
+    };
+    let google = host.ends_with(".googleusercontent.com") || host == "i.ytimg.com";
+    google
+        && url.len() <= 256
+        && host.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
+        && !path.is_empty()
+        && path.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_=./".contains(&c))
 }
 
 #[derive(Clone)]
@@ -952,8 +967,47 @@ mod tests {
         assert_eq!(local["assets"]["large_image"], FOURIFY_LOGO);
         assert!(public_link("spotify:episode:0123456789abcdefghijkL").is_some());
         assert!(public_link("spotify:track:0123456789abcdefghijkL?token").is_none());
+        assert!(public_link("ytm:album:MPREb_1").is_none());
+        assert!(public_link("ytm:dQw4w9WgXc").is_none());
         assert!(ready(br#"{"evt":"READY"}"#));
         assert!(!ready(br#"{"evt":"ERROR","data":"READY"}"#));
+    }
+
+    #[test]
+    fn a_song_of_youtube_music_has_its_cover_and_link() {
+        let cover = "https://lh3.googleusercontent.com/abc-_9=w544-h544-l90-rj";
+        let track = Track {
+            uri: "ytm:dQw4w9WgXcQ".into(),
+            title: "Song".into(),
+            artist_names: "Artist".into(),
+            art: crate::catalog::ImageSet {
+                sources: vec![crate::catalog::ImageSource { url: cover.into(), ..Default::default() }],
+            },
+            ..Default::default()
+        };
+        let json = activity_json(&DiscordActivity::for_track(&track, 0, 200_000).with_button("Play on YouTube Music"), None);
+        assert_eq!(json["assets"]["large_image"], cover);
+        assert_eq!(json["details_url"], "https://music.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(json["assets"]["large_url"], json["details_url"]);
+        assert_eq!(json["buttons"], json!([{ "label": "Play on YouTube Music", "url": json["details_url"] }]));
+        assert!(public_cover("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"));
+        for url in [
+            "https://lh3.googleusercontent.com/",
+            "https://lh3.googleusercontent.com/a b",
+            "https://lh3.googleusercontent.com/a?x=1",
+            "https://evil.com/lh3.googleusercontent.com/a",
+            "https://googleusercontent.com.evil.com/a",
+            "http://lh3.googleusercontent.com/a",
+            "https://music.youtube.com/image/mixart?r=x",
+        ] {
+            assert!(!public_cover(url), "{url}");
+        }
+        assert!(!public_cover(&format!("https://lh3.googleusercontent.com/{}", "a".repeat(250))));
+        // Without a cover Discord shows Fourify's logo, and the link stays.
+        let bare = activity_json(&DiscordActivity::for_track(&Track { art: Default::default(), ..track }, 0, 0), None);
+        assert_eq!(bare["assets"]["large_image"], FOURIFY_LOGO);
+        assert!(bare["assets"].get("large_url").is_none());
+        assert_eq!(bare["details_url"], "https://music.youtube.com/watch?v=dQw4w9WgXcQ");
     }
 
     #[test]

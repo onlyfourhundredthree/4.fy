@@ -19,23 +19,12 @@ use crate::catalog::Track;
 use crate::client::ApiClient;
 use crate::error::SpotifyError;
 use rustify_audio::GrowingAudio;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const PREFIX: &str = "ytm:";
 /// The chip of the home page that shows YouTube Music instead of Spotify.
 pub const HOME: &str = "ytm";
 
-static ENABLED: AtomicBool = AtomicBool::new(false);
-
-/// Whether the listener turned YouTube Music on in Settings. It is off until then.
-pub fn enabled() -> bool {
-    ENABLED.load(Ordering::Relaxed)
-}
-
-pub fn set_enabled(on: bool) {
-    ENABLED.store(on, Ordering::Relaxed)
-}
 /// The format of YouTube audio in the player and the audio cache: AAC in ADTS frames.
 pub const FORMAT: u32 = 102;
 

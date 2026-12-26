@@ -446,7 +446,6 @@ pub enum Note {
     Silent,
     /// A file of the host's computer.
     Elsewhere,
-    NeedsYoutube,
     Failed,
     /// The listener went their own way.
     Alone,
@@ -478,10 +477,6 @@ pub struct Follower {
     pub alone: bool,
 }
 
-pub fn playable_here(uri: &str, youtube: bool) -> bool {
-    shareable(uri) && (youtube || !uri.starts_with("ytm:"))
-}
-
 impl Follower {
     /// Follows the host again after the listener went their own way.
     pub fn rejoin(&mut self) {
@@ -495,14 +490,11 @@ impl Follower {
         self.after_seek = false;
     }
 
-    pub fn note(&self, host: Option<&Shared>, youtube: bool) -> Option<Note> {
+    pub fn note(&self, host: Option<&Shared>) -> Option<Note> {
         let Some(host) = host else { return Some(Note::Waiting) };
         let Some(track) = &host.track else {
             return Some(if host.elsewhere { Note::Elsewhere } else { Note::Silent });
         };
-        if !playable_here(&track.uri, youtube) {
-            return Some(Note::NeedsYoutube);
-        }
         if self.alone {
             Some(Note::Alone)
         } else if self.failed.as_deref() == Some(track.uri.as_str()) {
@@ -512,9 +504,9 @@ impl Follower {
         }
     }
 
-    pub fn step(&mut self, host: &Shared, local: &Local, youtube: bool, now: Instant) -> Option<Action> {
+    pub fn step(&mut self, host: &Shared, local: &Local, now: Instant) -> Option<Action> {
         let track = host.track.as_ref()?;
-        if self.alone || !playable_here(&track.uri, youtube) || self.failed.as_deref() == Some(track.uri.as_str()) {
+        if self.alone || !shareable(&track.uri) || self.failed.as_deref() == Some(track.uri.as_str()) {
             return None;
         }
         let target = host.position(now);
@@ -1236,7 +1228,6 @@ mod tests {
         for uri in ["spotify:local:Me:Album:Song:180", "ytm:album:MPREb_1", "spotify:album:1", "file:///C:/x.mp3", "spotify:track:", "ytm:a b"] {
             assert!(!shareable(uri), "{uri}");
         }
-        assert!(playable_here(B, true) && !playable_here(B, false) && playable_here(A, false));
     }
 
     #[test]
@@ -1316,86 +1307,86 @@ mod tests {
         let t0 = Instant::now();
         let mut f = Follower::default();
         let host = host_at(t0, A, 30_000, false);
-        let Some(Action::Load { track, position_ms, paused }) = f.step(&host, &Local::default(), false, t0) else { panic!() };
+        let Some(Action::Load { track, position_ms, paused }) = f.step(&host, &Local::default(), t0) else { panic!() };
         assert_eq!((track.uri.as_str(), position_ms, paused), (A, 30_000, false));
         // Loading: nothing more until it plays.
         let loading = Local { uri: Some(A.into()), loading: true, ..Default::default() };
-        assert_eq!(f.step(&host, &loading, false, t0 + Duration::from_secs(1)), None);
+        assert_eq!(f.step(&host, &loading, t0 + Duration::from_secs(1)), None);
         // 100 ms off is close enough.
         let t = t0 + Duration::from_secs(4);
-        assert_eq!(f.step(&host, &local(A, 34_100), false, t), None);
+        assert_eq!(f.step(&host, &local(A, 34_100), t), None);
         // 800 ms behind: a seek, then a rest.
         let t = t0 + Duration::from_secs(5);
-        assert_eq!(f.step(&host, &local(A, 34_200), false, t), Some(Action::Seek(35_000)));
-        assert_eq!(f.step(&host, &local(A, 34_300), false, t + Duration::from_secs(1)), None);
+        assert_eq!(f.step(&host, &local(A, 34_200), t), Some(Action::Seek(35_000)));
+        assert_eq!(f.step(&host, &local(A, 34_300), t + Duration::from_secs(1)), None);
         // It landed 400 ms behind, so the next one goes that much further.
         let t = t0 + Duration::from_secs(9);
-        assert_eq!(f.step(&host, &local(A, 38_600), false, t), Some(Action::Seek(39_400)));
+        assert_eq!(f.step(&host, &local(A, 38_600), t), Some(Action::Seek(39_400)));
     }
 
     #[test]
     fn a_guest_pauses_with_the_host_but_may_pause_alone() {
         let t0 = Instant::now();
         let mut f = Follower::default();
-        assert!(f.step(&host_at(t0, A, 0, false), &Local::default(), false, t0).is_some());
+        assert!(f.step(&host_at(t0, A, 0, false), &Local::default(), t0).is_some());
         let t = t0 + Duration::from_secs(10);
         // The listener paused here: that stays.
         let paused_here = Local { playing: false, paused: true, ..local(A, 9_000) };
-        assert_eq!(f.step(&host_at(t0, A, 0, false), &paused_here, false, t), None);
+        assert_eq!(f.step(&host_at(t0, A, 0, false), &paused_here, t), None);
         // The host pauses: so does the guest, once.
         let t = t0 + Duration::from_secs(20);
-        assert_eq!(f.step(&host_at(t, A, 20_000, true), &local(A, 20_000), false, t), Some(Action::Pause(true)));
-        assert_eq!(f.step(&host_at(t, A, 20_000, true), &local(A, 20_000), false, t + Duration::from_secs(5)), None);
+        assert_eq!(f.step(&host_at(t, A, 20_000, true), &local(A, 20_000), t), Some(Action::Pause(true)));
+        assert_eq!(f.step(&host_at(t, A, 20_000, true), &local(A, 20_000), t + Duration::from_secs(5)), None);
         // And plays on with it.
         let t = t0 + Duration::from_secs(40);
-        assert_eq!(f.step(&host_at(t, A, 20_000, false), &paused_here, false, t), Some(Action::Pause(false)));
+        assert_eq!(f.step(&host_at(t, A, 20_000, false), &paused_here, t), Some(Action::Pause(false)));
     }
 
     #[test]
     fn a_guest_follows_to_the_next_song_but_not_into_its_own() {
         let t0 = Instant::now();
         let mut f = Follower::default();
-        f.step(&host_at(t0, A, 0, false), &Local::default(), false, t0);
+        f.step(&host_at(t0, A, 0, false), &Local::default(), t0);
         let t = t0 + Duration::from_secs(60);
-        f.step(&host_at(t, A, 60_000, false), &local(A, 60_000), false, t);
+        f.step(&host_at(t, A, 60_000, false), &local(A, 60_000), t);
         // The song ended here a little early and another one started: wait for the host.
         let end = t0 + Duration::from_secs(197);
-        assert_eq!(f.step(&host_at(end, A, 197_000, false), &local("spotify:track:other", 100), false, end), None);
+        assert_eq!(f.step(&host_at(end, A, 197_000, false), &local("spotify:track:other", 100), end), None);
         assert!(!f.alone);
         // The host moves on.
-        let next = f.step(&host_at(end, B, 0, false), &local("spotify:track:other", 600), true, end + Duration::from_secs(1));
+        let next = f.step(&host_at(end, B, 0, false), &local("spotify:track:other", 600), end + Duration::from_secs(1));
         assert!(matches!(next, Some(Action::Load { track, .. }) if track.uri == B));
         let t = end + Duration::from_secs(30);
-        f.step(&host_at(t, B, 30_000, false), &local(B, 30_000), true, t);
+        f.step(&host_at(t, B, 30_000, false), &local(B, 30_000), t);
         // In the middle of it the listener chose something else.
         let t = end + Duration::from_secs(60);
-        assert_eq!(f.step(&host_at(t, B, 60_000, false), &local("spotify:track:mine", 1_000), true, t), None);
+        assert_eq!(f.step(&host_at(t, B, 60_000, false), &local("spotify:track:mine", 1_000), t), None);
         assert!(f.alone);
-        assert_eq!(f.note(Some(&host_at(t, B, 60_000, false)), true), Some(Note::Alone));
-        assert_eq!(f.step(&host_at(t, B, 61_000, false), &local("spotify:track:mine", 2_000), true, t + Duration::from_secs(1)), None);
+        assert_eq!(f.note(Some(&host_at(t, B, 60_000, false))), Some(Note::Alone));
+        assert_eq!(f.step(&host_at(t, B, 61_000, false), &local("spotify:track:mine", 2_000), t + Duration::from_secs(1)), None);
         f.rejoin();
-        assert!(matches!(f.step(&host_at(t, B, 62_000, false), &local("spotify:track:mine", 3_000), true, t), Some(Action::Load { .. })));
+        assert!(matches!(f.step(&host_at(t, B, 62_000, false), &local("spotify:track:mine", 3_000), t), Some(Action::Load { .. })));
     }
 
     #[test]
     fn a_guest_whose_player_went_on_by_itself_comes_back() {
         let t0 = Instant::now();
         let mut f = Follower::default();
-        f.step(&host_at(t0, A, 0, false), &Local::default(), false, t0);
+        f.step(&host_at(t0, A, 0, false), &Local::default(), t0);
         // What the Jam started plays from its own context.
         let jam = |uri: &str, position_ms| Local { context: A.into(), ..local(uri, position_ms) };
         let t = t0 + Duration::from_secs(60);
-        assert_eq!(f.step(&host_at(t, A, 60_000, false), &jam(A, 60_000), false, t), None);
+        assert_eq!(f.step(&host_at(t, A, 60_000, false), &jam(A, 60_000), t), None);
         // Eight seconds before the end the player blended into a song of its own.
         let t = t0 + Duration::from_secs(192);
-        let back = f.step(&host_at(t, A, 192_000, false), &jam("spotify:track:radio", 100), false, t);
+        let back = f.step(&host_at(t, A, 192_000, false), &jam("spotify:track:radio", 100), t);
         assert!(matches!(&back, Some(Action::Load { track, position_ms: 192_000, .. }) if track.uri == A), "{back:?}");
         assert!(!f.alone);
         // A song the listener chose comes with a context of its own.
         let t = t + Duration::from_secs(1);
-        f.step(&host_at(t, A, 193_000, false), &jam(A, 193_000), false, t);
+        f.step(&host_at(t, A, 193_000, false), &jam(A, 193_000), t);
         let chosen = Local { context: "spotify:album:mine".into(), ..local("spotify:track:mine", 0) };
-        assert_eq!(f.step(&host_at(t, A, 193_000, false), &chosen, false, t), None);
+        assert_eq!(f.step(&host_at(t, A, 193_000, false), &chosen, t), None);
         assert!(f.alone);
     }
 
@@ -1405,14 +1396,14 @@ mod tests {
         let mut f = Follower::default();
         // The host neither plays nor pauses: its song ended, or nothing started yet.
         let still = Shared { advancing: false, ..host_at(t0, A, 0, false) };
-        let Some(Action::Load { paused, .. }) = f.step(&still, &Local::default(), false, t0) else { panic!() };
+        let Some(Action::Load { paused, .. }) = f.step(&still, &Local::default(), t0) else { panic!() };
         assert!(paused);
         let waiting = Local { uri: Some(A.into()), paused: true, ..Default::default() };
-        assert_eq!(f.step(&still, &waiting, false, t0 + Duration::from_secs(1)), None);
+        assert_eq!(f.step(&still, &waiting, t0 + Duration::from_secs(1)), None);
         // It plays the song again, and the guest with it.
         let t = t0 + Duration::from_secs(2);
-        assert_eq!(f.step(&host_at(t, A, 0, false), &waiting, false, t), Some(Action::Pause(false)));
-        assert_eq!(f.step(&host_at(t, A, 0, false), &waiting, false, t + Duration::from_millis(250)), None, "once");
+        assert_eq!(f.step(&host_at(t, A, 0, false), &waiting, t), Some(Action::Pause(false)));
+        assert_eq!(f.step(&host_at(t, A, 0, false), &waiting, t + Duration::from_millis(250)), None, "once");
     }
 
     #[test]
@@ -1420,20 +1411,19 @@ mod tests {
         let t0 = Instant::now();
         let mut f = Follower::default();
         let host = host_at(t0, A, 0, false);
-        assert!(f.step(&host, &Local::default(), false, t0).is_some());
+        assert!(f.step(&host, &Local::default(), t0).is_some());
         // The player gave up on it.
         let gave_up = Local { uri: Some("spotify:track:next".into()), playing: true, error_serial: 1, ..Default::default() };
-        assert_eq!(f.step(&host, &gave_up, false, t0 + Duration::from_secs(2)), None);
-        assert_eq!(f.note(Some(&host), false), Some(Note::Failed));
-        assert_eq!(f.step(&host, &gave_up, false, t0 + Duration::from_secs(3)), None, "and not asked for again");
-        // A song of YouTube Music waits for it to be turned on.
+        assert_eq!(f.step(&host, &gave_up, t0 + Duration::from_secs(2)), None);
+        assert_eq!(f.note(Some(&host)), Some(Note::Failed));
+        assert_eq!(f.step(&host, &gave_up, t0 + Duration::from_secs(3)), None, "and not asked for again");
+        // YouTube Music is always on, so its songs play for every guest.
         let yt = host_at(t0, B, 0, false);
-        assert_eq!(f.step(&yt, &gave_up, false, t0), None);
-        assert_eq!(f.note(Some(&yt), false), Some(Note::NeedsYoutube));
-        assert!(f.step(&yt, &gave_up, true, t0).is_some());
+        assert_eq!(f.note(Some(&yt)), None);
+        assert!(f.step(&yt, &gave_up, t0).is_some());
         let file = Shared { track: None, elsewhere: true, ..host.clone() };
-        assert_eq!(f.note(Some(&file), true), Some(Note::Elsewhere));
-        assert_eq!(f.note(None, true), Some(Note::Waiting));
+        assert_eq!(f.note(Some(&file)), Some(Note::Elsewhere));
+        assert_eq!(f.note(None), Some(Note::Waiting));
     }
 
     async fn wait_for<T>(jam: &Jam, what: &str, mut pick: impl FnMut(Event) -> Option<T>) -> T {
@@ -1552,13 +1542,13 @@ mod tests {
     fn a_song_the_host_plays_again_starts_again() {
         let t0 = Instant::now();
         let mut f = Follower::default();
-        f.step(&host_at(t0, A, 0, false), &Local::default(), false, t0);
+        f.step(&host_at(t0, A, 0, false), &Local::default(), t0);
         let t = t0 + Duration::from_secs(200);
-        f.step(&host_at(t, A, 199_000, false), &local(A, 199_000), false, t);
+        f.step(&host_at(t, A, 199_000, false), &local(A, 199_000), t);
         // It ended here and stopped, and the host has it on repeat.
         let t = t0 + Duration::from_secs(210);
         let stopped = Local { uri: Some(A.into()), position_ms: 200_000, ..Default::default() };
-        let again = f.step(&host_at(t, A, 8_000, false), &stopped, false, t);
+        let again = f.step(&host_at(t, A, 8_000, false), &stopped, t);
         assert!(matches!(again, Some(Action::Load { position_ms: 8_000, .. })), "{again:?}");
     }
 }

@@ -2049,7 +2049,6 @@ async fn equalizer_in_small_windows() {
         // Another device plays: there are no samples to show, so there is a way to get them.
         w.desk().player.send(PlayerCommand::SetPaused(true));
         w.wait().await;
-        w.desk().extra.no_connect = false;
         let device = crate::connect::DeviceView { id: "tv".into(), name: "Living room".into(), is_active: true, ..Default::default() };
         let cluster = crate::connect::ClusterView { active_device_id: "tv".into(), devices: vec![device], ..Default::default() };
         w.desk().v.connect = crate::connect::ConnectState { enabled: true, connected: true, cluster: Some(cluster), ..Default::default() };
@@ -2613,10 +2612,8 @@ async fn discord_activity_in_settings() {
             assert!(!v.own_presence && v.discord_due.is_some(), "more of them wait for the last one");
         }
         assert!(w.desk().presence.is_none());
+        assert!(w.desk().v.fill_presence, "Fourify shows what the Spotify card cannot");
         w.save(&format!("98-{tag}-discord-spotify"));
-        w.desk().extra.no_connect = true;
-        w.wait().await;
-        w.save(&format!("98-{tag}-discord-no-connect"));
     }
 }
 

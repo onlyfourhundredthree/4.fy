@@ -557,8 +557,6 @@ pub struct Extras {
     pub discord_migrated: bool,
     pub discord_source: DiscordSource,
     pub canvas: bool,
-    /// Search, Home and playback of YouTube Music, without an account.
-    pub youtube_music: bool,
     pub reduce: bool,
     /// The library is folded to covers.
     pub compact: bool,
@@ -588,7 +586,6 @@ pub struct Extras {
     /// Shortcuts that work in other windows too.
     #[serde(default)]
     pub hotkeys: bool,
-    pub no_connect: bool,
     pub custom_css: bool,
     /// The file name of the theme over the version. Without one the version is as it comes.
     #[serde(default)]
@@ -701,6 +698,11 @@ impl Extras {
     /// Whether Fourify sends its own activity to Discord.
     pub fn own_presence(&self) -> bool {
         self.discord && self.discord_source == DiscordSource::Own
+    }
+    /// Whether Fourify sends its own activity for what the Spotify card cannot show: songs of
+    /// YouTube Music and files of this computer.
+    pub fn fill_presence(&self) -> bool {
+        self.discord && self.discord_source == DiscordSource::Spotify
     }
     /// Spotify passes on what plays to Discord unless the session is private.
     pub fn private_session(&self) -> bool {
@@ -929,6 +931,8 @@ pub struct View {
     /// Whether Discord gets Fourify's own activity. The settings can be ahead of it, see
     /// `Desk::discord_changed`.
     pub own_presence: bool,
+    /// Whether it gets Fourify's activity for what the Spotify card cannot show, the same way.
+    pub fill_presence: bool,
     pub discord_changed: Option<std::time::Instant>,
     pub discord_due: Option<std::time::Instant>,
     pub pending_play: Option<Route>,
@@ -1372,12 +1376,17 @@ mod tests {
     fn discord_shows_one_activity_at_a_time() {
         let mut e: Extras = serde_json::from_str("{\"discord\":true}").unwrap();
         assert_eq!(e.discord_source, DiscordSource::Spotify);
-        assert!(!e.own_presence() && !e.private_session());
+        assert!(!e.own_presence() && e.fill_presence() && !e.private_session());
         e.discord_source = DiscordSource::Own;
         let mut e: Extras = serde_json::from_slice(&serde_json::to_vec(&e).unwrap()).unwrap();
-        assert!(e.own_presence() && e.private_session());
+        assert!(e.own_presence() && !e.fill_presence() && e.private_session());
         e.discord = false;
-        assert!(!e.own_presence() && e.private_session());
+        assert!(!e.own_presence() && !e.fill_presence() && e.private_session());
+        e.discord_source = DiscordSource::Spotify;
+        assert!(!e.fill_presence());
+        // Switches of before, now always on, are left behind.
+        let old: Extras = serde_json::from_str("{\"no_connect\":true,\"youtube_music\":false,\"discord\":true}").unwrap();
+        assert!(old.discord && old.fill_presence());
     }
     #[test]
     fn links() {

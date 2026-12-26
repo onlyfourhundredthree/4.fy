@@ -54,14 +54,7 @@ impl Desk {
     fn jam_obey(&mut self, ctx: &mut Context, name: &str, steer: Steer) {
         let changed = |ctx: &mut Context| ctx.toast(Some(Icon::Music), tf("{name} changed the song", &[("name", name)]));
         match steer {
-            Steer::Play { label, uri, mut tracks } => {
-                let youtube = youtube::enabled();
-                if tracks.first().is_some_and(|t| t.uri.starts_with("ytm:")) && !youtube {
-                    return ctx.toast(Some(Icon::Warning), tf("Couldn’t play {name}’s song: YouTube Music is off", &[("name", name)]));
-                }
-                if !youtube {
-                    tracks.retain(|t| !t.uri.starts_with("ytm:"))
-                }
+            Steer::Play { label, uri, tracks } => {
                 let Some(first) = tracks.first() else { return };
                 if self.track_blocked(first) {
                     return ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
@@ -182,13 +175,11 @@ impl Desk {
         }
         let guest = !jam.is_host();
         let action = match &jam.shared {
-            Some(s) if guest => jam.follower.step(s, &Local::of(&self.player.snapshot()), youtube::enabled(), Instant::now()),
+            Some(s) if guest => jam.follower.step(s, &Local::of(&self.player.snapshot()), Instant::now()),
             _ => None,
         };
         for (name, track, next) in asks {
-            if track.uri.starts_with("ytm:") && !youtube::enabled() {
-                ctx.toast(Some(Icon::Warning), tf("Couldn’t add {name}’s song: YouTube Music is off", &[("name", &name)]));
-            } else if self.track_blocked(&track) {
+            if self.track_blocked(&track) {
                 ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
             } else {
                 // A Jam shares what plays on this computer, whatever Connect plays elsewhere.
@@ -396,7 +387,7 @@ impl Desk {
             }
             return;
         };
-        let note = jam.follower.note(jam.shared.as_ref(), youtube::enabled());
+        let note = jam.follower.note(jam.shared.as_ref());
         let alone = note == Some(Note::Alone);
         let mut names = vec![(host.clone(), Icon::Connect)];
         names.extend(jam.members.iter().map(|m| (m.name.clone(), Icon::User)));
@@ -405,7 +396,6 @@ impl Desk {
             Some(Note::Waiting) => tr("Waiting for the host…").to_owned(),
             Some(Note::Silent) => tf("{name} isn’t playing anything", &[("name", &host)]),
             Some(Note::Elsewhere) => tf("{name} is playing a file from their computer", &[("name", &host)]),
-            Some(Note::NeedsYoutube) => tr("Turn on YouTube Music in Settings to hear this song").to_owned(),
             Some(Note::Failed) => tr("This song couldn’t be played here").to_owned(),
             Some(Note::Alone) => tr("You’re listening on your own").to_owned(),
         };
