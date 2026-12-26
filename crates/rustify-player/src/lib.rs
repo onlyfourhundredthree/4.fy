@@ -3,9 +3,11 @@
 //! read immutable snapshots.
 
 mod ab_repeat;
+mod audition;
 mod loader;
 mod preview;
 pub use ab_repeat::{AbRepeat, AbRepeatAction, MIN_AB_GAP_MS};
+pub use audition::{AuditionPhase, AuditionStart, AuditionState};
 
 use loader::{Load, Loaded, Loader};
 use rustify_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder};
@@ -143,6 +145,8 @@ pub struct PlayerState {
     pub audio_backend: &'static str,
     pub dj_level: f32,
     pub upcoming: Arc<Vec<UpcomingItem>>,
+    /// The last snippet of [`Player::audition`]. Nothing else here changes for one.
+    pub audition: Option<AuditionState>,
 }
 
 impl Default for PlayerState {
@@ -179,6 +183,7 @@ impl Default for PlayerState {
             audio_backend: "",
             dj_level: 0.,
             upcoming: Arc::new(Vec::new()),
+            audition: None,
         }
     }
 }
@@ -248,6 +253,9 @@ pub enum PlayerCommand {
     StopMixPreview,
     /// Silence a preview while a control is being dragged; release is played later.
     HoldMixPreview,
+    /// A snippet of a song by itself; see [`Player::audition`].
+    Audition { id: u64, track: Track, start: AuditionStart, for_ms: u64 },
+    StopAudition,
     SetBlockedArtists(Vec<String>),
     SetOutput(Option<String>),
     ClearQueue,
@@ -277,6 +285,8 @@ pub struct Player {
     eq: Arc<EqShared>,
     tx: Sender<PlayerCommand>,
     shared: Arc<Mutex<Arc<PlayerState>>>,
+    /// The id of the last snippet asked for.
+    auditions: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Player {
@@ -308,7 +318,7 @@ impl Player {
             let engine = Engine::new(shared2, rx, loader, cache, output_eq);
             engine.run();
         });
-        Self { tx, shared, eq }
+        Self { tx, shared, eq, auditions: Default::default() }
     }
 
     /// Cheap snapshot of the full player state.
@@ -413,6 +423,28 @@ impl Player {
 
     pub fn stop(&self) {
         self.send(PlayerCommand::Stop);
+    }
+
+    /// Fetches a song into the cache ahead of [`Self::audition`], so that it starts at once.
+    /// Nothing is heard.
+    pub fn prepare_audition(&self, track: Track) {
+        self.prefetch(&track.uri);
+    }
+
+    /// Plays `for_ms` of a song from `start` with a short fade in and out, and then ends, in
+    /// [`PlayerState::audition`] under the id returned. It takes the place of a snippet that
+    /// plays. The main output is silent while it sounds and goes on afterwards only if the
+    /// transport says it plays, so pause the main playback first to keep it quiet. Nothing that
+    /// tells what plays changes: not the song, the transport, the queue or the context.
+    pub fn audition(&self, track: Track, start: AuditionStart, for_ms: u64) -> u64 {
+        let id = self.auditions.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        self.send(PlayerCommand::Audition { id, track, start, for_ms });
+        id
+    }
+
+    /// Ends the snippet that plays at once, with its fade.
+    pub fn stop_audition(&self) {
+        self.send(PlayerCommand::StopAudition);
     }
 }
 
@@ -1271,6 +1303,7 @@ struct Engine {
     preview: Option<preview::Preview>,
     /// The preview paused the main output and has not resumed it yet.
     preview_holds_main: bool,
+    audition: audition::Auditions,
 }
 
 impl Engine {
@@ -1313,6 +1346,7 @@ impl Engine {
             bypassed_from: None,
             preview: None,
             preview_holds_main: false,
+            audition: Default::default(),
         }
     }
 
@@ -1533,6 +1567,7 @@ impl Engine {
                 self.autoplay = None;
                 return None;
             }
+            self.audition_tick();
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -2042,6 +2077,10 @@ impl Engine {
         if paused {
             player.pause();
         }
+        // Silent while a snippet sounds, and resumed after it as the transport says.
+        if self.audition.holds_main {
+            player.pause();
+        }
         let duration_ms = if duration_ms == 0 { player.total_ms() } else { duration_ms };
         let shown_ms = self
             .state
@@ -2112,6 +2151,7 @@ impl Engine {
         let mut interrupted = false;
         // The track that was paused before it started.
         let mut held: Option<Track> = None;
+        self.audition_tick();
         while let Ok(cmd) = self.rx.try_recv() {
             self.before_command(&cmd);
             match cmd {
@@ -2240,10 +2280,16 @@ impl Engine {
     /// Applies commands that don't need an active audio stream. Returns true if
     /// the command changed playback context / requested a new track.
     fn apply_meta_command(&mut self, cmd: PlayerCommand) -> bool {
-        if !matches!(&cmd, PlayerCommand::Transfer { .. }) {
+        // A snippet has nothing to do with what plays.
+        if !matches!(
+            &cmd,
+            PlayerCommand::Transfer { .. } | PlayerCommand::Audition { .. } | PlayerCommand::StopAudition
+        ) {
             self.transfer_sync = None;
         }
         match cmd {
+            PlayerCommand::Audition { id, track, start, for_ms } => self.start_audition(id, track, start, for_ms),
+            PlayerCommand::StopAudition => self.stop_audition(),
             PlayerCommand::PreviewMix { songs, blend } => self.cue_preview(songs, blend, true),
             PlayerCommand::EditMix { context_uri, songs, blend, audition } => {
                 self.edit_mix(context_uri, songs, blend, audition);
@@ -2676,6 +2722,11 @@ impl Engine {
                 self.fade_player();
                 return;
             }
+            // The main output is paused under a snippet, so its clock and its end wait as well.
+            if self.audition_tick() && self.audition.holds_main {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
             if self.preview_tick() && self.preview.as_ref().is_some_and(|p| p.running) {
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
@@ -2879,7 +2930,8 @@ impl Engine {
         loop {
             // Wait for work while idle.
             if self.player.is_none() && self.pending.is_none() {
-                let command = if self.preview_tick() {
+                let busy = self.preview_tick();
+                let command = if self.audition_tick() || busy {
                     match self.rx.recv_timeout(Duration::from_millis(20)) {
                         Ok(cmd) => cmd,
                         Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -3555,8 +3607,8 @@ mod blends {
         assert_eq!((q.context_index, q.peek_next().unwrap().title.as_str()), (2, "x"));
     }
 
-    /// Four local songs of three seconds, and a player that is neither heard nor signed in.
-    fn play(start: usize) -> (Player, Vec<Track>) {
+    /// Four local songs of three seconds. Outputs opened from now on are not heard.
+    pub(crate) fn songs() -> Vec<Track> {
         static SONGS: std::sync::LazyLock<Vec<Track>> = std::sync::LazyLock::new(|| {
             let dir = std::env::current_exe().unwrap().with_extension("songs");
             for name in ["HOME", "XDG_DATA_HOME", "LOCALAPPDATA", "SPOTIFY_DBRTS"] {
@@ -3580,7 +3632,12 @@ mod blends {
             rustify_core::local_files::save_registry(&files).unwrap();
             files.iter().map(|f| f.as_track()).collect()
         });
-        let tracks = SONGS.clone();
+        SONGS.clone()
+    }
+
+    /// The songs, and a player that is neither heard nor signed in playing them.
+    pub(crate) fn play(start: usize) -> (Player, Vec<Track>) {
+        let tracks = songs();
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let session = rt.block_on(AuthSession::from_default()).unwrap();
         let player = Player::spawn_with(session, AudioCache::new(std::env::current_exe().unwrap().with_extension("no-cache"), 0));
@@ -3589,7 +3646,7 @@ mod blends {
         assert_eq!(player.snapshot().audio_backend, "silent lab output");
         (player, tracks)
     }
-    fn until(player: &Player, what: &str, done: impl Fn(&PlayerState) -> bool) -> Arc<PlayerState> {
+    pub(crate) fn until(player: &Player, what: &str, done: impl Fn(&PlayerState) -> bool) -> Arc<PlayerState> {
         let start = Instant::now();
         loop {
             let state = player.snapshot();
@@ -3601,7 +3658,7 @@ mod blends {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
-    fn title(state: &PlayerState) -> &str {
+    pub(crate) fn title(state: &PlayerState) -> &str {
         &state.now_playing.as_ref().unwrap().title
     }
 

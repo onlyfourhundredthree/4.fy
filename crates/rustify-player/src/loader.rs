@@ -26,6 +26,15 @@ enum Progress {
     Failed(Option<SpotifyError>),
 }
 
+/// How a download ended, for one who looks without waiting.
+pub(crate) enum Settled {
+    /// The track was in the cache already.
+    Cached,
+    /// All of it arrived. The cache may not have kept it.
+    Complete(Arc<GrowingAudio>),
+    Failed(String),
+}
+
 pub(crate) struct Load {
     pub(crate) uri: String,
     progress: Mutex<Progress>,
@@ -78,6 +87,22 @@ impl Load {
             Some(e) => Err(SpotifyError::Io(std::io::Error::other(e))),
             None => Ok(Loaded::Stream(format, audio)),
         })
+    }
+
+    /// How the download ended, or `None` while it goes on. Unlike [`Self::wait`] it leaves the
+    /// error to the one who waits for it.
+    pub(crate) fn settled(&self) -> Option<Settled> {
+        match &*self.progress() {
+            Progress::Waiting => None,
+            Progress::Cached(_) => Some(Settled::Cached),
+            Progress::Failed(e) => Some(Settled::Failed(
+                e.as_ref().map_or_else(|| "download cancelled".into(), |e| e.to_string()),
+            )),
+            Progress::Ready(_, audio) => match audio.error() {
+                Some(e) => Some(Settled::Failed(e)),
+                None => audio.is_complete().then(|| Settled::Complete(audio.clone())),
+            },
+        }
     }
 
     /// Why a download that was already playing broke off.
@@ -380,5 +405,37 @@ mod tests {
             &load.wait(LONG).unwrap().err().unwrap()
         ));
         assert!(load.is_done());
+    }
+
+    #[test]
+    fn a_look_at_a_download_leaves_its_error_to_the_waiter() {
+        let loader = loader();
+        let settle = |load: &Load| {
+            let start = Instant::now();
+            loop {
+                if let Some(settled) = load.settled() {
+                    return settled;
+                }
+                assert!(start.elapsed() < LONG);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let refused = loader.open_with("a", true, |_| async {
+            Err(SpotifyError::Status { status: 403, body: String::new() })
+        });
+        assert!(matches!(settle(&refused), Settled::Failed(e) if e.contains("403")));
+        assert!(crate::license_restricted(&refused.wait(LONG).unwrap().err().unwrap()));
+
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let arriving = loader.open_with("b", true, |load| async move {
+            let audio = play(&load);
+            let _ = finished.await;
+            audio.finish();
+            Ok(())
+        });
+        assert!(arriving.wait(LONG).unwrap().is_ok());
+        assert!(arriving.settled().is_none(), "still arriving");
+        finish.send(()).unwrap();
+        assert!(matches!(settle(&arriving), Settled::Complete(audio) if audio.is_complete()));
     }
 }

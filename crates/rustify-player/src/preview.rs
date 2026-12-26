@@ -14,6 +14,7 @@ pub(super) struct Preview {
 
 impl Engine {
     pub(super) fn before_command(&mut self, command: &PlayerCommand) {
+        self.audition_before(command);
         if self.preview.is_none() {
             return;
         }
@@ -29,7 +30,8 @@ impl Engine {
             | PlayerCommand::EditMix { .. }
             | PlayerCommand::PreviewMix { .. }
             | PlayerCommand::StopMixPreview
-            | PlayerCommand::HoldMixPreview => {}
+            | PlayerCommand::HoldMixPreview
+            | PlayerCommand::StopAudition => {}
             _ => self.stop_preview(),
         }
     }
