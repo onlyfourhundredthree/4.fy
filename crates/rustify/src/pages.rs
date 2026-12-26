@@ -393,6 +393,12 @@ impl Desk {
                     section_title(ui, tr("Popular"));
                     self.some_rows(ui, h.rows, 5)
                 }
+                // Only for an artist the listener has heard on this computer.
+                if let Some(m) = self.v.stats.index.mine(ui.ctx, &a.uri) {
+                    if let Some(route) = history::with_artist(ui, &a.name, &m).and_then(|uri| Route::link(&uri)) {
+                        self.go(route)
+                    }
+                }
                 self.shelf_strip(ui, "Albums", &a.albums);
                 self.shelf_strip(ui, "Singles & EPs", &a.singles);
                 let bio = strip_html(&a.bio);

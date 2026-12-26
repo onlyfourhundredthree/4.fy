@@ -458,7 +458,10 @@ impl Desk {
         // In a narrow panel this takes more than one line.
         let listeners = clamp(ui, &listeners, TEXT, Weight::Regular, w - 2. * PAD - button - 10., 3);
         let more = (listeners.size.y - 20.).max(0.);
-        let a = row(ui, photo + 81. + more + bio.as_ref().map_or(0., |l| l.size.y + 20.));
+        // What the listener heard of them on this computer, when anything.
+        let heard = self.v.stats.index.mine(ui.ctx, &p.uri).map(|m| history::line(&m));
+        let extra = if heard.is_some() { 22. } else { 0. };
+        let a = row(ui, photo + 81. + more + extra + bio.as_ref().map_or(0., |l| l.size.y + 20.));
         ui.painter().fill(a, 7.2, card_color());
         let pic = sub(a, 0., 0., w, photo);
         // Only its upper corners are round. The lower ones lie outside of the clip.
@@ -484,8 +487,11 @@ impl Desk {
             verified_badge(ui, vec2(b.left() + name + 12., b.top() + 24.4), 14.)
         }
         ui.painter().text(vec2(b.left(), (b.top() + 55.7 + more * 0.5 - listeners.size.y * 0.5).round()), &listeners, muted_color());
+        if let Some(line) = &heard {
+            text(ui, sub(b, 0., 73. + more, b.width(), 18.), line, SMALL, Weight::Regular, MUTED)
+        }
         if let Some(l) = bio {
-            ui.painter().text(vec2(b.left(), b.top() + 82. + more), &l, muted_color())
+            ui.painter().text(vec2(b.left(), b.top() + 82. + more + extra), &l, muted_color())
         }
     }
     fn follow(&mut self, ctx: &mut Context, p: &ArtistPage, on: bool) {
@@ -500,6 +506,15 @@ impl Desk {
             let role = |n| if n == 0 { tr("Main artist") } else { tr("Featured artist") };
             let artists = song.artists.iter().take(3).enumerate();
             people = artists.map(|(n, a)| CreditPerson { name: a.name.clone(), role: role(n).into(), uri: Some(a.uri.clone()) }).collect()
+        }
+        // A song of YouTube Music or of a file has no card of its artist above, so what the
+        // listener heard of them goes under their names.
+        if !song.artists.iter().any(|a| a.uri.starts_with("spotify:artist:")) {
+            for p in &mut people {
+                if let Some(m) = self.v.stats.index.mine(ui.ctx, &history::key(p.uri.as_deref().unwrap_or_default(), &p.name)) {
+                    p.role = format!("{} · {}", p.role, history::brief(&m))
+                }
+            }
         }
         let a = row(ui, 68. + 54. * people.len() as f32);
         let all = song.uri.starts_with("spotify:track:").then(|| tr("Show all"));

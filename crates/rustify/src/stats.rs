@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-const DAY: i64 = 86_400_000;
+pub(crate) const DAY: i64 = 86_400_000;
 const HOUR: i64 = 3_600_000;
 /// The longest time between two looks at the player that counts as heard. More is a computer
 /// that slept, or a Fourify that was stuck.
@@ -35,7 +35,7 @@ const MONTHS: [&str; 12] = [
     "November|month",
     "December|month",
 ];
-const WEEKDAYS: [&str; 7] = ["Mon|weekday", "Tue|weekday", "Wed|weekday", "Thu|weekday", "Fri|weekday", "Sat|weekday", "Sun|weekday"];
+pub(crate) const WEEKDAYS: [&str; 7] = ["Mon|weekday", "Tue|weekday", "Wed|weekday", "Thu|weekday", "Fri|weekday", "Sat|weekday", "Sun|weekday"];
 
 /// One song heard.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -168,7 +168,11 @@ static WATCHER: AtomicU64 = AtomicU64::new(0);
 fn tracker() -> std::sync::MutexGuard<'static, Tracker> {
     NOW.lock().unwrap_or_else(|e| e.into_inner())
 }
-fn folder() -> PathBuf {
+pub(crate) fn folder() -> PathBuf {
+    // Tests neither read nor add to what this computer heard.
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("fourify-test-stats-{}", std::process::id()));
+    }
     user_data::data_dir().join("stats")
 }
 
@@ -185,7 +189,7 @@ pub fn watch(player: Player) {
             let s = player.snapshot();
             let ended = tracker().observe(&s, Instant::now(), session::now_ms(), utc_offset);
             if let Some(p) = ended {
-                let _ = keep(&folder(), &p);
+                history::record(&folder(), &p)
             }
         }
     });
@@ -195,7 +199,7 @@ pub fn watch(player: Player) {
 pub fn close() {
     let ended = tracker().finish(Instant::now());
     if let Some(p) = ended {
-        let _ = keep(&folder(), &p);
+        history::record_last(&folder(), &p)
     }
 }
 
@@ -396,9 +400,7 @@ pub fn summarize(span: Span, from: i64, to: i64, plays: &[Play], before: u64) ->
         song.plays += 1;
         song.ms += p.ms;
         for a in p.artists.iter().filter(|a| !a.name.is_empty()) {
-            // An artist of a file of this computer has its name alone.
-            let key = if a.uri.is_empty() { a.name.to_lowercase() } else { a.uri.clone() };
-            let artist = artists.entry(key).or_default();
+            let artist = artists.entry(history::key(&a.uri, &a.name)).or_default();
             artist.uri.clone_from(&a.uri);
             artist.name.clone_from(&a.name);
             if !p.art.is_empty() {
@@ -445,6 +447,8 @@ pub struct Board {
     pub back: i64,
     shown: Option<(Key, Arc<Summary>)>,
     asked: Option<(Key, mpsc::Receiver<Summary>)>,
+    /// The calendar, and what the listener had of artists, from all that was heard.
+    pub index: history::Cache,
 }
 impl Board {
     /// The summary of the choice, and whether a newer one is on its way. The old one stays on
@@ -479,14 +483,14 @@ fn work(dir: &Path, k: Key) -> Summary {
 }
 
 /// A day as the app writes dates.
-fn date(day: i64, year: bool) -> String {
+pub(crate) fn date(day: i64, year: bool) -> String {
     let (y, m, d) = model::civil_from_days(day);
     pages::day(&format!("{y:04}-{m:02}-{d:02}"), year)
 }
-fn month(m: i64) -> &'static str {
+pub(crate) fn month(m: i64) -> &'static str {
     tr(MONTHS[(m - 1).clamp(0, 11) as usize])
 }
-fn short_month(m: i64) -> String {
+pub(crate) fn short_month(m: i64) -> String {
     month(m).chars().take(3).collect()
 }
 fn period(span: Span, back: i64, from: i64, to: i64) -> String {
@@ -538,6 +542,17 @@ impl Desk {
         ui.spacing = 0.;
         page_title(ui, tr("Stats"));
         ui.space(16.);
+        // The year day by day. A day pressed there is the day shown below.
+        let calendar = self.v.stats.index.calendar(ui.ctx);
+        let today = today();
+        let chosen = (self.v.stats.span == Span::Day).then(|| today - self.v.stats.back);
+        if let Some(day) = history::calendar(ui, calendar.as_deref(), chosen) {
+            self.v.stats.span = Span::Day;
+            self.v.stats.back = (today - day).max(0)
+        }
+        ui.space(10.);
+        history::streak_line(ui, calendar.as_deref());
+        ui.space(26.);
         let labels = Span::ALL.map(|s| tr(s.label()));
         let mut choice = self.v.stats.span as usize;
         if ui.add(Segmented::new(&mut choice, &labels).width(ui.available_width().min(420.))).changed() {
@@ -863,5 +878,117 @@ mod tests {
         let s = summarize(Span::Week, today - 5, today + 2, &[], 0);
         assert_eq!((bar_label(&s, 0).as_deref(), bar_name(&s, 0).as_str()), (Some("Mon"), "Mon December 21"));
         assert_eq!(percent(12), "12%");
+    }
+
+    /// A year and a half of plays: more at weekends, some days without any, Ada most of all.
+    fn listening(today: i64) -> Vec<Play> {
+        const TITLES: [&str; 6] = ["Midnight City", "Slow Lights", "Ocean Hours", "Paper Roads", "Northern Glow", "Late Bloom"];
+        let mut seed = 11u64;
+        let mut next = move |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let mut out = Vec::new();
+        for day in today - 540..=today {
+            let weekend = (day + 3).rem_euclid(7) >= 5;
+            if next(7) == 0 {
+                continue;
+            }
+            for i in 0..next(if weekend { 40 } else { 16 }) {
+                let a = ["Ada", "Ada", "Ada", "Bo", "Bo", "Cy", "Dee", "Eli"][next(8) as usize];
+                let k = next(6) as usize;
+                let mut p = play(&format!("spotify:track:{a}{k}"), &[a], day, 8 + (i % 15) as i64, 150_000 + next(120_000));
+                p.title = TITLES[k].into();
+                out.push(p)
+            }
+        }
+        out
+    }
+
+    /// Draws the head of the Stats page and the tiles of an artist from made up plays, as PNGs
+    /// in `STATS_SHOTS`.
+    #[test]
+    #[ignore = "needs a GPU and STATS_SHOTS"]
+    fn stats_shots() {
+        use rust_glass::{headless::Headless, input::Event as E};
+        struct Shot {
+            calendar: Option<history::Calendar>,
+            summary: Summary,
+            mine: history::Mine,
+            chosen: Option<i64>,
+            glow: Option<ImageId>,
+        }
+        impl App for Shot {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                let g = *self.glow.get_or_insert_with(|| glow(ctx));
+                background(ctx, g, 0x8056fa);
+                let area = ctx.screen.shrink(28.);
+                let id = Id::new("stats-shot");
+                let layer = ctx.layer(id, Order::Content);
+                let mut ui = Ui::new(ctx, layer, id, area);
+                ui.spacing = 0.;
+                page_title(&mut ui, tr("Stats"));
+                ui.space(16.);
+                history::calendar(&mut ui, self.calendar.as_ref(), self.chosen);
+                ui.space(10.);
+                history::streak_line(&mut ui, self.calendar.as_ref());
+                ui.space(26.);
+                stats_tiles(&mut ui, &self.summary);
+                ui.space(30.);
+                section_title(&mut ui, tr("When you listened"));
+                ui.space(10.);
+                stats_chart(&mut ui, &self.summary);
+                history::with_artist(&mut ui, "Ada", &self.mine);
+            }
+        }
+        let out = PathBuf::from(std::env::var_os("STATS_SHOTS").expect("STATS_SHOTS"));
+        fs::create_dir_all(&out).unwrap();
+        let today = model::days_from_civil(2026, 12, 26);
+        let plays = listening(today);
+        let mut all = history::History::default();
+        for p in &plays {
+            all.add(p)
+        }
+        let calendar = history::Calendar::of(&all, today);
+        let (from, to) = Span::Week.days(today, 0);
+        let week: Vec<Play> = plays.iter().filter(|p| (from..to).contains(&p.day())).cloned().collect();
+        let summary = summarize(Span::Week, from, to, &week, week.iter().map(|p| p.ms).sum::<u64>() * 4 / 5);
+        let mine = all.mine("spotify:artist:Ada", 2026).unwrap();
+        let chosen = today - 3;
+        for (language, w, h, name, ready) in [
+            (i18n::Language::English, 1100, 1000, "stats-en", true),
+            (i18n::Language::English, 1100, 1000, "stats-loading", false),
+            (i18n::Language::English, 560, 1180, "stats-narrow", true),
+            (i18n::Language::Turkish, 1100, 1000, "stats-tr", true),
+        ] {
+            i18n::set(language);
+            let mut host = Headless::new(w, h, 1.).unwrap();
+            host.ctx.theme.dark = true;
+            host.ctx.theme.accent = ACCENT;
+            host.ctx.theme.body_size = 15.;
+            for font in [
+                include_bytes!("../../../assets/fonts/SpotifyMixUI-Regular.ttf").as_slice(),
+                include_bytes!("../../../assets/fonts/SpotifyMixUI-Bold.ttf").as_slice(),
+                include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Bold.ttf").as_slice(),
+            ] {
+                host.ctx.text.add_font(font.to_vec());
+            }
+            host.ctx.text.sans = "Spotify Mix UI".into();
+            host.ctx.text.title = "Spotify Mix UI Title".into();
+            let mut app = Shot { calendar: ready.then(|| calendar.clone()), summary: summary.clone(), mine: mine.clone(), chosen: Some(chosen), glow: None };
+            host.step(&mut app, 0.02, &[E::Focus(true)]);
+            host.settle(&mut app, 0.5);
+            if ready {
+                // The pointer on the day that is chosen, for its tooltip.
+                let (weeks, cell) = history::fit(w as f32 - 56.);
+                let first = calendar.start + 7 * (history::WEEKS - weeks as i64);
+                let (col, row) = ((chosen - first) / 7, (chosen - first) % 7);
+                let at = vec2(28. + 30. + col as f32 * (cell + 3.) + cell * 0.5, 28. + 56. + 20. + row as f32 * (cell + 3.) + cell * 0.5);
+                host.step(&mut app, 0.02, &[E::PointerMoved(at)]);
+                host.settle(&mut app, 1.2);
+            }
+            image::RgbaImage::from_raw(w, h, host.pixels()).unwrap().save(out.join(format!("{name}.png"))).unwrap();
+        }
+        i18n::set(i18n::Language::English);
     }
 }

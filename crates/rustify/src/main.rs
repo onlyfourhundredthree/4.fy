@@ -11,6 +11,7 @@ mod debug_info;
 mod dj;
 mod equalizer;
 mod glass;
+mod history;
 mod hotkeys;
 mod i18n;
 mod instance;
@@ -591,6 +592,7 @@ impl App for Fourify {
         if let Some(d) = self.desk.as_mut() {
             d.pump_hotkeys(ctx);
             d.pump_jam(ctx);
+            history::announce(ctx);
         }
         self.css
             .set_enabled(self.desk.as_ref().is_some_and(|d| d.extra.custom_css));
