@@ -24,8 +24,9 @@ tags=$(git tag -l 'v*' | releases)
 latest=$(printf '%s\n' "$tags" | tail -n 1)
 here=$(git tag -l --points-at "$sha" 'v*' | releases | tail -n 1)
 
-# What goes into the app: everything but the docs, the scripts, the workflows and the gallery
-# themes. Themes that are built into the app are found from the code that embeds them.
+# What goes into the app: everything but the docs, the scripts, the workflows, the gallery
+# themes and the page of Jam invites (site/). Themes that are built into the app are found from
+# the code that embeds them.
 app_changed() {
   local embedded
   embedded=$(grep -rhoE 'include_(str|bytes)!\("[./]*themes/[^"]+' crates | sed -E 's/^[^"]*"(\.\.\/)*//' | sort -u || true)
@@ -33,7 +34,7 @@ app_changed() {
     git diff --name-only "$1" "$sha" -- . \
       ':(exclude)README.md' ':(exclude)CONTRIBUTING.md' ':(exclude)FOURIFY.md' ':(exclude)LICENSE' \
       ':(exclude).gitignore' ':(exclude).gitattributes' ':(exclude)skills-lock.json' \
-      ':(exclude).github' ':(exclude).agents' ':(exclude).claude' ':(exclude)scripts' ':(exclude)themes'
+      ':(exclude).github' ':(exclude).agents' ':(exclude).claude' ':(exclude)scripts' ':(exclude)themes' ':(exclude)site'
     if [ -n "$embedded" ]; then
       # shellcheck disable=SC2086 # one path per word
       git diff --name-only "$1" "$sha" -- $embedded

@@ -24,8 +24,22 @@ use tokio::{
 
 const ALPN: &[u8] = b"fourify/jam/1";
 pub const MAX_GUESTS: usize = 8;
-/// What an invite looks like as a link.
+/// What an invite looks like as a link that Windows opens Fourify with.
 const LINK: &str = "fourify://jam/";
+/// The page that opens such a link. Chat apps show only web addresses as links, so this is the
+/// link Fourify copies. The code after `#` never reaches the server. See `site/`.
+const PAGE: &str = "https://jam.4cord.com/#";
+/// What an invite may come in, the longest first: a link to the page as it is copied, with the
+/// code as its path, and without `https://` as some chat apps show it.
+const WRAPS: [&str; 7] = [
+    PAGE,
+    "http://jam.4cord.com/#",
+    "https://jam.4cord.com/",
+    "http://jam.4cord.com/",
+    LINK,
+    "jam.4cord.com/#",
+    "jam.4cord.com/",
+];
 /// Longer lines end the connection.
 const MAX_LINE: usize = 64 * 1024;
 const NAME_LEN: usize = 40;
@@ -61,19 +75,17 @@ pub fn code(id: EndpointId) -> String {
     data_encoding::BASE32_NOPAD.encode(id.as_bytes()).to_ascii_lowercase()
 }
 
-/// The link that opens Fourify at an invite.
+/// The link of an invite to share: the page that opens Fourify at it.
 pub fn link(code: &str) -> String {
-    format!("{LINK}{code}")
+    format!("{PAGE}{code}")
 }
 
-/// Reads an invite code, with or without its link around it. Spaces and line breaks from a
+/// Reads an invite code, with or without a link around it. Spaces and line breaks from a
 /// message it was copied out of do not matter.
 pub fn parse_invite(s: &str) -> Option<EndpointId> {
     let s = s.trim();
-    let s = match s.get(..LINK.len()) {
-        Some(head) if head.eq_ignore_ascii_case(LINK) => &s[LINK.len()..],
-        _ => s,
-    };
+    let wrap = WRAPS.iter().find(|w| s.get(..w.len()).is_some_and(|head| head.eq_ignore_ascii_case(w)));
+    let s = wrap.map_or(s, |w| &s[w.len()..]);
     let s: String = s.chars().filter(|c| !c.is_whitespace() && *c != '/').collect::<String>().to_ascii_lowercase();
     if s.len() != 52 && s.len() != 64 {
         return None;
@@ -1145,9 +1157,15 @@ mod tests {
         assert_eq!(c.len(), 52);
         assert!(c.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()));
         assert_eq!(parse_invite(&c), Some(id));
-        assert_eq!(link(&c), format!("fourify://jam/{c}"));
+        assert_eq!(link(&c), format!("https://jam.4cord.com/#{c}"));
         assert_eq!(parse_invite(&link(&c)), Some(id), "the link Fourify copies");
+        assert_eq!(parse_invite(&format!("{LINK}{c}")), Some(id), "the link the page opens Fourify with");
         assert_eq!(parse_invite(&format!("  FOURIFY://JAM/{}/ ", c.to_uppercase())), Some(id));
+        for wrap in ["http://jam.4cord.com/#", "https://Jam.4cord.com/", "jam.4cord.com/#", "jam.4cord.com/"] {
+            assert_eq!(parse_invite(&format!("{wrap}{c}")), Some(id), "{wrap}");
+        }
+        assert_eq!(parse_invite(&format!("https://evil.example/#{c}")), None);
+        assert_eq!(parse_invite("https://jam.4cord.com/#"), None);
         assert_eq!(parse_invite(&format!("{}\n{}", &c[..20], &c[20..])), Some(id), "a line break from a message");
         assert_eq!(parse_invite(&id.to_string()), Some(id), "the long form");
         assert_eq!(parse_invite("hello"), None);
