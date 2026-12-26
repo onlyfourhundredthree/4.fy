@@ -923,7 +923,8 @@ pub struct View {
     pub finished: u64,
     pub saved_at: f64,
     pub snapshot_ready: bool,
-    pub last_presence: Option<(String, i64)>,
+    /// What Discord was last told: the song, when it began (ms) and its length.
+    pub last_presence: Option<(String, i64, u64)>,
     /// Whether Discord gets Fourify's own activity. The settings can be ahead of it, see
     /// `Desk::discord_changed`.
     pub own_presence: bool,

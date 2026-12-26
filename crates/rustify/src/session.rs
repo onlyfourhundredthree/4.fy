@@ -1455,24 +1455,19 @@ impl Desk {
             .unwrap_or_default()
             .as_millis() as i64
             - a.position_ms as i64;
-        if self
-            .v
-            .last_presence
-            .as_ref()
-            .is_some_and(|(u, s)| *u == t.uri && (s - stamp).abs() < 1100)
-        {
+        let duration = if a.duration_ms > 0 {
+            a.duration_ms
+        } else {
+            t.duration_ms
+        };
+        if !presence_stale(self.v.last_presence.as_ref(), &t.uri, stamp, duration) {
             return;
         }
         if self.presence.is_none() && !cfg!(test) {
             self.presence = discord::spawn()
         }
         let Some(p) = &self.presence else { return };
-        self.v.last_presence = Some((t.uri.clone(), stamp));
-        let duration = if a.duration_ms > 0 {
-            a.duration_ms
-        } else {
-            t.duration_ms
-        };
+        self.v.last_presence = Some((t.uri.clone(), stamp, duration));
         let button = if youtube::is_track(&t.uri) { tr("Play on YouTube Music") } else { tr("Play on Spotify") };
         p.set(discord::DiscordActivity::for_track(t, a.position_ms, duration).with_button(button));
     }
@@ -2225,9 +2220,26 @@ impl Desk {
     }
 }
 
+/// Whether Discord has to hear of the song again: another song, another start (a seek), or another
+/// length. A length learnt later, as of a song from the shelves of YouTube Music, or shortened by a
+/// mix, gives the card its bar or its right end.
+fn presence_stale(last: Option<&(String, i64, u64)>, uri: &str, stamp: i64, duration: u64) -> bool {
+    !last.is_some_and(|(u, s, d)| u == uri && (s - stamp).abs() < 1100 && *d == duration)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{iso, merge_search_history, restore_for_account, same_folder, seek_target, RecentItem};
+    use super::{iso, merge_search_history, presence_stale, restore_for_account, same_folder, seek_target, RecentItem};
+
+    #[test]
+    fn discord_hears_of_a_length_learnt_later() {
+        let last = ("ytm:5cLimFRY88U".to_string(), 1_000_000, 0);
+        assert!(presence_stale(None, "ytm:5cLimFRY88U", 1_000_000, 0));
+        assert!(!presence_stale(Some(&last), "ytm:5cLimFRY88U", 1_000_900, 0), "the clock of a playing song");
+        assert!(presence_stale(Some(&last), "ytm:5cLimFRY88U", 1_000_000, 290_000), "the length came");
+        assert!(presence_stale(Some(&last), "ytm:5cLimFRY88U", 1_005_000, 0), "a seek");
+        assert!(presence_stale(Some(&last), "ytm:aaaaaaaaaaa", 1_000_000, 0), "another song");
+    }
 
     #[test]
     fn folders_differ_by_case_only_where_the_system_says_so() {
