@@ -41,11 +41,34 @@ impl Desk {
         }
     }
 
+    /// A guest's player would go on to songs of its own at the end of each one, or blend into one
+    /// before it ends, and leave the host. While following, it waits for the host's next song.
+    fn hold_advance(&mut self) {
+        let follow = self.jam_guest().is_some_and(|j| !j.follower.alone);
+        match (follow, self.v.jam_advance) {
+            (true, None) => {
+                let on = self.player.snapshot().auto_advance;
+                self.v.jam_advance = Some(on);
+                if on {
+                    self.player.set_auto_advance(false)
+                }
+            }
+            (false, Some(on)) => {
+                self.v.jam_advance = None;
+                if on {
+                    self.player.set_auto_advance(true)
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Takes in what the Jam says, and keeps a guest at the song of the host.
     pub fn pump_jam(&mut self, ctx: &mut Context) {
         if let Some(link) = instance::take_link() {
             self.jam_link(ctx, &link)
         }
+        self.hold_advance();
         let Some(jam) = self.jam.as_mut() else { return };
         let mut asks = Vec::new();
         let mut end = None;

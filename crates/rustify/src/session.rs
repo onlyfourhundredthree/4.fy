@@ -516,7 +516,8 @@ impl Desk {
             p.volume = a.volume;
             if a.context_uri != rustify_core::dj::URI {
                 p.shuffle = a.shuffle;
-                p.auto_advance = a.auto_advance;
+                // Not as a Jam keeps it for a while.
+                p.auto_advance = self.v.jam_advance.unwrap_or(a.auto_advance);
                 p.repeat = format!("{:?}", a.repeat).to_lowercase();
             }
         }

@@ -294,6 +294,9 @@ impl Shared {
 #[derive(Clone, Debug, Default)]
 pub struct Local {
     pub uri: Option<String>,
+    /// What it plays from. A song the Jam started is its own context, so another song in it is one
+    /// the player went on to by itself, and one the listener chose comes with another context.
+    pub context: String,
     pub playing: bool,
     pub paused: bool,
     pub loading: bool,
@@ -305,6 +308,7 @@ impl Local {
     pub fn of(s: &PlayerState) -> Self {
         Self {
             uri: s.now_playing.as_ref().map(|t| t.uri.clone()),
+            context: s.context_uri.clone(),
             playing: s.is_playing(),
             paused: s.paused,
             loading: s.audio_loading,
@@ -368,6 +372,8 @@ pub struct Follower {
     last_fix: Option<Instant>,
     /// A seek was made and the next look learns from where it landed.
     after_seek: bool,
+    /// The song was started paused, as the host stood still. It plays once the host does.
+    held: bool,
     /// How far ahead seeks go, learnt from where they land.
     lead_ms: i64,
     pub alone: bool,
@@ -424,18 +430,28 @@ impl Follower {
         } else if remaining < EDGE_MS {
             // It ended here a moment before it ends there.
             return None;
-        } else if target < EDGE_MS || local.uri.is_none() {
-            // The host plays it again.
+        } else if target < EDGE_MS || local.uri.is_none() || local.context == a.uri {
+            // The host plays it again, or the player here went on to another song by itself.
             return self.load(track, host, local, target, now);
         } else {
             self.alone = true;
             return None;
         }
         // The same song here and there.
+        if local.playing {
+            self.held = false;
+        }
         let turned = self.paused.replace(host.paused).is_some_and(|was| was != host.paused);
         if turned && local.paused != host.paused {
+            self.held = false;
             self.last_fix = Some(now);
             return Some(Action::Pause(host.paused));
+        }
+        if self.held && host.advancing && local.paused {
+            // The host stood still without a pause, and now plays.
+            self.held = false;
+            self.last_fix = Some(now);
+            return Some(Action::Pause(false));
         }
         if self.last_fix.is_some_and(|t| now.saturating_duration_since(t) < COOLDOWN) {
             return None;
@@ -471,6 +487,7 @@ impl Follower {
         self.after_seek = false;
         // Waits where the host stands still, and starts with it while its song loads.
         let paused = !(host.advancing || host.loading);
+        self.held = paused;
         Some(Action::Load { track: track.clone(), position_ms: target, paused })
     }
 }
@@ -1117,6 +1134,44 @@ mod tests {
         assert_eq!(f.step(&host_at(t, B, 61_000, false), &local("spotify:track:mine", 2_000), true, t + Duration::from_secs(1)), None);
         f.rejoin();
         assert!(matches!(f.step(&host_at(t, B, 62_000, false), &local("spotify:track:mine", 3_000), true, t), Some(Action::Load { .. })));
+    }
+
+    #[test]
+    fn a_guest_whose_player_went_on_by_itself_comes_back() {
+        let t0 = Instant::now();
+        let mut f = Follower::default();
+        f.step(&host_at(t0, A, 0, false), &Local::default(), false, t0);
+        // What the Jam started plays from its own context.
+        let jam = |uri: &str, position_ms| Local { context: A.into(), ..local(uri, position_ms) };
+        let t = t0 + Duration::from_secs(60);
+        assert_eq!(f.step(&host_at(t, A, 60_000, false), &jam(A, 60_000), false, t), None);
+        // Eight seconds before the end the player blended into a song of its own.
+        let t = t0 + Duration::from_secs(192);
+        let back = f.step(&host_at(t, A, 192_000, false), &jam("spotify:track:radio", 100), false, t);
+        assert!(matches!(&back, Some(Action::Load { track, position_ms: 192_000, .. }) if track.uri == A), "{back:?}");
+        assert!(!f.alone);
+        // A song the listener chose comes with a context of its own.
+        let t = t + Duration::from_secs(1);
+        f.step(&host_at(t, A, 193_000, false), &jam(A, 193_000), false, t);
+        let chosen = Local { context: "spotify:album:mine".into(), ..local("spotify:track:mine", 0) };
+        assert_eq!(f.step(&host_at(t, A, 193_000, false), &chosen, false, t), None);
+        assert!(f.alone);
+    }
+
+    #[test]
+    fn a_song_started_while_the_host_stood_still_plays_with_it() {
+        let t0 = Instant::now();
+        let mut f = Follower::default();
+        // The host neither plays nor pauses: its song ended, or nothing started yet.
+        let still = Shared { advancing: false, ..host_at(t0, A, 0, false) };
+        let Some(Action::Load { paused, .. }) = f.step(&still, &Local::default(), false, t0) else { panic!() };
+        assert!(paused);
+        let waiting = Local { uri: Some(A.into()), paused: true, ..Default::default() };
+        assert_eq!(f.step(&still, &waiting, false, t0 + Duration::from_secs(1)), None);
+        // It plays the song again, and the guest with it.
+        let t = t0 + Duration::from_secs(2);
+        assert_eq!(f.step(&host_at(t, A, 0, false), &waiting, false, t), Some(Action::Pause(false)));
+        assert_eq!(f.step(&host_at(t, A, 0, false), &waiting, false, t + Duration::from_millis(250)), None, "once");
     }
 
     #[test]

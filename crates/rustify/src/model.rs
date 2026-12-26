@@ -800,6 +800,8 @@ pub struct View {
     pub editing: bool,
     /// What is typed into the invite field of the Jam.
     pub jam_invite: String,
+    /// Auto-advance as the listener had it, while following a host keeps it off.
+    pub jam_advance: Option<bool>,
     /// The search field has it.
     pub searching: bool,
     /// Library filter, an index into `library::KINDS`. `None` shows everything.
