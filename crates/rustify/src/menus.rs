@@ -233,6 +233,8 @@ enum Do {
     EditProfile(String),
     CopyProfile(String),
     LyricCard(String),
+    /// The song quiz with the songs of a list: its URI and its name.
+    Quiz(String, String),
 }
 use Menu::*;
 
@@ -672,6 +674,11 @@ impl Desk {
                     tr("Open"),
                     Do::Open(Route::item(&u)),
                 ));
+                // Lists of songs, not of episodes or artists.
+                let songs = u.starts_with("spotify:playlist:") || u.starts_with("spotify:album:") || u == LIKED || rustify_core::youtube::container(&u).is_some_and(|(k, _)| k != rustify_core::youtube::Kind::Artist);
+                if songs && !matches!(item.map(|i| i.kind), Some(LibraryKind::YourEpisodes)) {
+                    list.push(Entry::new(Icon::Flash, tr("Play a song quiz"), Do::Quiz(u.clone(), item_title(&u, name).to_owned())))
+                }
                 if let Some(i) = item {
                     list.push(Entry::new(
                         Icon::Pin,
@@ -1666,6 +1673,7 @@ impl Desk {
                     ctx.request_repaint();
                 }
                 Do::LyricCard(uri) => self.pick_lyrics(&uri, ctx.frame),
+                Do::Quiz(uri, name) => self.open_quiz(uri, name),
             }
             // Unless the choice led to another menu, this one flows back.
             if self.v.menu.is_none() && !dialog {

@@ -22,6 +22,8 @@ pub enum Route {
     Settings,
     /// What was heard on this computer in a day, a week, a month or a year.
     Stats,
+    /// The game of guessing songs from ten seconds of them.
+    Quiz,
     Profile,
     Lyrics(String),
     User(String),
@@ -40,7 +42,7 @@ impl Route {
     }
     /// Whether it needs nothing from Spotify, so that there is no page to load.
     pub fn is_local(&self) -> bool {
-        matches!(self, Self::Settings | Self::Themes | Self::Theme(_) | Self::Stats)
+        matches!(self, Self::Settings | Self::Themes | Self::Theme(_) | Self::Stats | Self::Quiz)
     }
     pub fn uri(&self) -> &str {
         match self {
@@ -775,6 +777,7 @@ impl StripInertia {
 #[derive(Default)]
 pub struct View {
     pub stats: stats::Board,
+    pub quiz: quiz::Board,
     pub card_seq: u64,
     pub eq: equalizer::Editor,
     pub plan: String,
@@ -1241,7 +1244,8 @@ pub fn sidebar_index(route: &Route) -> Option<usize> {
         Route::Files => Some(4),
         Route::Themes | Route::Theme(_) => Some(5),
         Route::Stats => Some(6),
-        Route::Library(_) => Some(7),
+        Route::Quiz => Some(7),
+        Route::Library(_) => Some(8),
         _ => None,
     }
 }

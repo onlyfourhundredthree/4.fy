@@ -39,6 +39,7 @@ mod offline;
 mod pages;
 mod playback;
 mod proxy;
+mod quiz;
 mod saving;
 mod session;
 #[cfg(windows)]
@@ -202,6 +203,7 @@ impl Fourify {
     fn shutdown(&mut self) {
         if let Some(d) = self.desk.as_mut() {
             d.save();
+            d.quiz_quit();
             d.player.stop();
             if let Some(r) = &d.presence {
                 r.clear()
@@ -485,6 +487,8 @@ impl App for Fourify {
         self.poll_auth();
         self.sync_tray_visibility();
         if let Some(d) = &mut self.desk {
+            // A hidden window has no song quiz.
+            d.quiz_away();
             let a = d.player.snapshot();
             d.poll_remote_ab_minimized(&a);
             d.local = a.clone();
@@ -612,6 +616,7 @@ impl App for Fourify {
             }
             if self.mini.active() {
                 drew_mini = true;
+                d.quiz_away();
                 d.apply_look(ctx);
                 if let Some(action) = d.mini_ui(ctx, self.glow.unwrap(), self.mini.lyrics_open()) {
                     if action == mini::MiniAction::Restore {

@@ -310,9 +310,12 @@ impl Desk {
                 self.search_box(ui, field, tr("What do you want to play?"));
                 ui.ctx.theme.control_height = usual
             });
+            // The quiz comes only where it leaves the search field room.
+            let quiz = w - 44. - 5. * 40. - 42. >= x + 56. + field + 8.;
             let mut x = w - 44.;
             self.me(ui, sub(a, x, 16., 32., 32.));
-            for (i, label, route) in [(Icon::Palette, "Themes", Route::Themes), (Icon::Chart, "Stats", Route::Stats), (Icon::Folder, "Local files", Route::Files), (Icon::Clock, "Recents", Route::Recents(0))] {
+            let places = [(Icon::Palette, "Themes", Route::Themes), (Icon::Flash, "Song quiz", Route::Quiz), (Icon::Chart, "Stats", Route::Stats), (Icon::Folder, "Local files", Route::Files), (Icon::Clock, "Recents", Route::Recents(0))];
+            for (i, label, route) in places.into_iter().filter(|(_, _, r)| quiz || *r != Route::Quiz) {
                 x -= 40.;
                 let on = self.route == route || route == Route::Themes && matches!(self.route, Route::Theme(_));
                 if icon(ui, label, sub(a, x, 14., 36., 36.), i, tr(label), on) {

@@ -573,6 +573,7 @@ impl Desk {
         // same account, just like closing and reopening the app.
         self.save();
         self.connect.close();
+        self.quiz_quit();
         self.player.stop();
         // It would go on with the old login and the old proxy, and nobody would save its result.
         if let Some(download) = self.download.take() {
@@ -592,7 +593,7 @@ impl Desk {
         saving::flush()
     }
     pub fn reload(&mut self, r: Route) {
-        if matches!(r, Route::Themes | Route::Theme(_) | Route::Stats) {
+        if matches!(r, Route::Themes | Route::Theme(_) | Route::Stats | Route::Quiz) {
             return;
         }
         if r == Route::Settings {
@@ -644,6 +645,10 @@ impl Desk {
         }
     }
     pub fn switch(&mut self, r: Route) {
+        // A song quiz that is left by any way stops its song at once.
+        if self.route == Route::Quiz && r != Route::Quiz {
+            self.quiz_left()
+        }
         self.v.menu = None;
         self.v.strip_drag = None;
         self.v.strip_inertia = None;
@@ -1781,6 +1786,7 @@ impl Desk {
         };
         self.track_transition(ctx, &display);
         self.audio = display;
+        self.quiz_tick(ctx);
         self.touch_library();
         self.remember_played();
         self.dj_tick(ctx);

@@ -73,6 +73,8 @@ impl Desk {
             self.v.expanded = false
         } else if self.v.library_search {
             self.search_library(ctx, false)
+        } else if self.route == Route::Quiz {
+            self.quiz_escape()
         }
         self.v.editing = false
     }
@@ -122,6 +124,9 @@ impl Desk {
         if !self.v.editing && ctx.input.take_forward() {
             ctx.close_popups();
             self.history_forward()
+        }
+        if self.route == Route::Quiz && !self.v.editing && !self.v.searching && !self.v.library_typing {
+            self.quiz_keys(ctx)
         }
         self.shortcuts(ctx)
     }

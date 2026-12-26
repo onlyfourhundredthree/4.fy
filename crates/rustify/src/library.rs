@@ -251,7 +251,7 @@ impl Desk {
         Some(items)
     }
     /// Where [`sidebar_index`] says they are. Home is above the page, next to the search.
-    fn places(&self) -> [(Icon, &'static str, Route); 8] {
+    fn places(&self) -> [(Icon, &'static str, Route); 9] {
         [
             (Icon::Home, "Home", Route::home()),
             (Icon::Search, "Search", Route::Search(String::new())),
@@ -260,6 +260,7 @@ impl Desk {
             (Icon::Folder, "Local files", Route::Files),
             (Icon::Palette, "Themes", Route::Themes),
             (Icon::Chart, "Stats", Route::Stats),
+            (Icon::Flash, "Song quiz", Route::Quiz),
             (Icon::Books, "Library", Route::library()),
         ]
     }
@@ -298,8 +299,8 @@ impl Desk {
         self.v.liked_apart = tall;
         let mut y = 10.;
         if tall {
-            self.place_rows(ui, sub(a, 8., y, a.width() - 16., PLACE * 6.));
-            y += PLACE * 6. + 8.;
+            self.place_rows(ui, sub(a, 8., y, a.width() - 16., PLACE * 7.));
+            y += PLACE * 7. + 8.;
             let b = sub(a, 8., a.height() - PLACE - 8., a.width() - 16., PLACE);
             let on = self.route == Route::Settings;
             let t = ui.ctx.animate_bool(ui.make_id("settings-on"), on, Tuning::SNAP).clamp(0., 1.);
@@ -308,9 +309,9 @@ impl Desk {
                 self.visit(Route::Settings)
             }
         } else {
-            let places = [1, 3, 4, 5, 6].map(|n| self.places()[n].clone());
+            let places = [1, 3, 4, 5, 6, 7].map(|n| self.places()[n].clone());
             let at = sidebar_index(&self.route);
-            let cell = (w - 16.) / 5.;
+            let cell = (w - 20.) / 6.;
             for (n, (i, label, route)) in places.into_iter().enumerate() {
                 let c = sub(a, 16. + n as f32 * (cell + 4.), y, cell, 48.);
                 let (r, h) = hit(ui, label, c, tr(label));
@@ -371,17 +372,17 @@ impl Desk {
     /// below them.
     fn place_rows(&mut self, ui: &mut Ui, a: Rect) {
         // A folder has a line of its own in the list.
-        let at = sidebar_index(&self.route).filter(|n| (1..7).contains(n) || self.route == Route::library());
+        let at = sidebar_index(&self.route).filter(|n| (1..8).contains(n) || self.route == Route::library());
         let last = ui.make_id("place-last");
         if let Some(n) = at {
-            ui.ctx.set(last, (n - 1) as f32 * PLACE + if n == 7 { LIBRARY_GAP } else { 0. })
+            ui.ctx.set(last, (n - 1) as f32 * PLACE + if n == 8 { LIBRARY_GAP } else { 0. })
         }
         let to: f32 = ui.ctx.get(last);
         let y = ui.ctx.animate(ui.make_id("place-at"), to, Tuning::SNAP);
         let shown = ui.ctx.animate_bool(ui.make_id("place-shown"), at.is_some(), Tuning::SNAP).clamp(0., 1.);
         let mark = sub(a, 0., y, a.width(), PLACE);
         ui.painter().fill(mark, 12., accent_color().fade(0.16 * shown));
-        for (n, (i, label, route)) in self.places().into_iter().enumerate().take(7).skip(1) {
+        for (n, (i, label, route)) in self.places().into_iter().enumerate().take(8).skip(1) {
             if place(ui, sub(a, 0., (n - 1) as f32 * PLACE, a.width(), PLACE), i, label, at == Some(n)) {
                 self.visit(route)
             }
