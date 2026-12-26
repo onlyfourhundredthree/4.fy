@@ -611,6 +611,8 @@ pub struct Extras {
     pub lyric_size: usize,
     pub offset: i32,
     pub lyric_mode: LyricMode,
+    /// Lyrics show a translation into the language of the app under each line.
+    pub translate_lyrics: bool,
     /// From before there were modes. [`Desk::new`] turns it into one.
     #[serde(skip_serializing)]
     pub no_sweep: bool,
@@ -1031,6 +1033,10 @@ pub struct View {
     /// The card asked for: the song and the lines of its lyrics, as indices into their `lines` in
     /// the order they are sung. The overlays take it from here and make the card.
     pub lyric_card: Option<(String, Vec<usize>)>,
+    /// Translations of the lyrics of songs, by song.
+    pub translations: HashMap<String, verse::Translated>,
+    /// The song whose translation was just asked for, which hears it when there is none to show.
+    pub translate_asked: Option<String>,
 }
 /// An endless list on the search page.
 #[derive(Clone, Copy, Debug, PartialEq)]

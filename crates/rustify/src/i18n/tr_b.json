@@ -1037,6 +1037,13 @@
  "Remove from Fourify": "Fourify'dan kaldır",
  "Audio files": "Ses dosyaları",
  "All files": "Tüm dosyalar",
- "Choose songs": "Şarkı seçin"
+ "Choose songs": "Şarkı seçin",
+ "Translate lyrics": "Sözleri çevir",
+ "Hide translation": "Çeviriyi gizle",
+ "Machine translation": "Makine çevirisi",
+ "Couldn’t translate": "Çevrilemedi",
+ "Translating…": "Çevriliyor…",
+ "These lyrics are already in your language": "Bu sözler zaten sizin dilinizde",
+ "Couldn’t translate the lyrics": "Sözler çevrilemedi"
 }
 

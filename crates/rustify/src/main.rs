@@ -71,6 +71,7 @@ use rustify_core::{
     downloads::{canonical_uri, OfflineKind, OfflineManifest, OfflinePlaylist},
     local_files, login, lyrics, playlist_extras,
     podcast::{self, ShowPage},
+    translation,
     user_data::{self, Preferences},
     youtube, ApiClient, AudioCache, AuthSession, Pathfinder, SpClient, SpotifyError,
 };

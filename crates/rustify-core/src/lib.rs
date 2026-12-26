@@ -21,6 +21,7 @@ pub mod podcast;
 pub mod proxy;
 pub mod spclient;
 pub mod time_zone;
+pub mod translation;
 pub mod user_data;
 pub mod youtube;
 mod proto;

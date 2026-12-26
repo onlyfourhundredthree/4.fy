@@ -41,6 +41,8 @@ pub enum Event {
     Unimported(Vec<String>, Result<usize, ()>),
     /// The songs added through Fourify to this playlist changed, and what to say of it.
     Extras(String, Result<&'static str, ()>),
+    /// The lyrics of this song in the language of the app, or that they could not be translated.
+    Translated(String, Result<Arc<translation::Translation>, ()>),
     Scanned(bool),
     /// The songs of these folders and files are off the list.
     Forgotten(Vec<String>),
@@ -395,6 +397,14 @@ impl Jobs {
                 let _ = playlist_extras::forget(&uris);
             }
             j.send(Event::Unimported(uris, done))
+        });
+    }
+    /// Translates the lines of the lyrics of `uri` into `lang`.
+    pub fn translate(&self, uri: String, lines: Vec<String>, lang: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let done = tokio::time::timeout(Duration::from_secs(30), translation::translate(&j.api, &uri, &lines, &lang)).await;
+            j.send(Event::Translated(uri, done.ok().and_then(Result::ok).map(Arc::new).ok_or(())))
         });
     }
     pub fn pick_download_folder(&self) {

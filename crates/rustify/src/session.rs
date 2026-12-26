@@ -2030,6 +2030,7 @@ impl Desk {
                 Event::Imported(done) => self.imported(ctx, done),
                 Event::Unimported(uris, done) => self.unimported(ctx, uris, done),
                 Event::Extras(list, done) => self.extras_changed(ctx, list, done),
+                Event::Translated(uri, done) => self.translated(ctx, uri, done),
                 Event::Forgotten(gone) => {
                     for list in [&mut self.prefs.local_folders, &mut self.prefs.local_files] {
                         list.retain(|p| !gone.contains(p))
