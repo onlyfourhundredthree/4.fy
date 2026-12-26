@@ -129,6 +129,12 @@ impl Headless {
         self.renderer.set_half_resolution(on);
     }
 
+    /// Frees the targets of the renderer, as a window that has been hidden a while does. See
+    /// [`App::release_images`].
+    pub fn release_targets(&mut self) {
+        self.renderer.release_targets();
+    }
+
     /// Returns `true` if the last frame was drawn only in part, because the
     /// rest did not change.
     pub fn last_frame_partial(&self) -> bool {
@@ -171,5 +177,38 @@ impl Headless {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prelude::*;
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn a_frame_after_the_targets_were_freed_looks_the_same() {
+        struct Scene(Option<ImageId>);
+        impl App for Scene {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                let id = *self.0.get_or_insert_with(|| {
+                    let pixels = (0..64 * 64u32).flat_map(|i| [(i % 64 * 4) as u8, (i / 64 * 4) as u8, 128, 255]).collect();
+                    ctx.add_image(64, 64, pixels)
+                });
+                let mut p = ctx.background();
+                p.gradient(rect(0., 0., 160., 120.), 0., Color::hex(0x204080), Color::hex(0xf08020), vec2(0.3, 1.));
+                p.image(rect(20., 20., 64., 64.), 8., id, rect(0., 0., 1., 1.), Color::WHITE);
+                p.glass(&Glass::new(rect(50., 40., 90., 60.), 16., Material::blur(12.)));
+            }
+        }
+        let mut host = Headless::new(160, 120, 1.).unwrap();
+        let mut scene = Scene(None);
+        host.step(&mut scene, 0.016, &[]);
+        let before = host.pixels();
+        host.release_targets();
+        host.step(&mut scene, 0.016, &[]);
+        assert!(!host.last_frame_partial(), "the targets came back empty, so all of it has to be drawn");
+        let changed = host.pixels().iter().zip(&before).filter(|(a, b)| a != b).count();
+        assert_eq!(changed, 0, "the frame drawn on new targets differs");
     }
 }

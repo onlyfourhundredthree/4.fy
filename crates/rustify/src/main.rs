@@ -36,6 +36,7 @@ mod offline;
 mod pages;
 mod playback;
 mod proxy;
+mod saving;
 mod session;
 #[cfg(windows)]
 mod setup;
@@ -204,6 +205,8 @@ impl Fourify {
             d.media = None;
             d.hotkeys = None;
         }
+        // The process ends soon, and what was saved last must be on disk by then.
+        saving::flush();
         tray::shutdown();
     }
     fn poll_auth(&mut self) {
@@ -492,6 +495,12 @@ impl App for Fourify {
             d.sync_discord();
             d.sync_tray();
         }
+    }
+    fn release_images(&mut self, ctx: &mut Context) {
+        if let Some(d) = &mut self.desk {
+            d.art.release(ctx)
+        }
+        memory::released();
     }
     fn frame_limit(&self) -> Option<Duration> {
         self.desk.as_ref().and_then(|d| {

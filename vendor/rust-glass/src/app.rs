@@ -104,6 +104,12 @@ pub trait App {
     fn minimized_interval(&self) -> Option<Duration> { None }
     /// Service non-visual work at the interval requested above.
     fn minimized_update(&mut self) {}
+    /// The window has been hidden or minimized for [`RELEASE_AFTER`], while
+    /// [`Self::minimized_interval`] is set. Remove the images that can be loaded again with
+    /// [`Context::remove_image`]: they are freed on the GPU at once, with the targets frames are
+    /// drawn with and the buffers of the window. The first frame after the window is back makes
+    /// those again.
+    fn release_images(&mut self, _ctx: &mut Context) {}
     /// Retain the host window when native integration needs a live window handle.
     /// Called again when a window that Wayland had to destroy to hide it is back.
     fn host_window(&mut self, window: Arc<Window>) { self.window_created(&window); }
@@ -315,6 +321,10 @@ fn a_press_does_not_outlive_its_window() {
 /// Shortest time between frames that the GPU surface does not pace.
 const UNPACED_INTERVAL: Duration = Duration::from_micros(16666);
 
+/// How long a window is hidden or minimized before what it draws with is freed, see
+/// [`App::release_images`]. A quick look elsewhere keeps it.
+pub const RELEASE_AFTER: Duration = Duration::from_secs(10);
+
 /// Minimum time between frames. A frame that never reached the GPU surface
 /// (software rendering, or a surface with nothing to present to) returns at
 /// once, so an uncapped frame rate would spin the event loop. Explicit limits
@@ -375,6 +385,9 @@ struct Host<A: App> {
     peaks: Peaks,
     trace: Option<Trace>,
     window_dark: Option<bool>,
+    /// Since when the window is hidden or minimized, and whether what it draws with is freed.
+    hidden_since: Option<Instant>,
+    released: bool,
 }
 
 /// Opens a window and runs `app` until the window closes.
@@ -405,6 +418,8 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         peaks: Peaks::default(),
         trace: Trace::open(),
         window_dark: None,
+        hidden_since: None,
+        released: false,
     };
     let ran = el.run_app(&mut host).map_err(|e| e.to_string());
     host.app.closed();
@@ -587,8 +602,41 @@ impl<A: App> Host<A> {
         }
     }
 
+    /// Frees what a hidden window draws with, see [`App::release_images`].
+    fn release(&mut self) {
+        self.released = true;
+        self.app.release_images(&mut self.ctx);
+        // The buffers of the window, as small as they go. The next frame makes them as large as
+        // the window again, as after a resize.
+        if let Some(l) = &mut self.live
+            && l.renderer.is_some()
+            && (l.config.width, l.config.height) != (1, 1)
+        {
+            l.config.width = 1;
+            l.config.height = 1;
+            l.surface.configure(&l.gpu.device, &l.config);
+        }
+        let renderer = match (&mut self.live, &mut self.parked) {
+            (Some(l), _) => l.renderer.as_mut(),
+            (None, Some(p)) => p.renderer.as_mut(),
+            (None, None) => None,
+        };
+        let Some(r) = renderer else { return };
+        let removed: Vec<crate::paint::ImageId> = self.ctx.removed_images.drain(..).collect();
+        // What was added while the window was hidden and is gone again never reaches the GPU.
+        self.ctx.uploads.retain(|u| !removed.contains(&u.id));
+        for id in removed {
+            r.remove_image(id);
+        }
+        r.release_targets();
+    }
+
     fn frame(&mut self) {
         let Some(live) = &mut self.live else { return };
+        // A hidden window that freed what it draws with does not make it again for nothing.
+        if self.released && (live.window.is_visible() == Some(false) || live.window.is_minimized() == Some(true)) {
+            return;
+        }
         let PhysicalSize { width, height } = live.window.inner_size();
         if width == 0 || height == 0 {
             return;
@@ -1077,9 +1125,17 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             Some(l) => l.window.is_minimized() == Some(true) || l.window.is_visible() == Some(false),
             None => self.parked.is_some(),
         };
+        if !hidden {
+            self.hidden_since = None;
+            self.released = false;
+        }
         if let Some(dt) = self.app.minimized_interval()
             && hidden
         {
+            let since = *self.hidden_since.get_or_insert(now);
+            if !self.released && now.duration_since(since) >= RELEASE_AFTER {
+                self.release();
+            }
             if now.duration_since(self.last) >= dt {
                 self.last = now;
                 self.app.minimized_update();

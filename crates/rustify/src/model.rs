@@ -916,6 +916,8 @@ pub struct View {
     pub rescan: bool,
     /// The settings could not be written the last time.
     pub unsaved: bool,
+    /// Checksums of the preferences and the interface settings as they were last saved.
+    pub saved: [u64; 2],
     pub error_serial: u64,
     pub empty_next_serial: u64,
     pub finished: u64,

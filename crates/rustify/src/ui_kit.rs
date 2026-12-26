@@ -1318,6 +1318,8 @@ pub struct Art {
     wall: Option<ImageId>,
     previous: Option<ImageId>,
     since: f64,
+    /// The wallpaper went with [`Self::release`], and the next one comes without a fade.
+    back: bool,
 }
 fn url_hash(url: &str) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
@@ -1432,6 +1434,18 @@ impl Art {
             }
         }
         *self = Self::default();
+    }
+    /// Removes every picture while the window is hidden, to free the memory of the GPU. What was
+    /// shown before is known still: when it is loaded again, from the disk mostly, it does not fade
+    /// in from a placeholder, nor the wallpaper.
+    pub fn release(&mut self, ctx: &mut Context) {
+        for (_, e) in self.images.drain() {
+            for id in [Some(e.id), Some(e.blur), e.before].into_iter().flatten() {
+                ctx.remove_image(id)
+            }
+        }
+        self.bytes = 0;
+        (self.wall, self.previous, self.back) = (None, None, true);
     }
     pub fn trim(&mut self, ctx: &mut Context) {
         let now = ctx.time;
@@ -1559,7 +1573,7 @@ impl Art {
         if next != self.wall {
             self.previous = self.wall;
             self.wall = next;
-            self.since = ctx.time
+            self.since = if std::mem::take(&mut self.back) { f64::NEG_INFINITY } else { ctx.time }
         }
         let t = if ctx.theme.reduce_motion {
             1.
@@ -1988,6 +2002,19 @@ mod tests {
         assert_eq!(art.images["net"].born, f64::NEG_INFINITY);
         art.clear(&mut ctx);
         assert!(art.known.is_empty());
+    }
+
+    #[test]
+    fn artwork_let_go_while_hidden_comes_back_without_a_fade() {
+        let (mut ctx, mut art) = (Context::new(), Art::default());
+        art.insert(&mut ctx, "net".into(), Ok(pixels()));
+        assert!(art.images["net"].born.is_finite());
+        art.wall = Some(art.images["net"].blur);
+        art.release(&mut ctx);
+        assert!(art.images.is_empty() && art.bytes == 0 && art.wall.is_none() && art.back);
+        art.insert(&mut ctx, "net".into(), Ok(pixels()));
+        assert_eq!(art.images["net"].born, f64::NEG_INFINITY);
+        assert_eq!(art.bytes, art.images["net"].bytes);
     }
 
     #[test]

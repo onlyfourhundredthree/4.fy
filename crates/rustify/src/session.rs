@@ -2,6 +2,13 @@ use super::*;
 fn extras_path() -> PathBuf {
     user_data::data_dir().join("interface.json")
 }
+/// What a settings file held when it was last given to the writer.
+fn checksum(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
 
 /// How long after a change of the Discord settings another one belongs to the same row of them.
 const DISCORD_SETTLES: Duration = Duration::from_secs(2);
@@ -540,10 +547,26 @@ impl Desk {
                 a.position_ms
             };
         }
-        self.v.unsaved = user_data::save_preferences(p).is_err();
-        if let Ok(bytes) = serde_json::to_vec(&self.extra) {
-            let _ = user_data::write_settings(&extras_path(), &bytes);
+        // While a song plays this runs every few seconds, and mostly only its position changed.
+        // What is the same as last time is not written again, unless that write failed.
+        let files = [
+            (user_data::preferences_path(), serde_json::to_vec_pretty(p)),
+            (extras_path(), serde_json::to_vec(&self.extra)),
+        ];
+        for ((path, bytes), saved) in files.into_iter().zip(&mut self.v.saved) {
+            let Ok(bytes) = bytes else { continue };
+            let sum = checksum(&bytes);
+            if sum != *saved || saving::failed(&path) {
+                *saved = sum;
+                saving::write(path, bytes)
+            }
         }
+    }
+    /// [`Self::save`], and waits until it is written.
+    pub fn save_now(&mut self) {
+        self.save();
+        saving::flush();
+        self.v.unsaved = saving::failed(&user_data::preferences_path());
     }
     pub fn shutdown(&mut self, ctx: &mut Context) {
         // Signing out stops playback but keeps the listening position for the
@@ -561,9 +584,11 @@ impl Desk {
         }
         self.art.clear(ctx);
         self.extra.history.clear();
+        // After what `save` gave the writer, so the history stays cleared.
         if let Ok(b) = serde_json::to_vec(&self.extra) {
-            let _ = user_data::write_settings(&extras_path(), &b);
+            saving::write(extras_path(), b)
         }
+        saving::flush()
     }
     pub fn reload(&mut self, r: Route) {
         if matches!(r, Route::Themes | Route::Theme(_) | Route::Stats) {
@@ -1963,7 +1988,7 @@ impl Desk {
                     for list in [&mut self.prefs.local_folders, &mut self.prefs.local_files] {
                         list.retain(|p| !gone.contains(p))
                     }
-                    self.save();
+                    self.save_now();
                     self.jobs.send(Event::Scanned(!self.v.unsaved))
                 }
                 Event::Scanned(ok) => {

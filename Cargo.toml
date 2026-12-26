@@ -26,3 +26,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", features = ["json", "socks"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+
+# Releases are built on GitHub, where a longer link costs nothing. The whole program is optimized
+# as one, so code that is never called goes and the rest is inlined across crates: a smaller exe
+# that loads fewer pages and runs faster. Panics have to unwind, because `rustify-audio` catches
+# the ones of a damaged file.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true

@@ -45,10 +45,14 @@ fn main() {
         .canonicalize()
         .expect("assets/fourify.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
+    // Windows 10 and later, and the segment heap: see the file.
+    let app_manifest = std::path::Path::new(&manifest).join("fourify.manifest").canonicalize().expect("fourify.manifest");
+    println!("cargo:rerun-if-changed={}", app_manifest.display());
 
     let mut res = winresource::WindowsResource::new();
     res.set_language(0x0409);
     res.set_icon(icon.to_str().expect("icon path"));
+    res.set_manifest_file(app_manifest.to_str().expect("manifest path"));
     res.set("ProductName", "Fourify");
     res.set("FileDescription", "Fourify");
     res.set("OriginalFilename", "Fourify.exe");

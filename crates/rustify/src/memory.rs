@@ -12,6 +12,12 @@ pub fn shown() {
     HIDDEN_TICKS.store(0, Ordering::Relaxed);
 }
 
+/// The pictures and what frames are drawn with were let go, and less is used than at the last
+/// trim. Once that has settled too, the working set is trimmed again.
+pub fn released() {
+    HIDDEN_TICKS.store(0, Ordering::Relaxed);
+}
+
 /// Called on every minimized update. Once the window has been away for a while, the pages that
 /// nothing touches go back to Windows. What playback needs comes back as soon as it reads it,
 /// mostly from the standby list without touching the disk.

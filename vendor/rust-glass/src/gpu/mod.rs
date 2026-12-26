@@ -1278,6 +1278,17 @@ impl Renderer {
         }
     }
 
+    /// Frees what a frame is drawn with and the next one makes again: the scene, the target of
+    /// half resolution and the backdrops of glass, each as large as the window. Images and glyphs
+    /// stay. The next frame is drawn in full.
+    pub fn release_targets(&mut self) {
+        self.targets = None;
+        self.spare_since = None;
+        self.damage.valid = false;
+        // No frame comes that would let the GPU free them.
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn write_texture(
         &self,
