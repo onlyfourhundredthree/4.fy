@@ -853,8 +853,6 @@
  "Starting the Jam…": "Jam başlatılıyor…",
  "End Jam": "Jam'i bitir",
  "Others join with this code": "Diğerleri bu kodla katılır",
- "Copy code": "Kodu kopyala",
- "Invite code copied": "Davet kodu kopyalandı",
  "The Jam shares what plays on this computer": "Jam, bu bilgisayarda çalanı paylaşır",
  "Joining the Jam…": "Jam'e katılınıyor…",
  "Leave": "Ayrıl",
@@ -868,5 +866,8 @@
  "{name}’s Jam": "Jam: {name}",
  "Listen along": "Birlikte dinle",
  "Songs from your computer can’t be shared in a Jam": "Bilgisayarınızdaki şarkılar Jam'de paylaşılamaz",
- "Sent to the Jam queue": "Jam sırasına gönderildi"
+ "Sent to the Jam queue": "Jam sırasına gönderildi",
+ "Invite link copied": "Davet bağlantısı kopyalandı",
+ "Leave this Jam to join another": "Başka bir Jam'e katılmak için bu Jam'den ayrılın",
+ "Press Join to listen along": "Birlikte dinlemek için Katıl'a basın"
 }

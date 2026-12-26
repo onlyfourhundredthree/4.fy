@@ -853,8 +853,6 @@
  "Starting the Jam…": "Uruchamianie Jamu…",
  "End Jam": "Zakończ Jam",
  "Others join with this code": "Inni dołączają za pomocą tego kodu",
- "Copy code": "Kopiuj kod",
- "Invite code copied": "Skopiowano kod zaproszenia",
  "The Jam shares what plays on this computer": "Jam udostępnia to, co gra na tym komputerze",
  "Joining the Jam…": "Dołączanie do Jamu…",
  "Leave": "Opuść",
@@ -868,5 +866,8 @@
  "{name}’s Jam": "Jam: {name}",
  "Listen along": "Słuchaj razem",
  "Songs from your computer can’t be shared in a Jam": "Utworów z komputera nie można udostępniać w Jamie",
- "Sent to the Jam queue": "Wysłano do kolejki Jamu"
+ "Sent to the Jam queue": "Wysłano do kolejki Jamu",
+ "Invite link copied": "Skopiowano link z zaproszeniem",
+ "Leave this Jam to join another": "Opuść ten Jam, aby dołączyć do innego",
+ "Press Join to listen along": "Naciśnij Dołącz, aby słuchać razem"
 }

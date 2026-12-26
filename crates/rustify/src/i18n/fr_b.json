@@ -852,8 +852,6 @@
  "Starting the Jam…": "Lancement de la Jam…",
  "End Jam": "Terminer la Jam",
  "Others join with this code": "Les autres la rejoignent avec ce code",
- "Copy code": "Copier le code",
- "Invite code copied": "Code d’invitation copié",
  "The Jam shares what plays on this computer": "La Jam partage ce qui est lu sur cet ordinateur",
  "Joining the Jam…": "Connexion à la Jam…",
  "Leave": "Quitter",
@@ -867,5 +865,8 @@
  "{name}’s Jam": "Jam de {name}",
  "Listen along": "Écouter ensemble",
  "Songs from your computer can’t be shared in a Jam": "Les titres de votre ordinateur ne peuvent pas être partagés dans une Jam",
- "Sent to the Jam queue": "Envoyé à la file d’attente de la Jam"
+ "Sent to the Jam queue": "Envoyé à la file d’attente de la Jam",
+ "Invite link copied": "Lien d’invitation copié",
+ "Leave this Jam to join another": "Quittez cette Jam pour en rejoindre une autre",
+ "Press Join to listen along": "Appuyez sur Rejoindre pour écouter ensemble"
 }

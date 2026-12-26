@@ -736,9 +736,11 @@ fn run_app() -> Result<(), String> {
     if let Some(result) = setup::startup() {
         return result;
     }
-    let handoff = std::env::args_os()
-        .skip(1)
-        .any(|arg| arg.to_str() == Some("--replace-instance"));
+    let link = instance::link_arg(std::env::args_os().skip(1));
+    let handoff = link.is_none()
+        && std::env::args_os()
+            .skip(1)
+            .any(|arg| arg.to_str() == Some("--replace-instance"));
     #[cfg(windows)]
     rustify_core::time_zone::set_platform_lookup(native::time_zone);
     #[cfg(windows)]
@@ -753,8 +755,19 @@ fn run_app() -> Result<(), String> {
     #[cfg(not(windows))]
     let background = false;
     let instance = match instance::acquire(handoff, background) {
-        instance::Start::First(guard) => guard,
-        instance::Start::Existing => return Ok(()),
+        instance::Start::First(guard) => {
+            if let Some(link) = link {
+                instance::keep_link(link)
+            }
+            guard
+        }
+        instance::Start::Existing => {
+            #[cfg(windows)]
+            if let Some(link) = &link {
+                instance::hand_over(link)
+            }
+            return Ok(());
+        }
     };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)

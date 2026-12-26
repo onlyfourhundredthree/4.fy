@@ -21,8 +21,31 @@ impl Desk {
         self.jam.as_ref().filter(|j| !j.is_host())
     }
 
+    /// An invite that came in a link waits on the card. Joining tells the host where this computer
+    /// is, so a link does not do it without a press of Join.
+    fn jam_link(&mut self, ctx: &mut Context, link: &str) {
+        let Some(id) = jam::parse_invite(link) else {
+            return ctx.toast(Some(Icon::Warning), tr("That isn’t an invite code"));
+        };
+        let code = jam::code(id);
+        if self.v.pane != Pane::Connect {
+            self.flip(Pane::Connect)
+        }
+        match &self.jam {
+            Some(j) if j.code.as_deref() == Some(code.as_str()) => {}
+            Some(_) => ctx.toast(Some(Icon::Connect), tr("Leave this Jam to join another")),
+            None => {
+                self.v.jam_invite = code;
+                ctx.toast(Some(Icon::Connect), tr("Press Join to listen along"))
+            }
+        }
+    }
+
     /// Takes in what the Jam says, and keeps a guest at the song of the host.
     pub fn pump_jam(&mut self, ctx: &mut Context) {
+        if let Some(link) = instance::take_link() {
+            self.jam_link(ctx, &link)
+        }
         let Some(jam) = self.jam.as_mut() else { return };
         let mut asks = Vec::new();
         let mut end = None;
@@ -202,9 +225,10 @@ impl Desk {
         ui.painter().fill(field, 12., Color::white(0.06));
         text(ui, sub(field, 12., 0., w - 24., 36.), &code, 13., Weight::Medium, WHITE);
         let half = (w - 8.) * 0.5;
-        if pill(ui, "jam-copy", sub(card, 14., 108., half, 36.), tr("Copy code"), Some(Icon::Copy), false) {
-            ui.ctx.copy_text(code.clone());
-            ui.ctx.toast(Some(Icon::Copy), tr("Invite code copied"));
+        // The link also goes in the field of the others, and opens Fourify where it can be clicked.
+        if pill(ui, "jam-copy", sub(card, 14., 108., half, 36.), tr("Copy link"), Some(Icon::Copy), false) {
+            ui.ctx.copy_text(jam::link(&code));
+            ui.ctx.toast(Some(Icon::Copy), tr("Invite link copied"));
         }
         let end = Self::jam_end(ui, "jam-end", sub(card, 22. + half, 108., half, 36.), tr("End Jam"));
         Self::jam_members(ui, card, 152., &names);

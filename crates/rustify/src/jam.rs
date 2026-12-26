@@ -56,6 +56,11 @@ pub fn code(id: EndpointId) -> String {
     data_encoding::BASE32_NOPAD.encode(id.as_bytes()).to_ascii_lowercase()
 }
 
+/// The link that opens Fourify at an invite.
+pub fn link(code: &str) -> String {
+    format!("{LINK}{code}")
+}
+
 /// Reads an invite code, with or without its link around it. Spaces and line breaks from a
 /// message it was copied out of do not matter.
 pub fn parse_invite(s: &str) -> Option<EndpointId> {
@@ -945,6 +950,8 @@ mod tests {
         assert_eq!(c.len(), 52);
         assert!(c.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()));
         assert_eq!(parse_invite(&c), Some(id));
+        assert_eq!(link(&c), format!("fourify://jam/{c}"));
+        assert_eq!(parse_invite(&link(&c)), Some(id), "the link Fourify copies");
         assert_eq!(parse_invite(&format!("  FOURIFY://JAM/{}/ ", c.to_uppercase())), Some(id));
         assert_eq!(parse_invite(&format!("{}\n{}", &c[..20], &c[20..])), Some(id), "a line break from a message");
         assert_eq!(parse_invite(&id.to_string()), Some(id), "the long form");

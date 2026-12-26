@@ -34,7 +34,7 @@ Fourify yalnızca kurulduğu yerden çalışır; kurulumsuz (portable) kullanım
 - Medya tuşları, kulaklık kontrolleri ve sistem tepsisi
 - Spotify Connect (beta) ile telefondan kontrol ve cihaz değiştirme
 - İsteğe bağlı YouTube Music: hesapsız arama, listeler, albümler ve çalma ([yt-dlp](https://github.com/yt-dlp/yt-dlp) ile; Ayarlar'da Spotify Connect'in altında)
-- Jam: diğer Fourify kullanıcılarıyla aynı şarkıyı aynı anda dinleme, davet koduyla ve sunucusuz ([iroh](https://github.com/n0-computer/iroh) ile; cihazlar panelinde)
+- Jam: diğer Fourify kullanıcılarıyla aynı şarkıyı aynı anda dinleme, davet koduyla ya da `fourify://jam/...` linkiyle ve sunucusuz ([iroh](https://github.com/n0-computer/iroh) ile; cihazlar panelinde)
 - Tek kopya: Fourify'ı yeniden açmak, açık pencereyi öne getirir
 
 ## Discord
@@ -68,7 +68,7 @@ Giriş bilgileri ve ayarlar yalnızca bu bilgisayarda, `%LOCALAPPDATA%\fourify` 
 
 YouTube Music açılırsa Fourify, yt-dlp'yi GitHub'dan indirip `%LOCALAPPDATA%\fourify\yt-dlp` klasörüne koyar. YouTube'a hesap bilgisi gönderilmez. YouTube Music resmî bir API sunmadığı için bu özellik her an çalışmaz hâle gelebilir.
 
-Jam sürerken Fourify'lar birbirine doğrudan ya da n0'ın genel relay sunucuları üzerinden, uçtan uca şifreli bağlanır. Karşıya yalnızca adınız (Spotify profil adı), çalan şarkı ve konumu, sıraya eklemek istediğiniz şarkılar gider. Doğrudan bağlantıda Jam'dekiler birbirinin IP adresini görebilir; kodu yalnızca tanıdıklarınızla paylaşın.
+Jam sürerken Fourify'lar birbirine doğrudan ya da n0'ın genel relay sunucuları üzerinden, uçtan uca şifreli bağlanır. Karşıya yalnızca adınız (Spotify profil adı), çalan şarkı ve konumu, sıraya eklemek istediğiniz şarkılar gider. Doğrudan bağlantıda Jam'dekiler birbirinin IP adresini görebilir; kodu yalnızca tanıdıklarınızla paylaşın. Bir davet linki Fourify'ı açar ama Jam'e kendiliğinden katılmaz; katılmak için "Katıl"a basmanız gerekir. Kurulu Fourify, `fourify://` linklerini açabilmek için `HKCU\Software\Classes\fourify` kaydını tutar; kaldırınca silinir.
 
 ## Sınırlamalar
 

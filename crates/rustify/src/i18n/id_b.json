@@ -860,8 +860,6 @@
  "Starting the Jam…": "Memulai Jam…",
  "End Jam": "Akhiri Jam",
  "Others join with this code": "Orang lain bergabung dengan kode ini",
- "Copy code": "Salin kode",
- "Invite code copied": "Kode undangan disalin",
  "The Jam shares what plays on this computer": "Jam membagikan apa yang diputar di komputer ini",
  "Joining the Jam…": "Bergabung ke Jam…",
  "Leave": "Keluar",
@@ -875,5 +873,8 @@
  "{name}’s Jam": "Jam {name}",
  "Listen along": "Dengarkan bersama",
  "Songs from your computer can’t be shared in a Jam": "Lagu dari komputer Anda tidak dapat dibagikan di Jam",
- "Sent to the Jam queue": "Dikirim ke antrean Jam"
+ "Sent to the Jam queue": "Dikirim ke antrean Jam",
+ "Invite link copied": "Tautan undangan disalin",
+ "Leave this Jam to join another": "Keluar dari Jam ini untuk bergabung ke Jam lain",
+ "Press Join to listen along": "Tekan Gabung untuk mendengarkan bersama"
 }

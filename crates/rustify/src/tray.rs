@@ -861,7 +861,7 @@ mod imp {
                     PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, SendMessageW,
                     SetForegroundWindow, SetTimer, TrackPopupMenu, HICON, ICON_SMALL, IDI_APPLICATION,
                     MF_SEPARATOR, MF_STRING, SMTO_ABORTIFHUNG, TPM_BOTTOMALIGN, TPM_RETURNCMD,
-                    TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND, WM_GETICON, WM_LBUTTONDBLCLK,
+                    TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_GETICON, WM_LBUTTONDBLCLK,
                     WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP, WM_TIMER,
                 },
             },
@@ -1082,6 +1082,11 @@ mod imp {
             return LRESULT(0);
         }
         if msg == SHOW && !EXITING.load(Ordering::Relaxed) {
+            show_window(window.0 as isize);
+            return LRESULT(1);
+        }
+        // A link that started another copy.
+        if msg == WM_COPYDATA && !EXITING.load(Ordering::Relaxed) && crate::instance::receive(lp.0) {
             show_window(window.0 as isize);
             return LRESULT(1);
         }

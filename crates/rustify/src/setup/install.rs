@@ -14,6 +14,8 @@ use windows::{
 use windows_registry::{Transaction, CURRENT_USER};
 
 const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Fourify";
+/// Windows opens `fourify://` links, invites to a Jam among them, with what is noted here.
+const LINKS: &str = r"Software\Classes\fourify";
 /// Whether Setup created the folder. One that was there before stays after an uninstall.
 const OWN_FOLDER: &str = "CreatedFolder";
 /// Must stay exactly 16 bytes; the release workflow appends the same text.
@@ -104,6 +106,8 @@ pub fn sync_version(exe: &Path) -> bool {
     if !installed(exe) {
         return false;
     }
+    // Updates do not run Setup, so the installed copy takes the links when it starts.
+    let _ = sync_links(LINKS, exe);
     if let Ok(key) = CURRENT_USER.options().read().write().open(KEY) {
         if key.get_string("DisplayVersion").ok().as_deref() != Some(CURRENT_VERSION) {
             let _ = key.set_string("DisplayVersion", CURRENT_VERSION);
@@ -113,6 +117,38 @@ pub fn sync_version(exe: &Path) -> bool {
         }
     }
     true
+}
+
+/// What Windows runs for a link. The link comes last, and the player takes nothing else from such
+/// a start, so a link that breaks out of its quotes cannot pass options.
+fn link_command(exe: &Path) -> String {
+    format!("\"{}\" --link \"%1\"", exe.display())
+}
+
+fn link_target_of(key: &str) -> Option<String> {
+    CURRENT_USER.open(format!(r"{key}\shell\open\command")).and_then(|k| k.get_string("")).ok()
+}
+
+/// Lets `fourify://` links open `exe`.
+fn sync_links(key: &str, exe: &Path) -> Result<()> {
+    let command = link_command(exe);
+    if link_target_of(key).as_deref() == Some(command.as_str()) {
+        return Ok(());
+    }
+    let links = CURRENT_USER.create(key)?;
+    links.set_string("", "URL:Fourify")?;
+    links.set_string("URL Protocol", "")?;
+    links.create("DefaultIcon")?.set_string("", format!("\"{}\",0", exe.display()))?;
+    // Last: until it is there, the next start tries again.
+    links.create(r"shell\open\command")?.set_string("", command)?;
+    Ok(())
+}
+
+/// Takes the links back, unless they open another copy by now.
+fn clear_links(key: &str, exe: &Path) {
+    if link_target_of(key).is_some_and(|c| c == link_command(exe)) {
+        let _ = CURRENT_USER.remove_tree(key);
+    }
 }
 
 struct Apartment;
@@ -401,6 +437,7 @@ fn remove_installed() -> Result<()> {
     }
     // Only now, as nothing is taken back any more. Windows passes over an entry without a program.
     let _ = crate::autostart::clear_for(&exe);
+    clear_links(LINKS, &exe);
     for path in std::iter::once(&locations.menu).chain(locations.desktop.iter()) {
         let _ = shortcut(path, &exe, false);
     }
@@ -425,6 +462,35 @@ mod tests {
             Ok(())
         })();
         let _ = fs::remove_file(&path);
+        result
+    }
+
+    #[test]
+    fn links_open_the_installed_copy_until_it_is_removed() -> Result<()> {
+        // Not under Classes: Windows must not take it for a real link.
+        let key = format!(r"Software\RustifyTest-{}\fourify", uuid::Uuid::new_v4());
+        let exe = Path::new(r"C:\Users\a\AppData\Local\Programs\Fourify\Fourify.exe");
+        let other = Path::new(r"D:\Fourify\Fourify.exe");
+        let result = (|| -> Result<()> {
+            sync_links(&key, exe)?;
+            let links = CURRENT_USER.open(&key)?;
+            assert_eq!(links.get_string("")?, "URL:Fourify");
+            assert_eq!(links.get_string("URL Protocol")?, "");
+            assert_eq!(
+                link_target_of(&key).as_deref(),
+                Some(r#""C:\Users\a\AppData\Local\Programs\Fourify\Fourify.exe" --link "%1""#)
+            );
+            drop(links);
+            sync_links(&key, exe)?;
+            clear_links(&key, other);
+            assert!(CURRENT_USER.open(&key).is_ok(), "they open another copy");
+            sync_links(&key, other)?;
+            assert_eq!(link_target_of(&key), Some(link_command(other)));
+            clear_links(&key, other);
+            assert!(CURRENT_USER.open(&key).is_err());
+            Ok(())
+        })();
+        let _ = CURRENT_USER.remove_tree(key.trim_end_matches(r"\fourify"));
         result
     }
 

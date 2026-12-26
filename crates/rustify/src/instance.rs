@@ -15,8 +15,33 @@ fn player_file(path: &std::path::Path) -> bool {
 }
 
 #[cfg(windows)]
-pub use imp::{close_running, mark};
+pub use imp::{close_running, hand_over, mark, receive};
 pub use imp::Guard;
+
+/// Longer is no link of ours.
+const LINK_LEN: usize = 256;
+
+/// Windows starts Fourify as `Fourify.exe --link <link>` for a `fourify://` link. Gives the link of
+/// such a start. It takes no other options, whatever else is on the line.
+pub fn link_arg(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<String> {
+    if args.next()? != "--link" {
+        return None;
+    }
+    let link = args.next().and_then(|a| a.into_string().ok()).unwrap_or_default();
+    Some(link.chars().take(LINK_LEN).collect())
+}
+
+/// A link this copy was given, until the window takes it.
+static LINK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn keep_link(link: String) {
+    *LINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(link);
+    crate::tray::wake();
+}
+
+pub fn take_link() -> Option<String> {
+    LINK.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
 
 pub enum Start {
     First(Guard),
@@ -62,6 +87,7 @@ mod imp {
                 CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM,
                 WAIT_TIMEOUT, WPARAM,
             },
+            System::DataExchange::COPYDATASTRUCT,
             System::Threading::{
                 AttachThreadInput, CreateMutexW, GetCurrentThreadId, OpenProcess,
                 QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
@@ -71,8 +97,8 @@ mod imp {
             UI::WindowsAndMessaging::{
                 BringWindowToTop, EnumWindows, GetForegroundWindow, GetPropW, GetWindowTextW,
                 GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
-                SetForegroundWindow, SetPropW, ShowWindow, SwitchToThisWindow, SW_RESTORE, SW_SHOW,
-                WM_CLOSE,
+                SendMessageTimeoutW, SetForegroundWindow, SetPropW, ShowWindow,
+                SwitchToThisWindow, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_COPYDATA,
             },
         },
     };
@@ -172,6 +198,58 @@ mod imp {
 
     pub fn focus_existing() -> bool {
         player_windows(false).into_iter().any(bring_to_front)
+    }
+
+    /// Tells the window of another copy that what it is given is a link.
+    const LINK_DATA: usize = 0x4C4E_4B31;
+
+    /// Gives a link to the open copy. Its window may not be there yet, so it is asked for a while.
+    pub fn hand_over(link: &str) {
+        let data = COPYDATASTRUCT {
+            dwData: LINK_DATA,
+            cbData: link.len() as u32,
+            lpData: link.as_ptr() as *mut _,
+        };
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            for hwnd in player_windows(false) {
+                let mut taken = 0;
+                unsafe {
+                    SendMessageTimeoutW(
+                        hwnd,
+                        WM_COPYDATA,
+                        WPARAM(0),
+                        LPARAM(&data as *const COPYDATASTRUCT as isize),
+                        SMTO_ABORTIFHUNG,
+                        1000,
+                        Some(&mut taken),
+                    );
+                }
+                if taken == 1 {
+                    return;
+                }
+            }
+            if Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Keeps the link another copy gave, and tells whether it was one.
+    ///
+    /// # Safety
+    /// `lp` is that of a `WM_COPYDATA` the window is handling.
+    pub unsafe fn receive(lp: isize) -> bool {
+        let data = &*(lp as *const COPYDATASTRUCT);
+        let len = data.cbData as usize;
+        if data.dwData != LINK_DATA || len > 4 * super::LINK_LEN || len > 0 && data.lpData.is_null() {
+            return false;
+        }
+        let bytes = if len == 0 { &[][..] } else { std::slice::from_raw_parts(data.lpData as *const u8, len) };
+        let Ok(link) = std::str::from_utf8(bytes) else { return false };
+        super::keep_link(link.chars().take(super::LINK_LEN).collect());
+        true
     }
 
     fn bring_to_front(hwnd: HWND) -> bool {
@@ -420,8 +498,20 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    use super::player_file;
+    use super::{link_arg, player_file};
     use std::path::Path;
+
+    #[test]
+    fn a_link_start_takes_nothing_else() {
+        let args = |a: &[&str]| a.iter().map(std::ffi::OsString::from).collect::<Vec<_>>().into_iter();
+        assert_eq!(link_arg(args(&["--link", "fourify://jam/abc/"])).as_deref(), Some("fourify://jam/abc/"));
+        // What a link that broke out of its quotes would pass.
+        assert_eq!(link_arg(args(&["--link", "fourify://jam/x", "--replace-instance"])).as_deref(), Some("fourify://jam/x"));
+        assert_eq!(link_arg(args(&["--link"])).as_deref(), Some(""));
+        assert_eq!(link_arg(args(&["--autostart", "--link", "fourify://jam/x"])), None);
+        assert_eq!(link_arg(args(&[])), None);
+        assert_eq!(link_arg(args(&["--link", &"a".repeat(1000)])).map(|l| l.len()), Some(256));
+    }
 
     #[test]
     fn only_rustify_programs_count_as_the_player() {
