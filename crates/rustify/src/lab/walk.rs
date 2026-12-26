@@ -688,30 +688,16 @@ async fn lyrics_are_sung() {
         let uri = w.desk().audio.now_playing.as_ref().unwrap().uri.clone();
         w.desk().pages.insert(Route::Lyrics(uri.clone()), Arc::new(sung_page()));
         w.desk().extra.lyric_mode = LyricMode::Fill;
-        (w.desk().extra.no_furigana, w.desk().extra.lyric_latin) = (false, false);
         w.desk().v.pane = if skin == Skin::Spotify { Pane::Lyrics } else { Pane::None };
         w.desk().v.expanded = skin == Skin::Glass;
         w.desk().v.stage.mode = 1;
         w.wait().await;
         w.wait().await;
-        let read = w.desk().v.readings[&uri].clone().expect("readings");
-        assert_eq!(read[1].ruby.len(), 4);
-        w.desk().player.seek_ms(12_900);
-        w.wait().await;
-        w.save(&format!("ly-{tag}-0-furigana"));
-        w.click("Romanization");
-        assert!(w.desk().extra.lyric_latin && !w.desk().extra.no_furigana);
         for (n, ms) in [2_500, 6_900, 8_600, 10_500, 12_900, 17_600, 22_100, 26_500, 33_000].into_iter().enumerate() {
             w.desk().player.seek_ms(ms);
             w.wait().await;
             w.save(&format!("ly-{tag}-{}-{ms}", n + 1));
         }
-        w.click("Furigana");
-        w.click("Romanization");
-        w.wait().await;
-        assert!(!w.desk().extra.lyric_latin && w.desk().extra.no_furigana);
-        w.save(&format!("ly-{tag}-10-words-only"));
-        w.desk().extra.no_furigana = false
     }
 }
 #[tokio::test(flavor = "multi_thread")]

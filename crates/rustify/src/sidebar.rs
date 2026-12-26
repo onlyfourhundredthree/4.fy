@@ -406,7 +406,7 @@ impl Desk {
             ui.spacing = 0.;
             let w = ui.available_width();
             let a = row(ui, w);
-            self.now_art(ui, a);
+            self.now_cover(ui, a);
             if hit(ui, "show", a, tr("Expand player")).0.clicked() {
                 self.expand_player()
             }

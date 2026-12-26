@@ -4,14 +4,8 @@ use rust_glass::{
     text::TextLayout,
     widgets::scroll::{restore_scroll_offset, scroll_to},
 };
-use rustify_core::readings::{self, LineReading};
 use std::rc::Rc;
 use sung::{look_of, looks, rest, rows, Row};
-
-/// Kana above the words, in em of the line.
-const RUBY: f32 = 0.42;
-/// Lines are this much further apart where kana stand between them.
-const RUBY_LEADING: f32 = 1.5;
 
 /// The player tells its position 40 times a second, which light that moves over a letter shows.
 /// This goes on evenly in between.
@@ -29,36 +23,11 @@ fn steady(shown: f64, passed: f64, told: f64) -> f64 {
     if off.abs() > 250. { told } else { (shown + passed + off * 0.12).max(shown) }
 }
 
-/// A line with what stands above and below it.
-struct Stack {
-    main: Rc<TextLayout>,
-    /// Where what stands below begins.
-    base: f32,
-    /// First and last byte, where it goes, and the kana.
-    ruby: Vec<(usize, usize, Vec2, Rc<TextLayout>)>,
-    latin: Option<Rc<TextLayout>>,
-    height: f32,
-}
-impl Stack {
-    fn new(ui: &mut Ui, words: &str, reading: Option<&LineReading>, show: [bool; 2], style: &TextStyle) -> Self {
-        let size = style.size;
-        let kana = reading.map_or(&[][..], |r| if show[0] { &r.ruby } else { &[] });
-        let main = ui.layout_text(words, &if kana.is_empty() { *style } else { style.leading(RUBY_LEADING) });
-        let small = TextStyle::new(size * RUBY).weight(Weight::Bold);
-        let mut ruby = Vec::with_capacity(kana.len());
-        for r in kana {
-            let Some((a, b)) = main.span(r.start, r.end) else { continue };
-            let l = ui.layout_text(&r.text, &small);
-            let (_, top, height) = main.caret(r.start);
-            ruby.push((r.start, r.end, vec2((a + b - l.size.x) * 0.5, top + height * 0.5 - size * 0.46 - l.size.y), l))
-        }
-        let below = TextStyle { size: (size * 0.52).max(12.), weight: Weight::Semibold, ..*style };
-        let latin = reading.filter(|r| show[1] && !r.roman.is_empty()).map(|r| ui.layout_text(&r.roman, &below));
-        // The last line has no kana below it that need room.
-        let base = main.size.y.max(size) - if ruby.is_empty() { 0. } else { size * 0.24 };
-        let height = base + latin.as_ref().map_or(0., |l| l.size.y);
-        Self { main, base, ruby, latin, height }
-    }
+/// A line laid out, and how high it stands.
+fn laid_line(ui: &mut Ui, words: &str, style: &TextStyle) -> (Rc<TextLayout>, f32) {
+    let main = ui.layout_text(words, style);
+    let height = main.size.y.max(style.size);
+    (main, height)
 }
 
 /// Three dots that light up one after the other until the singing goes on.
@@ -73,59 +42,14 @@ fn dots(ui: &mut Ui, at: Vec2, size: f32, part: f32, shown: f32, dim: Color, sti
     }
 }
 
-/// A quiet switch below the lyrics.
-fn chip(ui: &mut Ui, key: &str, a: Rect, label: &str, on: bool) -> bool {
-    let (r, h) = hit(ui, key, a, label);
-    let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP).clamp(0., 1.);
-    let gel = PressEffect::update(ui.ctx, &r, 1.);
-    let corner = button_corner(gel.rect.height());
-    let mut p = ui.painter();
-    p.fill(gel.rect, corner, Color::white(0.08 + 0.07 * h + 0.17 * t));
-    touch_light(&mut p, &gel, corner, 0.2);
-    button_words(ui, a.expand2(vec2(4., 0.)), &gel, label, None, 12., Weight::Semibold, Color::white(0.62 + 0.38 * h.max(t)));
-    r.clicked()
-}
-
 impl Desk {
-    /// How the lines of a song are read, once that is worked out.
-    fn readings(&mut self, uri: &str, l: &lyrics::Lyrics) -> Option<Arc<Vec<LineReading>>> {
-        let (furigana, latin) = readings::wanted(l.lines.iter().map(|l| l.words.as_str()));
-        if !(furigana && !self.extra.no_furigana || latin && self.extra.lyric_latin) {
-            return None;
-        }
-        if let Some(found) = self.v.readings.get(uri) {
-            return found.clone();
-        }
-        if self.v.readings.len() >= 60 {
-            self.v.readings.clear()
-        }
-        self.v.readings.insert(uri.to_owned(), None);
-        self.jobs.readings(uri.to_owned(), l.lines.iter().map(|l| l.words.clone()).collect());
-        None
-    }
-    /// Who wrote the lyrics down, and how they can be read.
+    /// Who wrote the lyrics down.
     fn verse_foot(&mut self, ui: &mut Ui, a: Rect, l: &lyrics::Lyrics, flat: bool) {
         let provider = l.provider_display_name.as_deref().or(l.provider.as_deref()).unwrap_or(tr("Lyrics"));
-        let (furigana, latin) = readings::wanted(l.lines.iter().map(|l| l.words.as_str()));
-        let chips = [(furigana, tr("Furigana"), &mut self.extra.no_furigana, false), (latin, tr("Romanization"), &mut self.extra.lyric_latin, true)];
-        let chips: Vec<_> = chips.into_iter().filter(|c| c.0).map(|c| (c.1, ui.ctx.measure(c.1, 12., Weight::Semibold).x + 20., c.2, c.3)).collect();
-        let taken = chips.iter().map(|c| c.1 + 6.).sum::<f32>();
         let (size, color) = if flat { (13., Color::white(0.7)) } else { (12., MUTED) };
-        let wide = (ui.ctx.measure(provider, size, Weight::Medium).x + 2.).min((a.width() - taken - 12.).max(0.));
-        let mut x = if flat { 6. } else { (a.width() - wide - taken) * 0.5 };
+        let wide = (ui.ctx.measure(provider, size, Weight::Medium).x + 2.).min((a.width() - 12.).max(0.));
+        let x = if flat { 6. } else { (a.width() - wide) * 0.5 };
         text(ui, sub(a, x, 0., wide, a.height()), provider, size, Weight::Medium, color);
-        x = if flat { a.width() - taken } else { x + wide };
-        let mut pressed = false;
-        for (label, w, flag, on) in chips {
-            if chip(ui, label, sub(a, x + 6., a.height() * 0.5 - 12., w, 24.), label, *flag == on) {
-                *flag ^= true;
-                pressed = true
-            }
-            x += w + 6.
-        }
-        if pressed {
-            self.save()
-        }
     }
     pub fn verse(&mut self, ui: &mut Ui, a: Rect, song: &Track, pos: u64, big: bool) {
         let key = Route::Lyrics(song.uri.clone());
@@ -153,8 +77,6 @@ impl Desk {
             }
             return;
         };
-        let found = self.readings(&song.uri, l);
-        let show = [!self.extra.no_furigana, self.extra.lyric_latin];
         let synced = l.sync_type != "UNSYNCED";
         let playing = self.audio.is_playing();
         let width = a.width().min(1380.);
@@ -182,18 +104,17 @@ impl Desk {
         let b = rect(a.center().x - width * 0.5, a.top(), width, a.height() - 34.);
         let done = ui.in_rect(("verse", &song.uri, big), b, |ui| {
             let now = clock(ui, pos, playing).saturating_add_signed(self.extra.offset as i64);
-            let source = (Arc::as_ptr(page.as_ref().unwrap()) as usize, found.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize));
-            let id = ui.make_id(("metric", wrap.to_bits(), size.to_bits(), source, show, song.duration_ms));
+            let source = Arc::as_ptr(page.as_ref().unwrap()) as usize;
+            let id = ui.make_id(("metric", wrap.to_bits(), size.to_bits(), source, song.duration_ms));
             let pad = size * 0.78;
             let voice_gap = size * 0.24;
-            let reading = |i: usize| found.as_ref().and_then(|r| r.get(i));
             // The rows and how high they are while they are shown.
             let laid: Rc<Vec<(Row, f32)>> = ui.ctx.try_get(id).unwrap_or_else(|| {
                 let height = |r: &Row| match r.line {
                     Some(i) => {
-                        let mut h = Stack::new(ui, &l.lines[i].words, reading(i), show, &style).height;
+                        let mut h = laid_line(ui, &l.lines[i].words, &style).1;
                         for (j, _) in &r.also {
-                            h += voice_gap + Stack::new(ui, &l.lines[*j].words, reading(*j), show, &small_style).height;
+                            h += voice_gap + laid_line(ui, &l.lines[*j].words, &small_style).1;
                         }
                         h
                     }
@@ -291,8 +212,7 @@ impl Desk {
                     let mut voice_y = r.top() + pad * 0.5;
                     for (j, vwords, vstyle) in voices {
                         let text = &l.lines[j].words;
-                        let stack = Stack::new(ui, text, reading(j), show, vstyle);
-                        let Stack { main, base, ruby, latin, height } = stack;
+                        let (main, height) = laid_line(ui, text, vstyle);
                         let vr = rect(r.left(), voice_y, r.width(), height);
                         voice_y += height + voice_gap;
                         let (response, h) = hit(ui, j, vr, text);
@@ -330,28 +250,11 @@ impl Desk {
                                 }
                             }
                             ui.painter().text_sung(at, &main, [dim, bright], scale, origin, |byte| look_of(&looks, byte));
-                            for (start, end, to, kana) in &ruby {
-                                // Kana go with the kanji they stand over.
-                                let word = &text[*start..*end];
-                                let count = word.chars().count();
-                                let below = |byte: usize| {
-                                    let x = kana.span(byte, byte + 1).map_or(0., |s| (s.0 + s.1) * 0.5 / kana.size.x.max(1.));
-                                    let n = ((x * count as f32) as usize).min(count - 1);
-                                    start + word.char_indices().nth(n).map_or(0, |c| c.0)
-                                };
-                                ui.painter().text_sung(at + *to, kana, [dim, bright], scale, origin, |byte| look_of(&looks, below(byte)).beside(to.x, RUBY))
-                            }
                             if let Some(ms) = rest(vwords, now).filter(|_| on) {
                                 wake(ms)
                             }
                         } else {
                             ui.painter().text_scaled(at, &main, bright, scale, origin);
-                            for (_, _, to, kana) in &ruby {
-                                ui.painter().text_scaled(at + *to, kana, bright, scale, origin)
-                            }
-                        }
-                        if let Some(l) = &latin {
-                            ui.painter().text_scaled(vec2(left(l), at.y + base), l, dim.lerp(WHITE, lit).fade(0.72), scale, origin)
                         }
                     }
                 }

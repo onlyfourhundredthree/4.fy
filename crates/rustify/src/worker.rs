@@ -1,7 +1,6 @@
 //! Network and blocking work live outside the render loop. Each signed-in
 //! session owns a separate channel, so a late reply cannot reach a new account.
 use super::*;
-use native::decode_canvas;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub enum DownloadOutcome {
@@ -32,8 +31,6 @@ pub enum Event {
     /// when the bytes came from a local/disk cache and should show without a fade.
     Art(String, Result<(u32, u32, Vec<u8>, u32, Vec<u8>), bool>, bool),
     SearchMore(Route, SearchGroup, u64, Result<SearchData, &'static str>),
-    Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
-    Movie(String, u64, crate::canvas_frame::Frames),
     History(Option<Vec<RecentItem>>),
     Changed(Result<Option<String>, &'static str>),
     Picked(Option<String>),
@@ -46,7 +43,6 @@ pub enum Event {
     Radio(String, String, u64, Result<Vec<Track>, &'static str>),
     LibraryFolder(String, u64, Result<Vec<LibraryItem>, &'static str>),
     Credits(String, Result<TrackCredits, &'static str>),
-    Readings(String, Vec<rustify_core::readings::LineReading>),
     ConnectTracks(Vec<String>, Vec<Track>),
     DownloadProgress(String, String, usize, usize),
     DownloadDone(String, DownloadOutcome),
@@ -517,10 +513,6 @@ impl Jobs {
             j.send(Event::LibraryFolder(folder, request, result));
         });
     }
-    pub fn readings(&self, uri: String, lines: Vec<String>) {
-        let j = self.clone();
-        tokio::task::spawn_blocking(move || j.send(Event::Readings(uri, rustify_core::readings::read(&lines))));
-    }
     /// Gets yt-dlp ready before the first song of YouTube Music, so that the song does not wait
     /// for the download. Settings shows how it went.
     pub fn youtube_ready(&self) {
@@ -572,36 +564,6 @@ impl Jobs {
             }
             j.send(Event::ConnectTracks(uris, out));
         });
-    }
-    pub fn canvas_meta(&self, u: String, token: u64) -> tokio::task::JoinHandle<()> {
-        let j = self.clone();
-        tokio::spawn(async move {
-            let pf = Pathfinder::new(j.api.clone());
-            let result = canvas::load_canvas(&pf, &u).await.map_err(|_| ());
-            j.send(Event::Canvas(u, token, result));
-        })
-    }
-    pub fn movie(
-        &self,
-        u: String,
-        info: canvas::CanvasInfo,
-        token: u64,
-    ) -> tokio::task::JoinHandle<()> {
-        let j = self.clone();
-        tokio::spawn(async move {
-            let frames = async {
-                let bytes = canvas::download_canvas(&j.api, &info).await.ok()?;
-                if bytes.len() > 24 * 1024 * 1024 {
-                    return None;
-                }
-                tokio::task::spawn_blocking(move || decode_canvas(bytes))
-                    .await
-                    .ok()?
-            }
-            .await
-            .unwrap_or_default();
-            j.send(Event::Movie(u, token, frames));
-        })
     }
     pub fn download_playlist(
         &self,
@@ -858,12 +820,6 @@ fn download_error(e: &SpotifyError) -> String {
         tr("Couldn't download this playlist. Check your connection and try again.").into()
     }
 }
-
-// Only short public Canvas clips. No audio, network protocols or persistent files.
-// Native NV12 uploads reuse one GPU texture for the whole loop.
-pub const VW: u32 = 288;
-pub const VH: u32 = 512;
-pub const FPS: f64 = 20.;
 
 #[cfg(test)]
 mod tests {

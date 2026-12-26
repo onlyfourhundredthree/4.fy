@@ -10,7 +10,7 @@ Rust Spotify client with a custom `rust-glass` interface.
 ## Workspace map
 
 - `crates/rustify-proto`: GraphQL/protobuf protocol definitions and endpoints.
-- `crates/rustify-core`: auth/session, Spotify clients, catalog, lyrics, canvas, DJ, local files.
+- `crates/rustify-core`: auth/session, Spotify clients, catalog, lyrics, DJ, local files.
 - `crates/rustify-audio`: decoding (Ogg/FLAC/local formats), cpal output, EQ/effects, stream decoder.
 - `crates/rustify-player`: background player service, queue, autoplay, prefetch, PlayPlay fetch/decrypt.
 - `crates/rustify-cli`: CLI diagnostics and live checks.

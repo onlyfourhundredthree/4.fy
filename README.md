@@ -81,4 +81,4 @@ Jam sürerken Fourify'lar birbirine doğrudan ya da n0'ın genel relay sunucular
 
 Fourify, 403 Developer Team tarafından geliştirilir ve MIT lisanslı açık kaynak [Rustify](https://github.com/Davidonchik/rustify) projesine dayanır. MIT lisansı gereği orijinal telif notu [LICENSE](LICENSE) dosyasında korunur.
 
-Program, [SpotiRip-Lossless](https://github.com/mcbabel/SpotiRip-Lossless) projesinin CC BY-NC-SA 4.0 lisanslı PlayPlay kaynaklarını içerir (`crates/rustify-core/src/playplay/data/NOTICE.md`). Şarkı sözü okunuşları IPADIC ve Unihan verilerinden gelir (`crates/rustify-core/src/readings/data/NOTICE.md`). CC BY-NC-SA lisansı nedeniyle Fourify ticari amaçla dağıtılamaz.
+Program, [SpotiRip-Lossless](https://github.com/mcbabel/SpotiRip-Lossless) projesinin CC BY-NC-SA 4.0 lisanslı PlayPlay kaynaklarını içerir (`crates/rustify-core/src/playplay/data/NOTICE.md`). CC BY-NC-SA lisansı nedeniyle Fourify ticari amaçla dağıtılamaz.

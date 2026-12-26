@@ -351,7 +351,6 @@ impl Desk {
             likes: HashSet::new(),
             pending: None,
             art: Art::default(),
-            movie: Default::default(),
             mixer: Default::default(),
             themes: Default::default(),
             updater: Default::default(),
@@ -560,7 +559,6 @@ impl Desk {
         if let Some(p) = self.presence.take() {
             p.clear()
         }
-        self.movie.clear(ctx);
         self.art.clear(ctx);
         self.extra.history.clear();
         if let Ok(b) = serde_json::to_vec(&self.extra) {
@@ -1951,30 +1949,6 @@ impl Desk {
                     }
                 }
                 Event::Art(u, img, cached) => self.art.insert_with(ctx, u, img, cached),
-                Event::Canvas(u, token, result) => {
-                    if self.movie.uri == u
-                        && self.movie.token == token
-                        && self.movie.meta_task.is_some()
-                    {
-                        self.movie.meta_task = None;
-                        match result {
-                            Ok(Some(info)) => self.movie.meta_loaded(info),
-                            Ok(None) => self.movie.meta_missing(),
-                            Err(()) => self.movie.meta_failed(ctx.time),
-                        }
-                    }
-                }
-                Event::Movie(u, token, frames) => {
-                    if self.movie.uri == u && self.movie.token == token && self.movie.task.is_some()
-                    {
-                        self.movie.task = None;
-                        if frames.is_empty() {
-                            self.movie.video_failed(ctx.time);
-                        } else {
-                            self.movie.video_loaded(ctx.time, frames);
-                        }
-                    }
-                }
                 Event::History(searches) => {
                     if let Some(s) = searches {
                         self.v.history_searches = s;
@@ -2058,10 +2032,6 @@ impl Desk {
                             }
                         }
                     }
-                }
-                Event::Readings(uri, found) => {
-                    self.v.readings.insert(uri, Some(Arc::new(found)));
-                    ctx.request_repaint()
                 }
                 Event::Credits(uri, result) => {
                     if self.v.side_credits.0 == uri {
@@ -2148,7 +2118,6 @@ impl Desk {
             }
         }
         self.art.trim(ctx);
-        self.sync_canvas(ctx);
         self.resolve(ctx);
         if self.local.error_serial != self.v.error_serial {
             self.v.error_serial = self.local.error_serial;
@@ -2173,8 +2142,7 @@ impl Desk {
             self.save();
             self.v.saved_at = ctx.time
         }
-        let busy = self.movie.busy()
-            || self.dj.busy()
+        let busy = self.dj.busy()
             || !self.loading.is_empty()
             || !self.v.search_loading.is_empty()
             || self.pending.is_some()
@@ -2192,57 +2160,6 @@ impl Desk {
             420
         };
         ctx.request_repaint_after(Duration::from_millis(delay))
-    }
-    fn sync_canvas(&mut self, ctx: &mut Context) {
-        let uri = self
-            .audio
-            .now_playing
-            .as_ref()
-            .map(|t| t.uri.as_str())
-            .unwrap_or_default();
-        if uri != self.movie.uri {
-            self.movie.clear(ctx);
-            self.movie.uri = uri.to_owned();
-            if !cfg!(windows) || !uri.starts_with("spotify:track:") {
-                self.movie.available = Some(false);
-            }
-        }
-        let can_canvas =
-            cfg!(windows) && uri.starts_with("spotify:track:") && !ctx.software_renderer();
-        let panel = (self.v.pane == Pane::Details || self.v.expanded)
-            && !ctx.software_renderer()
-            && !uri.is_empty();
-        // Look up Canvas metadata as soon as a track starts, so opening Now Playing does not
-        // depend on the first request completing. Failures are retried instead of cached as
-        // "unavailable", which used to last until the next track change.
-        if can_canvas
-            && self.extra.canvas
-            && self.movie.available.is_none()
-            && self.movie.meta_task.is_none()
-            && self.movie.meta_due(ctx.time)
-        {
-            let token = self.movie.next_token();
-            self.movie.meta_task = Some(self.jobs.canvas_meta(uri.to_owned(), token));
-        }
-        let visible = panel && (self.v.pane == Pane::Details || self.v.stage.mode == 0);
-        if !visible || !self.extra.canvas {
-            // Let the closing animation finish and avoid decoding again on a quick reopen.
-            if !self.extra.canvas || ctx.time - self.movie.last_visible > 1. {
-                self.movie.release_video(ctx);
-            }
-            return;
-        }
-        self.movie.last_visible = ctx.time;
-        if self.movie.available == Some(true)
-            && self.movie.frames.is_empty()
-            && self.movie.task.is_none()
-            && self.movie.video_due(ctx.time)
-        {
-            if let Some(info) = self.movie.info.clone() {
-                let token = self.movie.next_token();
-                self.movie.task = Some(self.jobs.movie(uri.to_owned(), info, token));
-            }
-        }
     }
     /// Runs what was pressed in other windows, and takes or frees the keys when the setting changed.
     pub fn pump_hotkeys(&mut self, ctx: &mut Context) {

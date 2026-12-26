@@ -28,9 +28,6 @@ mod stage;
 mod sung;
 mod verse;
 use rust_glass::winit::window::{Fullscreen, Window};
-#[cfg(any(not(windows), test))]
-mod canvas_codec;
-mod canvas_frame;
 mod changes;
 mod library;
 mod menus;
@@ -61,7 +58,7 @@ use i18n::{format_count, format_duration_long, label, subtitle, tf, tr};
 use model::*;
 use rust_glass::{context::HostCommand, input::Key, prelude::*, widgets::press::PressEffect};
 use rustify_core::{
-    actions, canvas,
+    actions,
     catalog::*,
     discord,
     downloads::{canonical_uri, OfflineKind, OfflineManifest, OfflinePlaylist},
@@ -896,7 +893,6 @@ struct Desk {
     likes: HashSet<String>,
     pending: Option<changes::Undo>,
     art: Art,
-    movie: playback::Movie,
     mixer: mixer::Mixer,
     themes: themes::Themes,
     updater: updater::Updater,

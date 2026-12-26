@@ -12,8 +12,6 @@ impl Hash for QueueEntry {
         self.key.hash(state);
     }
 }
-use worker::{FPS, VH, VW};
-const CANVAS_RETRY_DELAYS: [f64; 3] = [1.5, 4., 10.];
 pub fn localized_format(label: &str) -> String {
     let (base, rate) = match label.split_once(" · ") {
         Some((base, rate)) => (base, Some(rate)),
@@ -68,151 +66,6 @@ pub fn stream_name(format_label: &str) -> Option<&'static str> {
         Some(tr("YouTube Music"))
     } else {
         None
-    }
-}
-fn canvas_retry_delay(failures: u32) -> f64 {
-    CANVAS_RETRY_DELAYS[(failures.saturating_sub(1) as usize).min(CANVAS_RETRY_DELAYS.len() - 1)]
-}
-#[derive(Default)]
-pub struct Movie {
-    pub uri: String,
-    pub available: Option<bool>,
-    pub info: Option<canvas::CanvasInfo>,
-    pub meta_task: Option<tokio::task::JoinHandle<()>>,
-    pub task: Option<tokio::task::JoinHandle<()>>,
-    pub frames: crate::canvas_frame::Frames,
-    /// The frame on screen and its index, opened. The buffer is reused once
-    /// the renderer has uploaded it.
-    shown: Option<(usize, Arc<Vec<u8>>)>,
-    pub start: f64,
-    pub last_visible: f64,
-    pub token: u64,
-    pub meta_retry_at: f64,
-    pub meta_failures: u32,
-    pub video_retry_at: f64,
-    pub video_failures: u32,
-    tex: Option<ImageId>,
-    last: usize,
-}
-impl Movie {
-    pub fn busy(&self) -> bool {
-        self.meta_task.is_some() || self.task.is_some()
-    }
-    pub fn clear(&mut self, ctx: &mut Context) {
-        if let Some(t) = self.meta_task.take() {
-            t.abort()
-        }
-        self.release_video(ctx);
-        let token = self.token;
-        *self = Self::default();
-        self.token = token;
-    }
-    pub fn release_video(&mut self, ctx: &mut Context) {
-        if let Some(t) = self.task.take() {
-            t.abort()
-        }
-        if let Some(id) = self.tex.take() {
-            ctx.remove_image(id)
-        }
-        self.frames.clear();
-        self.shown = None;
-        self.last = 0;
-        self.video_retry_at = 0.;
-        self.video_failures = 0;
-    }
-    pub fn next_token(&mut self) -> u64 {
-        self.token = self.token.wrapping_add(1).max(1);
-        self.token
-    }
-    pub fn meta_due(&self, now: f64) -> bool {
-        now >= self.meta_retry_at
-    }
-    pub fn video_due(&self, now: f64) -> bool {
-        now >= self.video_retry_at
-    }
-    pub fn meta_loaded(&mut self, info: canvas::CanvasInfo) {
-        self.info = Some(info);
-        self.available = Some(true);
-        self.meta_failures = 0;
-        self.meta_retry_at = 0.;
-    }
-    pub fn meta_missing(&mut self) {
-        self.info = None;
-        self.available = Some(false);
-        self.meta_failures = 0;
-        self.meta_retry_at = 0.;
-    }
-    pub fn meta_failed(&mut self, now: f64) {
-        self.info = None;
-        self.available = None;
-        self.meta_failures = self.meta_failures.saturating_add(1);
-        self.meta_retry_at = now + canvas_retry_delay(self.meta_failures);
-    }
-    pub fn video_loaded(&mut self, now: f64, frames: crate::canvas_frame::Frames) {
-        self.frames = frames;
-        self.shown = None;
-        self.available = Some(true);
-        self.video_failures = 0;
-        self.video_retry_at = 0.;
-        self.start = now;
-        self.last = 0;
-    }
-    pub fn video_failed(&mut self, now: f64) {
-        self.frames.clear();
-        self.shown = None;
-        self.last = 0;
-        self.video_failures = self.video_failures.saturating_add(1);
-        if self.video_failures >= 3 {
-            self.available = Some(false);
-            self.video_retry_at = f64::INFINITY;
-        } else {
-            self.video_retry_at = now + canvas_retry_delay(self.video_failures);
-        }
-    }
-    pub fn draw(&mut self, ui: &mut Ui, a: Rect, playing: bool) {
-        if self.frames.is_empty() {
-            return;
-        }
-        if playing {
-            let dt = (ui.ctx.time - self.start) * FPS;
-            ui.ctx.request_repaint_after(Duration::from_secs_f64(
-                ((1. - dt.fract()) / FPS).max(0.005),
-            ))
-        } else {
-            self.start = ui.ctx.time - self.last as f64 / FPS
-        }
-        let idx = if playing {
-            ((ui.ctx.time - self.start) * FPS) as usize % self.frames.len()
-        } else {
-            self.last
-        };
-        if idx != self.last || self.tex.is_none() {
-            // Without a GPU nothing takes the frame, so it is not opened again.
-            let frame = match &self.shown {
-                Some((at, frame)) if *at == idx => Some(frame.clone()),
-                _ => self.open(idx),
-            };
-            if let Some(frame) = frame {
-                self.tex = ui.ctx.upload_nv12(self.tex, VW, VH, frame);
-            }
-            self.last = idx
-        }
-        if let Some(id) = self.tex {
-            let mut p = ui.painter();
-            let mask = p.add_mask(a, 30., false, Default::default());
-            p.with_mask(mask, |p| p.video_nv12(a, id, VW, VH))
-        }
-    }
-    /// Opens frame `idx` for upload, into the last buffer when the renderer
-    /// is done with it.
-    fn open(&mut self, idx: usize) -> Option<Arc<Vec<u8>>> {
-        let mut buf = self.shown.take().map_or_else(Default::default, |(_, buf)| buf);
-        if Arc::get_mut(&mut buf).is_none() {
-            buf = Default::default();
-        }
-        crate::canvas_frame::unpack(self.frames.get(idx)?, Arc::get_mut(&mut buf)?)?;
-        self.shown = Some((idx, buf.clone()));
-        Some(buf)
     }
 }
 fn displayed_progress(position_ms: u64, duration_ms: u64, seek: Option<f32>) -> f32 {
@@ -933,10 +786,6 @@ impl Desk {
                     close = true
                 }
             }
-            if self.movie.available == Some(true) && ui.add(MenuItem::new(tr("Canvas video")).icon(Icon::Photo).checked(self.extra.canvas)).clicked() {
-                self.extra.canvas ^= true;
-                self.save()
-            }
             if self.can_mini_player()
                 && ui.add(MenuItem::new(tr("Mini player")).icon(Icon::ArrowsIn).shortcut(&mini)).clicked()
             {
@@ -1258,45 +1107,6 @@ mod tests {
         assert_eq!(displayed_progress(125, 1000, None), 0.125);
         assert_eq!(displayed_progress(999, 1000, None), 0.875);
         assert_eq!(displayed_progress(999, 1000, Some(0.42)), 0.42);
-    }
-    #[test]
-    fn canvas_metadata_errors_are_retried_not_cached_missing() {
-        let mut m = Movie::default();
-        m.meta_failed(10.);
-        assert_eq!(m.available, None);
-        assert!(!m.meta_due(11.4));
-        assert!(m.meta_due(12.));
-        m.meta_failed(12.);
-        assert!(!m.meta_due(15.9));
-        assert!(m.meta_due(16.));
-        m.meta_loaded(canvas::CanvasInfo::default());
-        assert_eq!(m.available, Some(true));
-        assert!(m.info.is_some());
-        assert!(m.meta_due(0.));
-        m.meta_missing();
-        assert_eq!(m.available, Some(false));
-        assert!(m.info.is_none());
-    }
-    #[test]
-    fn canvas_tokens_and_video_failures_keep_canvas_known() {
-        let mut m = Movie::default();
-        let first = m.next_token();
-        let second = m.next_token();
-        assert!(second > first);
-        m.meta_loaded(canvas::CanvasInfo::default());
-        m.video_failed(5.);
-        assert_eq!(m.available, Some(true));
-        assert!(!m.video_due(6.4));
-        assert!(m.video_due(6.5));
-        m.video_failed(7.);
-        assert_eq!(m.available, Some(true));
-        m.video_failed(12.);
-        assert_eq!(m.available, Some(false));
-        assert!(!m.video_due(100.));
-        m.video_loaded(20., vec![Arc::new(crate::canvas_frame::pack(&[0; 12], 4, 2).unwrap())]);
-        assert_eq!(m.available, Some(true));
-        assert_eq!(m.frames.len(), 1);
-        assert!(m.video_due(20.));
     }
     #[test]
     fn tempo_label_is_rounded_bpm() {

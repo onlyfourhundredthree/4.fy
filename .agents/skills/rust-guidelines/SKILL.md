@@ -40,7 +40,7 @@ Where these guidelines conflict with this repo's rules, the repo wins:
   keys are exact English strings. UI primitives and glass styling come from
   `vendor/rust-glass`; prefer existing widgets.
 - **Platform code:** Windows-specific code is gated with `#[cfg(windows)]`; macOS/Linux
-  branches must keep compiling. Canvas/video decode is platform-gated.
+  branches must keep compiling.
 - **Style match:** this codebase uses `use super::*` in UI modules and has existing
   formatting; match surrounding code rather than reformatting unrelated lines. Localized
   `unsafe` blocks for Windows/FFI must keep clear safety invariants.

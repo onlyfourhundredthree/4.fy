@@ -623,20 +623,9 @@ impl Desk {
             }
         })
     }
-    /// The Canvas of the current track when it has one and it is wanted, otherwise its cover.
-    pub fn now_art(&mut self, ui: &mut Ui, a: Rect) {
-        let video = self.extra.canvas && !self.movie.frames.is_empty() && self.audio.now_playing.as_ref().is_some_and(|t| t.uri == self.movie.uri);
-        if video {
-            let clip = Rect::from_center_size(a.center(), vec2(a.height() * worker::VW as f32 / worker::VH as f32, a.height()));
-            ui.painter().shadow(clip, 30., 25., Color::black(0.48));
-            self.movie.draw(ui, clip, self.audio.is_playing())
-        } else {
-            self.now_cover(ui, a)
-        }
-    }
     /// The artwork of the big player: a press plays or pauses.
     fn stage_art(&mut self, ui: &mut Ui, a: Rect) {
-        self.now_art(ui, a);
+        self.now_cover(ui, a);
         let r = hit(ui, "art", a, if self.audio.is_playing() { tr("Pause") } else { tr("Play") }).0;
         if r.clicked() {
             self.toggle()
@@ -716,7 +705,7 @@ impl Desk {
             ui.spacing = 0.;
             let w = ui.available_width();
             let a = row(ui, w);
-            self.now_art(ui, a);
+            self.now_cover(ui, a);
             if hit(ui, "show", a, tr("Expand player")).0.clicked() {
                 self.expand_player()
             }

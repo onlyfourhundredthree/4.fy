@@ -5,7 +5,7 @@ use rustify_proto::graphql;
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  rustify-cli login-device [scope]\n  rustify-cli login-status\n  rustify-cli logout\n  rustify-cli whoami\n  rustify-cli profile\n  rustify-cli mix <spotify:track:id>\n  rustify-cli lyrics <track-uri>\n  rustify-cli canvas <track-uri> [out.mp4]\n  rustify-cli recents [limit]\n  rustify-cli playlist <id|spotify:playlist:...>\n  rustify-cli playlist-full <playlist-uri>\n  rustify-cli liked\n  rustify-cli track <spotify:track:...>\n  rustify-cli episode <spotify:episode:...>\n  rustify-cli show <spotify:show:...> [limit]\n  rustify-cli search <query>\n  rustify-cli home [facet]\n  rustify-cli browse\n  rustify-cli album <spotify:album:...>\n  rustify-cli artist <spotify:artist:...>\n  rustify-cli library\n  rustify-cli like <uri>...\n  rustify-cli unlike <uri>...\n  rustify-cli in-library <uri>...\n  rustify-cli follow <username>...\n  rustify-cli unfollow <username>...\n  rustify-cli following <user-uri>...\n  rustify-cli library-full\n  rustify-cli playlist-create <name>\n  rustify-cli playlist-delete <playlist-uri>\n  rustify-cli playlist-rename <playlist-uri> <name>\n  rustify-cli playlist-add <playlist-uri> <item-uri>... [--top]\n  rustify-cli playlist-remove <playlist-uri> <track-uri>\n  rustify-cli playlist-move <playlist-uri> <uid> <top|bottom>\n  rustify-cli playlist-public <playlist-uri> <true|false>\n  rustify-cli folder-create <name>\n  rustify-cli folder-rename <folder-uri> <name>\n  rustify-cli folder-delete <folder-uri>\n  rustify-cli discord-test <details> <state> [seconds]\n  rustify-cli stream-test <track-or-episode-uri> [seconds] [seek_ms]\n  rustify-cli local-scan <folder>...\n  rustify-cli local-list\n  rustify-cli decode-any <audio-file>\n  rustify-cli player-test <track-or-playlist-uri> [seconds] [seek_ms]\n  rustify-cli query <operationName> [variables-json]\n  rustify-cli queries [filter]\n  rustify-cli audio <track-uri> [out.ogg]\n  rustify-cli play <track-uri> [seconds]\n  rustify-cli play-file <in.ogg> [seconds]\n  rustify-cli decrypt-file <encrypted> <license-response> <out>\n  rustify-cli decode-ogg <in.ogg> [out.wav]"
+        "usage:\n  rustify-cli login-device [scope]\n  rustify-cli login-status\n  rustify-cli logout\n  rustify-cli whoami\n  rustify-cli profile\n  rustify-cli mix <spotify:track:id>\n  rustify-cli lyrics <track-uri>\n  rustify-cli recents [limit]\n  rustify-cli playlist <id|spotify:playlist:...>\n  rustify-cli playlist-full <playlist-uri>\n  rustify-cli liked\n  rustify-cli track <spotify:track:...>\n  rustify-cli episode <spotify:episode:...>\n  rustify-cli show <spotify:show:...> [limit]\n  rustify-cli search <query>\n  rustify-cli home [facet]\n  rustify-cli browse\n  rustify-cli album <spotify:album:...>\n  rustify-cli artist <spotify:artist:...>\n  rustify-cli library\n  rustify-cli like <uri>...\n  rustify-cli unlike <uri>...\n  rustify-cli in-library <uri>...\n  rustify-cli follow <username>...\n  rustify-cli unfollow <username>...\n  rustify-cli following <user-uri>...\n  rustify-cli library-full\n  rustify-cli playlist-create <name>\n  rustify-cli playlist-delete <playlist-uri>\n  rustify-cli playlist-rename <playlist-uri> <name>\n  rustify-cli playlist-add <playlist-uri> <item-uri>... [--top]\n  rustify-cli playlist-remove <playlist-uri> <track-uri>\n  rustify-cli playlist-move <playlist-uri> <uid> <top|bottom>\n  rustify-cli playlist-public <playlist-uri> <true|false>\n  rustify-cli folder-create <name>\n  rustify-cli folder-rename <folder-uri> <name>\n  rustify-cli folder-delete <folder-uri>\n  rustify-cli discord-test <details> <state> [seconds]\n  rustify-cli stream-test <track-or-episode-uri> [seconds] [seek_ms]\n  rustify-cli local-scan <folder>...\n  rustify-cli local-list\n  rustify-cli decode-any <audio-file>\n  rustify-cli player-test <track-or-playlist-uri> [seconds] [seek_ms]\n  rustify-cli query <operationName> [variables-json]\n  rustify-cli queries [filter]\n  rustify-cli audio <track-uri> [out.ogg]\n  rustify-cli play <track-uri> [seconds]\n  rustify-cli play-file <in.ogg> [seconds]\n  rustify-cli decrypt-file <encrypted> <license-response> <out>\n  rustify-cli decode-ogg <in.ogg> [out.wav]"
     );
     std::process::exit(2);
 }
@@ -338,30 +338,6 @@ async fn main() {
                 let bars: Vec<_> = grid.beats.iter().filter(|b| b.1).map(|b| b.0).collect();
                 println!("beats: {} in {} bars, which begin at {:?} ms ... {:?} ms", grid.beats.len(), bars.len(), &bars[..bars.len().min(4)], bars.last());
                 println!("waveform: {} steps, loudest {:?}", grid.wave.len(), grid.wave.iter().flatten().max());
-                Ok(())
-            }
-            .await;
-            result
-        }
-        "canvas" => {
-            let uri = args.get(1).map(String::as_str).unwrap_or_else(|| usage());
-            let out = args.get(2).map(String::as_str);
-            let pf = Pathfinder::new(api.clone());
-            let result: Result<(), rustify_core::SpotifyError> = async {
-                match rustify_core::canvas::load_canvas(&pf, uri).await? {
-                    None => println!("canvas: none"),
-                    Some(info) => {
-                        println!(
-                            "canvas: kind={} uri={} file_id={:?} url={:?}",
-                            info.kind, info.uri, info.file_id, info.url
-                        );
-                        if let Some(path) = out {
-                            let bytes = rustify_core::canvas::download_canvas(&api, &info).await?;
-                            std::fs::write(path, &bytes)?;
-                            println!("saved canvas {} bytes -> {}", bytes.len(), path);
-                        }
-                    }
-                }
                 Ok(())
             }
             .await;

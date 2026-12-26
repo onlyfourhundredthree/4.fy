@@ -4,7 +4,6 @@
 pub mod actions;
 pub mod auth;
 pub mod cache;
-pub mod canvas;
 pub mod catalog;
 pub mod client;
 pub mod discord;
@@ -19,7 +18,6 @@ pub mod pathfinder;
 pub mod playplay;
 pub mod podcast;
 pub mod proxy;
-pub mod readings;
 pub mod spclient;
 pub mod time_zone;
 pub mod user_data;

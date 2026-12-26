@@ -4513,12 +4513,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rust_h264"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49a852e1544c48fba7d072620420c602f195092e3774655584ef5e4e6fd056a9"
-
-[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4560,7 +4554,6 @@ dependencies = [
  "reqwest 0.12.28",
  "ring",
  "rust-glass",
- "rust_h264",
  "rustify-core",
  "rustify-player",
  "serde",

@@ -1587,10 +1587,6 @@ impl Desk {
             self.player.set_auto_advance(!self.audio.auto_advance)
         }
         ui.enabled = enabled;
-        if self.setting_switch(ui, tr("Canvas in Now Playing"), self.extra.canvas) {
-            self.extra.canvas ^= true;
-            self.save()
-        }
         if self.setting_switch(ui, tr("Media keys"), !self.extra.no_keys) {
             self.extra.no_keys ^= true;
             self.save()
@@ -1618,26 +1614,6 @@ impl Desk {
                 }
             }
         }
-        // Spotify Connect and YouTube Music are always on, so they only say how they are.
-        let connect = tr(&self.connect.status()).to_string();
-        note(ui, &tf("Spotify Connect: {status}", &[("status", &connect)]));
-        if self.extra.private_session() {
-            note(
-                ui,
-                tr("Connect uses a private Spotify session, so Discord shows only Fourify."),
-            );
-        }
-        let status = match youtube::ytdlp::status() {
-            youtube::ytdlp::Status::Missing => tr("yt-dlp is downloaded from GitHub before the first song").to_string(),
-            youtube::ytdlp::Status::Installing => {
-                ui.ctx.request_repaint_after(Duration::from_millis(500));
-                tr("Downloading yt-dlp…").to_string()
-            }
-            youtube::ytdlp::Status::Ready(version) => tf("yt-dlp {version} is ready", &[("version", &version)]),
-            youtube::ytdlp::Status::Failed(error) => tf("Couldn’t download yt-dlp: {error}", &[("error", &error)]),
-        };
-        note(ui, &tf("YouTube Music: {status}", &[("status", &status)]));
-        note(ui, tr("Songs play without an account, through yt-dlp. YouTube may stop this at any time."));
         if !searching { group(ui, tr("Appearance")); }
         if settings_hit_any(&q, &["Appearance", "Themes", "skin", "Spotify", "Liquid Glass", "interface", "Color themes"]) {
             if searching {
@@ -1759,14 +1735,6 @@ impl Desk {
                 self.extra.lyric_mode = LyricMode::ALL[mode].0;
                 self.save()
             }
-        }
-        if self.setting_switch(ui, tr("Furigana above kanji"), !self.extra.no_furigana) {
-            self.extra.no_furigana ^= true;
-            self.save()
-        }
-        if self.setting_switch(ui, tr("Japanese, Korean and Chinese in Latin letters"), self.extra.lyric_latin) {
-            self.extra.lyric_latin ^= true;
-            self.save()
         }
         if let Some(b) = self.setting(ui, tr("Timing adjustment")) {
             if icon(
@@ -1906,6 +1874,23 @@ impl Desk {
                 &[("version", updater::CURRENT_VERSION)],
             );
             note(ui, &about);
+            // Spotify Connect and YouTube Music are always on, so they only say how they are.
+            let connect = tr(&self.connect.status()).to_string();
+            note(ui, &tf("Spotify Connect: {status}", &[("status", &connect)]));
+            if self.extra.private_session() {
+                note(ui, tr("Connect uses a private Spotify session, so Discord shows only Fourify."));
+            }
+            let status = match youtube::ytdlp::status() {
+                youtube::ytdlp::Status::Missing => tr("yt-dlp is downloaded from GitHub before the first song").to_string(),
+                youtube::ytdlp::Status::Installing => {
+                    ui.ctx.request_repaint_after(Duration::from_millis(500));
+                    tr("Downloading yt-dlp…").to_string()
+                }
+                youtube::ytdlp::Status::Ready(version) => tf("yt-dlp {version} is ready", &[("version", &version)]),
+                youtube::ytdlp::Status::Failed(error) => tf("Couldn’t download yt-dlp: {error}", &[("error", &error)]),
+            };
+            note(ui, &tf("YouTube Music: {status}", &[("status", &status)]));
+            note(ui, tr("Songs play without an account, through yt-dlp. YouTube may stop this at any time."));
             note(ui, tr("PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0."));
             let u = row(ui, 42.);
             text(ui, sub(u, 0., 0., u.width() - 200., 42.), &debug_info::build(), 14., Weight::Medium, MUTED);
