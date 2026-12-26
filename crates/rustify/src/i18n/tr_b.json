@@ -1044,6 +1044,21 @@
  "Couldn’t translate": "Çevrilemedi",
  "Translating…": "Çevriliyor…",
  "These lyrics are already in your language": "Bu sözler zaten sizin dilinizde",
- "Couldn’t translate the lyrics": "Sözler çevrilemedi"
+ "Couldn’t translate the lyrics": "Sözler çevrilemedi",
+ "Clean up playlist": "Listeyi temizle",
+ "Duplicate songs": "Yinelenen şarkılar",
+ "Unavailable songs": "Çalınamayan şarkılar",
+ "Other versions": "Başka sürümler",
+ "Tick all": "Tümünü seç",
+ "Untick all": "Seçimi kaldır",
+ "Can’t be played": "Çalınamıyor",
+ "Also at {n}": "{n}. sırada da var",
+ "Version of {title} ({n})": "{title} şarkısının başka sürümü ({n})",
+ "Nothing to clean up": "Temizlenecek bir şey yok",
+ "No duplicates, unavailable songs or other versions.": "Yinelenen, çalınamayan ya da başka sürümü olan şarkı yok.",
+ "Couldn’t load the playlist": "Liste yüklenemedi",
+ "Remove {count} song": "{count} şarkıyı kaldır",
+ "Remove {count} songs": "{count} şarkıyı kaldır",
+ "Playlist cleaned up": "Liste temizlendi"
 }
 

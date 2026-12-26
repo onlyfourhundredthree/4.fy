@@ -3,6 +3,7 @@ mod artist_modal;
 #[cfg(windows)]
 mod autostart;
 mod chrome;
+mod cleanup;
 #[cfg(windows)]
 mod clipboard;
 mod connect;

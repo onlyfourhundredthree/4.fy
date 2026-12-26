@@ -463,6 +463,7 @@ impl Desk {
         self.dj_panel(ctx);
         self.menu(ctx);
         self.credits_modal(ctx);
+        self.cleanup_modal(ctx);
         self.artist_modal(ctx);
         // The lines picked on the lyrics of the song that plays become a card.
         if let Some((uri, lines)) = self.v.lyric_card.take() {

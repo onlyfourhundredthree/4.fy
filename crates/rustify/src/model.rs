@@ -1037,6 +1037,8 @@ pub struct View {
     pub translations: HashMap<String, verse::Translated>,
     /// The song whose translation was just asked for, which hears it when there is none to show.
     pub translate_asked: Option<String>,
+    /// The cleaner of a playlist, while it is open.
+    pub cleanup: Option<cleanup::Modal>,
 }
 /// An endless list on the search page.
 #[derive(Clone, Copy, Debug, PartialEq)]

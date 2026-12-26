@@ -13,6 +13,8 @@ pub enum Change {
     Delete(String),
     Add(String, Track),
     Remove(String, String),
+    /// Takes these rows off a playlist at once, as its cleaner does.
+    Clean(String, Vec<String>),
     Move(String, String, Position),
     Place(String, Root),
 }
@@ -46,6 +48,7 @@ impl Change {
             Delete(_) => tr("Removed from library"),
             Add(..) => tr("Added to playlist"),
             Remove(..) => tr("Removed from playlist"),
+            Clean(..) => tr("Playlist cleaned up"),
             Move(..) => tr("Track moved"),
             Place(..) => tr("Playlist moved"),
         }
@@ -98,6 +101,11 @@ impl Change {
             Delete(u) => actions::delete_playlist(a, user, &u).await?,
             Add(u, t) => actions::add_to_playlist(a, &u, &[t.uri], Position::Bottom, None).await?,
             Remove(u, id) => actions::remove_from_playlist(a, &u, &[id]).await?,
+            Clean(u, ids) => {
+                for part in ids.chunks(100) {
+                    actions::remove_from_playlist(a, &u, part).await?
+                }
+            }
             Move(u, id, pos) => actions::move_playlist_items(a, &u, &[id], pos).await?,
             Place(u, pos) => actions::move_in_rootlist(a, user, &[u], pos).await?,
         }
@@ -107,7 +115,7 @@ impl Change {
         match self {
             Follow(u, _) => vec![Route::User(u.clone())],
             Like(..) => vec![Route::item(LIKED), Route::library()],
-            Add(u, _) | Remove(u, _) | Move(u, ..) | Edit(u, ..) | Public(u, _)
+            Add(u, _) | Remove(u, _) | Clean(u, _) | Move(u, ..) | Edit(u, ..) | Public(u, _)
                 if !u.contains(":folder:") =>
             {
                 vec![Route::item(u), Route::library()]
@@ -192,6 +200,13 @@ impl Change {
                             l.uids.insert(at, String::new())
                         }
                     }
+                    Clean(_, ids) if l.uids.len() == l.tracks.len() => {
+                        let gone: HashSet<&String> = ids.iter().collect();
+                        let keep: Vec<bool> = l.uids.iter().map(|u| !gone.contains(u)).collect();
+                        let mut k = keep.iter();
+                        l.tracks.retain(|_| *k.next().unwrap());
+                        l.uids.retain(|u| !gone.contains(u));
+                    }
                     Remove(_, id) | Move(_, id, _)
                         if !id.is_empty() && l.uids.len() == l.tracks.len() =>
                     {
@@ -237,7 +252,7 @@ impl Desk {
             return;
         }
         let mut keys = c.keys();
-        if !matches!(c, Like(..) | Follow(..) | Add(..) | Remove(..) | Move(..)) {
+        if !matches!(c, Like(..) | Follow(..) | Add(..) | Remove(..) | Clean(..) | Move(..)) {
             keys.extend(
                 self.pages
                     .keys()
@@ -428,6 +443,20 @@ mod tests {
         let Page::List(l) = p else { panic!() };
         assert_eq!(l.uids, ["b", "a"]);
         assert_eq!(l.total_tracks, 2);
+    }
+    #[test]
+    fn a_clean_takes_off_its_rows_and_only_them() {
+        let song = |uri: &str, ms: u64| Track { uri: uri.into(), duration_ms: ms, ..Default::default() };
+        let mut p = Page::List(PlaylistPage {
+            tracks: vec![song("x", 1), song("y", 2), song("x", 4), song("z", 8)],
+            uids: vec!["a".into(), "b".into(), "c".into(), "d".into()],
+            ..Default::default()
+        });
+        Clean("p".into(), vec!["c".into(), "b".into()]).preview(&mut p, false);
+        let Page::List(l) = p else { panic!() };
+        assert_eq!(l.uids, ["a", "d"]);
+        assert_eq!(l.tracks.iter().map(|t| t.uri.as_str()).collect::<Vec<_>>(), ["x", "z"]);
+        assert_eq!((l.total_tracks, l.total_ms), (2, 9));
     }
     #[test]
     fn songs_of_spotify_go_before_those_added_through_fourify() {

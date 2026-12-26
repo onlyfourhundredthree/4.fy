@@ -237,6 +237,8 @@ enum Do {
     LyricCard(String),
     /// The song quiz with the songs of a list: its URI and its name.
     Quiz(String, String),
+    /// The cleaner of a playlist: its URI and its name.
+    Clean(String, String),
 }
 use Menu::*;
 
@@ -733,6 +735,9 @@ impl Desk {
                         tr("Edit details"),
                         Do::Edit(u.clone()),
                     ));
+                    if u.starts_with("spotify:playlist:") {
+                        list.push(Entry::new(Icon::Sparkles, tr("Clean up playlist"), Do::Clean(u.clone(), item_title(&u, name).to_owned())))
+                    }
                     list.push(Entry::new(
                         Icon::Eye,
                         tr("Make public"),
@@ -1698,6 +1703,7 @@ impl Desk {
                 }
                 Do::LyricCard(uri) => self.pick_lyrics(&uri, ctx.frame),
                 Do::Quiz(uri, name) => self.open_quiz(uri, name),
+                Do::Clean(uri, name) => self.open_cleanup(ctx, uri, name),
             }
             // Unless the choice led to another menu, this one flows back.
             if self.v.menu.is_none() && !dialog {
