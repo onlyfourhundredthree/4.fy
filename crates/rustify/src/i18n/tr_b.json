@@ -915,5 +915,6 @@
  "Fri|weekday": "Cum",
  "Sat|weekday": "Cmt",
  "Sun|weekday": "Paz",
- "Discord shows your listening activity on {count} accounts.": "Discord dinleme etkinliğinizi {count} hesapta gösteriyor."
+ "Discord shows your listening activity on {count} accounts.": "Discord dinleme etkinliğinizi {count} hesapta gösteriyor.",
+ "Radio: {title}": "Radyo: {title}"
 }

@@ -329,11 +329,20 @@ impl Byline {
     }
 }
 
+/// The site's player queue, as `next` sends it with a song.
+fn queue_panel(answer: &Value) -> &Value {
+    &answer["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["musicQueueRenderer"]["content"]["playlistPanelRenderer"]
+}
+
 /// The songs of the site's player queue, as `next` sends them.
 fn queue_songs(answer: &Value) -> impl Iterator<Item = &Value> {
-    let queue = &answer["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["musicQueueRenderer"]["content"]["playlistPanelRenderer"]["contents"];
+    panel_songs(queue_panel(answer))
+}
+
+/// The songs of a page of the site's player queue.
+fn panel_songs(panel: &Value) -> impl Iterator<Item = &Value> {
     // A song that also has a video comes wrapped, the song first.
-    list(queue).iter().map(|item| match &item["playlistPanelVideoRenderer"] {
+    list(&panel["contents"]).iter().map(|item| match &item["playlistPanelVideoRenderer"] {
         Value::Null => &item["playlistPanelVideoWrapperRenderer"]["primaryRenderer"]["playlistPanelVideoRenderer"],
         song => song,
     })
@@ -369,23 +378,51 @@ fn watch_track(answer: &Value, id: &str) -> Option<Track> {
     queue_songs(answer).find(|song| song["videoId"].as_str() == Some(id)).and_then(queue_track)
 }
 
-/// What the site plays after a song that was opened by itself, from a link or a search: its radio,
-/// "Up next" on the site. About fifty songs, without that one.
-pub async fn radio(uri: &str) -> Result<Vec<Track>, SpotifyError> {
-    let id = super::video_id(uri).ok_or_else(|| SpotifyError::Status { status: 400, body: format!("not a YouTube Music track: {uri}") })?;
-    let answer = call("next", json!({ "videoId": id, "playlistId": format!("RDAMVM{id}"), "params": RADIO, "isAudioOnly": true })).await?;
-    let tracks = radio_tracks(&answer, id);
-    if tracks.is_empty() {
-        return Err(unknown("radio"));
-    }
-    super::remember(&tracks);
-    Ok(tracks)
+/// Songs of a radio, and how to ask for the songs after them.
+#[derive(Clone, Debug, Default)]
+pub struct Radio {
+    pub tracks: Vec<Track>,
+    /// The token `radio_more` takes for the next songs. `None` where the radio ends.
+    pub more: Option<String>,
 }
 
-/// The songs of a radio after the one it started from, each once.
-fn radio_tracks(answer: &Value, seed: &str) -> Vec<Track> {
-    let mut seen = std::collections::HashSet::from([track_uri(seed)]);
-    queue_songs(answer).filter_map(queue_track).filter(|t| seen.insert(t.uri.clone())).collect()
+/// What the site plays after a song that was opened by itself, from a link or a search: its radio,
+/// "Up next" on the site. About fifty songs, without that one.
+pub async fn radio(uri: &str) -> Result<Radio, SpotifyError> {
+    let id = super::video_id(uri).ok_or_else(|| SpotifyError::Status { status: 400, body: format!("not a YouTube Music track: {uri}") })?;
+    let answer = call("next", json!({ "videoId": id, "playlistId": format!("RDAMVM{id}"), "params": RADIO, "isAudioOnly": true })).await?;
+    found(radio_page(queue_panel(&answer), Some(id)))
+}
+
+/// The next songs of a radio, by the token of the songs before. The site plays a radio on for as
+/// long as one listens, about fifty songs a page. Pages share many of their songs, and the player
+/// keeps each once.
+pub async fn radio_more(token: &str) -> Result<Radio, SpotifyError> {
+    // The token knows the radio, the song it started from and where it got to.
+    let answer = call("next", json!({ "continuation": token, "isAudioOnly": true })).await?;
+    found(radio_page(&answer["continuationContents"]["playlistPanelContinuation"], None))
+}
+
+/// A radio that has songs, which are remembered for what needs their names and length later.
+fn found(radio: Radio) -> Result<Radio, SpotifyError> {
+    if radio.tracks.is_empty() {
+        return Err(unknown("radio"));
+    }
+    super::remember(&radio.tracks);
+    Ok(radio)
+}
+
+/// The songs of a page of a radio, each once and without the song it started from, and the token
+/// of the next page.
+fn radio_page(panel: &Value, seed: Option<&str>) -> Radio {
+    let mut seen: std::collections::HashSet<String> = seed.map(track_uri).into_iter().collect();
+    let tracks = panel_songs(panel).filter_map(queue_track).filter(|t| seen.insert(t.uri.clone())).collect();
+    let more = list(&panel["continuations"])
+        .iter()
+        .find_map(|c| c["nextRadioContinuationData"]["continuation"].as_str())
+        .filter(|token| !token.is_empty())
+        .map(str::to_string);
+    Radio { tracks, more }
 }
 
 /// A song in a list: search results, albums, playlists and the shelves of the home page.
@@ -734,38 +771,82 @@ mod tests {
         assert!(watch_track(&answer, "bbbbbbbbbbb").is_none());
     }
 
+    /// A song of the site's player queue.
+    fn queued(id: &str, title: &str) -> Value {
+        json!({ "videoId": id, "title": { "runs": [run(title)] },
+            "longBylineText": { "runs": [link("Sezen Aksu", "UCNaGLJRPE3ohleIDM7RFtlQ", "MUSIC_PAGE_TYPE_ARTIST")] }, "lengthText": { "runs": [run("4:50")] } })
+    }
+
+    /// The token of the next page of a radio, as the site sends it.
+    fn next_page(token: &str) -> Value {
+        json!([{ "nextRadioContinuationData": { "continuation": token, "clickTrackingParams": "CAEQxyAi" } }])
+    }
+
     #[test]
     fn a_radio_goes_on_from_its_song() {
-        let song = |id: &str, title: &str| json!({ "videoId": id, "title": { "runs": [run(title)] },
-            "longBylineText": { "runs": [link("Sezen Aksu", "UCNaGLJRPE3ohleIDM7RFtlQ", "MUSIC_PAGE_TYPE_ARTIST")] }, "lengthText": { "runs": [run("4:50")] } });
-        let mut gone = song("ccccccccccc", "Gone");
+        let mut gone = queued("ccccccccccc", "Gone");
         gone["unplayableText"] = json!({ "runs": [run("Video unavailable")] });
         let answer = json!({ "contents": { "singleColumnMusicWatchNextResultsRenderer": { "tabbedRenderer": { "watchNextTabbedResultsRenderer": { "tabs": [{ "tabRenderer": { "content": {
             "musicQueueRenderer": { "content": { "playlistPanelRenderer": { "contents": [
-                { "playlistPanelVideoRenderer": song("5cLimFRY88U", "Gidiyorum") },
-                { "playlistPanelVideoRenderer": song("aaaaaaaaaaa", "Son Bakış") },
-                { "playlistPanelVideoWrapperRenderer": { "primaryRenderer": { "playlistPanelVideoRenderer": song("bbbbbbbbbbb", "Hatıran Yeter") } } },
-                { "playlistPanelVideoRenderer": song("aaaaaaaaaaa", "Son Bakış") },
+                { "playlistPanelVideoRenderer": queued("5cLimFRY88U", "Gidiyorum") },
+                { "playlistPanelVideoRenderer": queued("aaaaaaaaaaa", "Son Bakış") },
+                { "playlistPanelVideoWrapperRenderer": { "primaryRenderer": { "playlistPanelVideoRenderer": queued("bbbbbbbbbbb", "Hatıran Yeter") } } },
+                { "playlistPanelVideoRenderer": queued("aaaaaaaaaaa", "Son Bakış") },
                 { "playlistPanelVideoRenderer": gone },
-                { "playlistPanelVideoRenderer": song("short", "Not a song") },
+                { "playlistPanelVideoRenderer": queued("short", "Not a song") },
                 { "automixPreviewVideoRenderer": {} },
-            ] } } } } } }] } } } } });
-        let radio = radio_tracks(&answer, "5cLimFRY88U");
-        let ids: Vec<&str> = radio.iter().map(|t| t.uri.as_str()).collect();
+            ], "playlistId": "RDAMVM5cLimFRY88U", "isInfinite": true, "continuations": next_page("CDISPhILcVQ4eS00VmNqVXci") } } } } } }] } } } } });
+        let radio = radio_page(queue_panel(&answer), Some("5cLimFRY88U"));
+        let ids: Vec<&str> = radio.tracks.iter().map(|t| t.uri.as_str()).collect();
         assert_eq!(ids, ["ytm:aaaaaaaaaaa", "ytm:bbbbbbbbbbb", "ytm:ccccccccccc"]);
-        assert_eq!((radio[0].artist_names.as_str(), radio[0].duration_ms), ("Sezen Aksu", 290_000));
-        assert!(radio[0].playable && radio[1].playable && !radio[2].playable);
+        let first = &radio.tracks[0];
+        assert_eq!((first.artist_names.as_str(), first.duration_ms), ("Sezen Aksu", 290_000));
+        assert!(radio.tracks[0].playable && radio.tracks[1].playable && !radio.tracks[2].playable);
+        assert_eq!(radio.more.as_deref(), Some("CDISPhILcVQ4eS00VmNqVXci"));
         assert_eq!(watch_track(&answer, "bbbbbbbbbbb").map(|t| t.title), Some("Hatıran Yeter".into()));
-        assert!(radio_tracks(&json!({}), "5cLimFRY88U").is_empty());
+        let none = radio_page(queue_panel(&json!({})), Some("5cLimFRY88U"));
+        assert!(none.tracks.is_empty() && none.more.is_none());
+    }
+
+    #[test]
+    fn the_next_page_of_a_radio() {
+        // As `next` answers a token: the songs of the page, some of them again, and the next token.
+        let answer = json!({ "responseContext": {}, "contents": {}, "continuationContents": { "playlistPanelContinuation": {
+            "contents": [
+                { "playlistPanelVideoRenderer": queued("DFkjyxLmc74", "Yalnızca Sitem") },
+                { "playlistPanelVideoRenderer": queued("RjE_EKVtrj8", "Firuze") },
+                { "playlistPanelVideoRenderer": queued("DFkjyxLmc74", "Yalnızca Sitem") },
+            ],
+            "playlistId": "RDAMVM5cLimFRY88U", "isInfinite": true, "numItemsToShow": 25,
+            "continuations": next_page("CDISPhILZk9qajYxSWF1aWci"),
+        } } });
+        let page = &answer["continuationContents"]["playlistPanelContinuation"];
+        let radio = radio_page(page, None);
+        let ids: Vec<&str> = radio.tracks.iter().map(|t| t.uri.as_str()).collect();
+        assert_eq!(ids, ["ytm:DFkjyxLmc74", "ytm:RjE_EKVtrj8"]);
+        assert_eq!(radio.tracks[1].title, "Firuze");
+        assert_eq!(radio.more.as_deref(), Some("CDISPhILZk9qajYxSWF1aWci"));
+        // The last page, as far as the site goes.
+        let mut last = page.clone();
+        last.as_object_mut().unwrap().remove("continuations");
+        assert!(radio_page(&last, None).more.is_none());
+        last["continuations"] = next_page("");
+        assert!(radio_page(&last, None).more.is_none());
     }
 
     #[tokio::test]
     #[ignore = "asks music.youtube.com"]
     async fn a_radio_of_youtube_music() {
         let radio = radio("ytm:5cLimFRY88U").await.unwrap();
-        assert!(radio.len() >= 20, "{}", radio.len());
-        assert!(radio.iter().all(|t| t.uri != "ytm:5cLimFRY88U" && !t.title.is_empty()));
-        assert!(radio.iter().filter(|t| t.duration_ms > 0 && !t.artist_names.is_empty()).count() >= radio.len() / 2);
+        let tracks = &radio.tracks;
+        assert!(tracks.len() >= 20, "{}", tracks.len());
+        assert!(tracks.iter().all(|t| t.uri != "ytm:5cLimFRY88U" && !t.title.is_empty()));
+        assert!(tracks.iter().filter(|t| t.duration_ms > 0 && !t.artist_names.is_empty()).count() >= tracks.len() / 2);
+        let more = radio_more(&radio.more.expect("a radio goes on")).await.unwrap();
+        let new = more.tracks.iter().filter(|t| tracks.iter().all(|r| r.uri != t.uri)).count();
+        assert!(new > 0, "{} songs, none new", more.tracks.len());
+        assert!(more.tracks.iter().all(|t| !t.title.is_empty()));
+        assert!(more.more.is_some(), "and on");
     }
 
     fn header(title: &str) -> Value {

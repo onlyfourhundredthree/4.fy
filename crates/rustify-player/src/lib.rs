@@ -13,11 +13,15 @@ pub use rustify_audio::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
 pub use rustify_audio::{Blend, Curve, CurvePoint, EqBlend, FilterBlend, VolumeBlend};
 pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
 use rustify_core::catalog::{self, Track};
+use rustify_core::youtube::{self, innertube::{self, Radio}};
 use rustify_core::{ApiClient, AudioCache, AuthSession, SpClient, SpotifyError};
 
 /// How many consecutive license-restricted tracks auto-advance may skip before
 /// stopping with the last error.
 const MAX_AUTO_SKIPS: u8 = 8;
+
+/// The next songs of a radio are asked for once this few or fewer are left to play.
+const RADIO_AHEAD: usize = 5;
 
 /// How long before a blend the next song is fetched, and how long before its decoder starts.
 const BLEND_FETCH_MS: u64 = 20_000;
@@ -434,6 +438,27 @@ pub struct QueueModel {
     blocked_artists: HashSet<String>,
     mix_context: String,
     blends: HashMap<(String, String), Blend>,
+    /// The token of the next songs of a YouTube Music radio in the queue, and where they go.
+    /// A new context forgets it.
+    radio_more: Option<(String, RadioPart)>,
+}
+
+/// Where the songs of a YouTube Music radio go in the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RadioPart {
+    /// The context of the lone song the radio started from, so that repeat plays all of it again.
+    Context,
+    /// The autoplay after another context.
+    Autoplay,
+}
+
+/// What a radio job asks YouTube Music for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RadioAsk {
+    /// The radio of a lone song, by its URI.
+    Song(String),
+    /// The next songs of a radio, by its token.
+    More(String, RadioPart),
 }
 
 impl Default for QueueModel {
@@ -459,6 +484,7 @@ impl Default for QueueModel {
             blocked_artists: HashSet::new(),
             mix_context: String::new(),
             blends: HashMap::new(),
+            radio_more: None,
         }
     }
 }
@@ -471,23 +497,27 @@ fn time_seed(extra: usize) -> u64 {
     nanos ^ ((extra as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) ^ 0xA5A5_5A5A_1234_5678
 }
 
-fn shuffle_with_seed(len: usize, first: usize, mut seed: u64) -> Vec<usize> {
+fn shuffle_with_seed(len: usize, first: usize, seed: u64) -> Vec<usize> {
     if len == 0 {
         return Vec::new();
     }
     let first = first.min(len - 1);
-    let mut rest: Vec<usize> = (0..len).filter(|i| *i != first).collect();
-    for i in (1..rest.len()).rev() {
+    let mut order = Vec::with_capacity(len);
+    order.push(first);
+    order.extend((0..len).filter(|i| *i != first));
+    mix(&mut order[1..], seed);
+    order
+}
+
+/// Puts `items` in an order of `seed`.
+fn mix(items: &mut [usize], mut seed: u64) {
+    for i in (1..items.len()).rev() {
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
         let j = (seed as usize) % (i + 1);
-        rest.swap(i, j);
+        items.swap(i, j);
     }
-    let mut order = Vec::with_capacity(len);
-    order.push(first);
-    order.extend(rest);
-    order
 }
 
 impl QueueModel {
@@ -534,6 +564,7 @@ impl QueueModel {
         self.autoplay_tracks.clear();
         self.autoplay_next = 0;
         self.autoplay_current = None;
+        self.radio_more = None;
         self.seen_uris.clear();
         for t in &self.context_tracks {
             if !t.uri.is_empty() {
@@ -585,10 +616,128 @@ impl QueueModel {
         let added = self.context_tracks.len() - before;
         if added > 0 {
             self.revision = self.revision.wrapping_add(1);
-            // Shuffled, the new ones come in any order after the song that plays.
-            self.reset_shuffle(self.context_index);
+            if self.shuffle && self.shuffle_order.len() == before {
+                // Shuffled, the new ones come in any order among the songs still to come, and
+                // the songs that played do not come again.
+                let to_come = (self.shuffle_pos + 1).min(before);
+                self.shuffle_order.extend(before..self.context_tracks.len());
+                mix(&mut self.shuffle_order[to_come..], time_seed(before));
+            } else {
+                self.reset_shuffle(self.context_index);
+            }
         }
         added
+    }
+
+    /// Plays on with the songs of a YouTube Music radio where they go, each once, and keeps its
+    /// token while it gives new songs. Returns the number added.
+    fn add_radio(&mut self, part: RadioPart, radio: Radio) -> usize {
+        let added = match part {
+            RadioPart::Context => self.extend_context(radio.tracks),
+            RadioPart::Autoplay => self.append_autoplay(radio.tracks),
+        };
+        // A page without a new song is as far as the radio goes.
+        self.radio_more = radio.more.filter(|_| added > 0).map(|token| (token, part));
+        added
+    }
+
+    /// Takes what `ask` got for the context of `revision`, `None` where it got nothing: plays on
+    /// with the songs where they go, or ends the radio. What comes for a context that is gone is
+    /// dropped. Returns the number of songs added.
+    fn take_radio(&mut self, revision: u64, ask: &RadioAsk, radio: Option<Radio>) -> usize {
+        let part = match ask {
+            RadioAsk::Song(uri) => {
+                let lone = self.context_tracks.len() == 1 && self.context_tracks[0].uri == *uri;
+                lone.then_some(RadioPart::Context)
+            }
+            RadioAsk::More(token, part) => {
+                let asked = self.radio_more.as_ref().is_some_and(|(t, p)| t == token && p == part);
+                asked.then_some(*part)
+            }
+        };
+        let Some(part) = part.filter(|_| self.revision == revision) else {
+            return 0;
+        };
+        let Some(mut radio) = radio else {
+            // A radio ends where its songs do not come, and autoplay may go on from its last one.
+            self.radio_more = None;
+            return 0;
+        };
+        if let RadioAsk::More(token, _) = ask {
+            // The same token again would ask for the same songs.
+            radio.more = radio.more.filter(|more| more != token);
+        }
+        self.add_radio(part, radio)
+    }
+
+    /// How many songs of the context and the autoplay after it are still to play, in the order
+    /// they play in, without starting over.
+    fn songs_left(&self) -> usize {
+        let plays = |t: &&Track| t.is_playable() && !self.is_blocked(t);
+        let context = if self.shuffle && self.shuffle_order.len() == self.context_tracks.len() {
+            let order = self.shuffle_order.iter().skip(self.shuffle_pos + 1);
+            order.filter_map(|&i| self.context_tracks.get(i)).filter(plays).count()
+        } else {
+            self.context_tracks.iter().skip(self.context_index + 1).filter(plays).count()
+        };
+        context + self.autoplay_tracks.iter().skip(self.autoplay_next).filter(plays).count()
+    }
+
+    /// Autoplay goes on after the queue only outside a DJ session, without repeat and with
+    /// auto-advance.
+    fn can_autoplay(&self) -> bool {
+        self.before_dj.is_none() && self.auto_advance && self.repeat == RepeatMode::Off
+    }
+
+    /// Whether `playing` is a YouTube Music song that plays by itself, from a link or a search.
+    /// It goes on with its radio, as on the site. The radio joins the context, so that repeat
+    /// plays all of it again and only repeat one plays the song again.
+    fn lone_song(&self, playing: &Track) -> bool {
+        self.before_dj.is_none()
+            && self.autoplay_current.is_none()
+            && self.context_tracks.len() == 1
+            && self.context_tracks[0].uri == playing.uri
+            && youtube::container(&self.context_uri).is_none()
+            && youtube::is_track(&playing.uri)
+    }
+
+    /// What autoplay goes on from after `playing`: the real context URI, or the track itself for
+    /// single-track playback, and the track. A YouTube Music song goes on with its radio.
+    fn autoplay_seed(&self, playing: &Track) -> Option<(String, String)> {
+        if youtube::is_track(&playing.uri) {
+            // A lone song has its radio in the context, and a radio with a token goes on by itself.
+            let own_radio = self.lone_song(playing) || self.radio_more.is_some();
+            return (!own_radio).then(|| (self.context_uri.clone(), playing.uri.clone()));
+        }
+        if !playing.uri.starts_with("spotify:track:") {
+            return None;
+        }
+        let context = if self.context_uri.is_empty() {
+            playing.uri.clone()
+        } else {
+            self.context_uri.clone()
+        };
+        if !context.starts_with("spotify:") || rustify_core::local_files::is_local_uri(&context) {
+            return None;
+        }
+        let context = if context == catalog::COLLECTION_TRACKS_URI {
+            catalog::LIKED_SONGS_URI.to_string()
+        } else {
+            context
+        };
+        Some((context, playing.uri.clone()))
+    }
+
+    /// What YouTube Music is to be asked for while `playing` plays, by the revision of the
+    /// context: the radio of a lone song, or the next songs of a radio near its end.
+    fn radio_ask(&self, playing: &Track) -> Option<(u64, RadioAsk)> {
+        if self.lone_song(playing) {
+            return Some((self.revision, RadioAsk::Song(playing.uri.clone())));
+        }
+        let (token, part) = self.radio_more.as_ref()?;
+        // With repeat the radio so far plays again.
+        let near_end = self.auto_advance && self.repeat != RepeatMode::Context && self.songs_left() <= RADIO_AHEAD;
+        near_end.then(|| (self.revision, RadioAsk::More(token.clone(), *part)))
     }
 
     fn reset_shuffle(&mut self, first: usize) {
@@ -1057,15 +1206,18 @@ impl QueueModel {
 // ---------------------------------------------------------------------------
 // Background engine
 
+/// Songs to play on with after the queue, by the context and the song they go on from. Spotify's
+/// come without a token.
 struct AutoplayJob {
     key: (String, String),
-    rx: Receiver<Result<Vec<Track>, String>>,
+    rx: Receiver<Result<Radio, String>>,
 }
 
-/// The radio of a YouTube Music song that plays by itself, for the context of that revision.
+/// The radio of a lone YouTube Music song or the next songs of a radio, for the context of that
+/// revision.
 struct RadioJob {
-    key: (u64, String),
-    rx: Receiver<Result<Vec<Track>, String>>,
+    key: (u64, RadioAsk),
+    rx: Receiver<Result<Radio, String>>,
 }
 
 /// The song that is to be mixed into the end of the current one.
@@ -1105,9 +1257,9 @@ struct Engine {
     autoplay: Option<AutoplayJob>,
     autoplay_suppress: Option<(String, String)>,
     radio: Option<RadioJob>,
-    /// The context and song a radio was last asked for, so that one that does not come is not
+    /// What a radio was last asked for in which context, so that one that does not come is not
     /// asked for again and again.
-    radio_asked: Option<(u64, String)>,
+    radio_asked: Option<(u64, RadioAsk)>,
     eq: Arc<EqShared>,
     /// The pending track was chosen by playback finishing, not by a user action.
     pending_auto: bool,
@@ -1164,37 +1316,15 @@ impl Engine {
         }
     }
 
-    fn can_autoplay(&self) -> bool {
-        self.queue.before_dj.is_none() && self.queue.auto_advance && self.queue.repeat == RepeatMode::Off
-    }
-
-    /// Playback context used for autoplay resolution: the real context URI,
-    /// or the track itself for single-track playback.
+    /// Playback context used for autoplay resolution, and the song that plays.
     fn autoplay_seed(&self) -> Option<(String, String)> {
-        let seed = self.state.now_playing.as_ref()?;
-        if !seed.uri.starts_with("spotify:track:") {
-            return None;
-        }
-        let context = if self.queue.context_uri.is_empty() {
-            seed.uri.clone()
-        } else {
-            self.queue.context_uri.clone()
-        };
-        if !context.starts_with("spotify:") || rustify_core::local_files::is_local_uri(&context) {
-            return None;
-        }
-        let context = if context == catalog::COLLECTION_TRACKS_URI {
-            catalog::LIKED_SONGS_URI.to_string()
-        } else {
-            context
-        };
-        Some((context, seed.uri.clone()))
+        self.queue.autoplay_seed(self.state.now_playing.as_ref()?)
     }
 
     /// Fetch the autoplay continuation in the background while the last
     /// context track is still playing, so the transition stays gapless.
     fn maybe_prefetch_autoplay(&mut self) {
-        if !self.can_autoplay() || !self.queue.upcoming(1).is_empty() {
+        if !self.queue.can_autoplay() || !self.queue.upcoming(1).is_empty() {
             return;
         }
         let Some((context, recent)) = self.autoplay_seed() else {
@@ -1210,10 +1340,15 @@ impl Engine {
         let (tx, rx) = mpsc::channel();
         let (sp, api) = (self.loader.sp.clone(), self.loader.api.clone());
         self.loader.spawn(async move {
-            let res = catalog::load_autoplay(&sp, &api, &context, &recent)
-                .await
-                .map_err(|e| e.to_string());
-            let _ = tx.send(res);
+            let res = if youtube::is_track(&recent) {
+                // As on the site, the radio of the song that plays.
+                innertube::radio(&recent).await
+            } else {
+                catalog::load_autoplay(&sp, &api, &context, &recent)
+                    .await
+                    .map(|tracks| Radio { tracks, more: None })
+            };
+            let _ = tx.send(res.map_err(|e| e.to_string()));
         });
         self.autoplay = Some(AutoplayJob { key, rx });
     }
@@ -1230,14 +1365,17 @@ impl Engine {
             return;
         };
         match res {
-            Ok(Ok(tracks)) => {
+            Ok(Ok(radio)) => {
                 self.autoplay = None;
-                if self.queue.append_autoplay(tracks) > 0 {
+                if self.queue.add_radio(RadioPart::Autoplay, radio) > 0 {
                     self.sync_queue_state();
                     self.publish();
                     if self.state.playing && self.queue.auto_advance {
                         self.prefetch_next();
                     }
+                } else if youtube::is_track(&key.1) {
+                    // A radio of songs that all played already would be asked for again and again.
+                    self.autoplay_suppress = Some(key);
                 }
             }
             Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
@@ -1248,22 +1386,10 @@ impl Engine {
         }
     }
 
-    /// A YouTube Music song that plays by itself, from a link or a search, goes on with its radio,
-    /// as on the site. The radio joins the context, so that repeat plays all of it again and only
-    /// repeat one plays the song again.
-    fn radio_seed(&self) -> Option<(u64, String)> {
-        let q = &self.queue;
-        let seed = self.state.now_playing.as_ref()?;
-        let lone = q.before_dj.is_none()
-            && q.autoplay_current.is_none()
-            && q.context_tracks.len() == 1
-            && q.context_tracks[0].uri == seed.uri
-            && rustify_core::youtube::container(&q.context_uri).is_none();
-        (lone && rustify_core::youtube::is_track(&seed.uri)).then(|| (q.revision, seed.uri.clone()))
-    }
-
+    /// Asks YouTube Music for the radio of a lone song, or for the next songs of a radio near its
+    /// end, one at a time.
     fn maybe_fetch_radio(&mut self) {
-        let Some(key) = self.radio_seed() else {
+        let Some(key) = self.state.now_playing.as_ref().and_then(|t| self.queue.radio_ask(t)) else {
             return;
         };
         if self.radio_asked.as_ref() == Some(&key) {
@@ -1271,10 +1397,13 @@ impl Engine {
         }
         self.radio_asked = Some(key.clone());
         let (tx, rx) = mpsc::channel();
-        let uri = key.1.clone();
+        let ask = key.1.clone();
         self.loader.spawn(async move {
-            let res = rustify_core::youtube::innertube::radio(&uri).await.map_err(|e| e.to_string());
-            let _ = tx.send(res);
+            let res = match &ask {
+                RadioAsk::Song(uri) => innertube::radio(uri).await,
+                RadioAsk::More(token, _) => innertube::radio_more(token).await,
+            };
+            let _ = tx.send(res.map_err(|e| e.to_string()));
         });
         self.radio = Some(RadioJob { key, rx });
     }
@@ -1283,21 +1412,15 @@ impl Engine {
         let Some(job) = self.radio.as_ref() else {
             return;
         };
-        let tracks = match job.rx.try_recv() {
+        let radio = match job.rx.try_recv() {
             Err(TryRecvError::Empty) => return,
-            Ok(Ok(tracks)) => Some(tracks),
+            Ok(Ok(radio)) => Some(radio),
             Ok(Err(_)) | Err(TryRecvError::Disconnected) => None,
         };
-        let Some(RadioJob { key: (revision, uri), .. }) = self.radio.take() else {
+        let Some(RadioJob { key: (revision, ask), .. }) = self.radio.take() else {
             return;
         };
-        // Another context may have begun meanwhile.
-        let q = &self.queue;
-        let same = q.revision == revision && q.context_tracks.len() == 1 && q.context_tracks[0].uri == uri;
-        let Some(tracks) = tracks.filter(|_| same) else {
-            return;
-        };
-        if self.queue.extend_context(tracks) > 0 {
+        if self.queue.take_radio(revision, &ask, radio) > 0 {
             self.sync_queue_state();
             self.publish();
             if self.state.playing && self.queue.auto_advance {
@@ -1313,7 +1436,7 @@ impl Engine {
 
     /// Manual Next at the end of a context: fetch/attach autoplay and start it.
     fn next_from_autoplay(&mut self) -> bool {
-        if !self.can_autoplay() || self.autoplay_seed().is_none() {
+        if !self.queue.can_autoplay() || self.autoplay_seed().is_none() {
             self.empty_next();
             return false;
         }
@@ -1327,11 +1450,11 @@ impl Engine {
         self.fade_player();
         self.player = None;
         self.maybe_prefetch_autoplay();
-        if let Some(tracks) = self.wait_for_autoplay() {
+        if let Some(radio) = self.wait_for_autoplay() {
             if self.stop_requested || self.pending.is_some() {
                 return true;
             }
-            if self.queue.append_autoplay(tracks) > 0 {
+            if self.queue.add_radio(RadioPart::Autoplay, radio) > 0 {
                 if let Some(t) = self.queue.next_track(true) {
                     self.sync_queue_state();
                     self.pending = Some(t);
@@ -1355,7 +1478,7 @@ impl Engine {
 
     /// Waits for the prefetched autoplay batch while keeping player commands
     /// responsive. Returns `None` on stop/context change/error.
-    fn wait_for_autoplay(&mut self) -> Option<Vec<Track>> {
+    fn wait_for_autoplay(&mut self) -> Option<Radio> {
         let started = Instant::now();
         loop {
             while let Ok(cmd) = self.rx.try_recv() {
@@ -1402,7 +1525,7 @@ impl Engine {
             if let Some(res) = result {
                 self.autoplay = None;
                 return match res {
-                    Ok(tracks) if !tracks.is_empty() => Some(tracks),
+                    Ok(radio) if !radio.tracks.is_empty() => Some(radio),
                     _ => None,
                 };
             }
@@ -2646,7 +2769,7 @@ impl Engine {
                     None
                 };
                 let want_autoplay =
-                    next.is_none() && self.can_autoplay() && self.autoplay_seed().is_some();
+                    next.is_none() && self.queue.can_autoplay() && self.autoplay_seed().is_some();
                 self.state.ab_repeat_available = false;
                 self.state.ab_repeat.clear();
                 self.state.playing = false;
@@ -2662,11 +2785,11 @@ impl Engine {
                     self.publish();
                     self.player = None;
                     self.maybe_prefetch_autoplay();
-                    if let Some(tracks) = self.wait_for_autoplay() {
+                    if let Some(radio) = self.wait_for_autoplay() {
                         if self.stop_requested || self.pending.is_some() {
                             return;
                         }
-                        if self.queue.append_autoplay(tracks) > 0 {
+                        if self.queue.add_radio(RadioPart::Autoplay, radio) > 0 {
                             if let Some(t) = self.queue.next_track(true) {
                                 self.sync_queue_state();
                                 self.pending = Some(t);
@@ -2966,6 +3089,186 @@ mod tests {
         shuffled.sort();
         assert_eq!(shuffled, ["s1", "s2", "s3"]);
         assert_eq!(q.current_track().unwrap().title, "other");
+    }
+
+    /// A song of YouTube Music, by a name of up to 11 letters.
+    fn yt(name: &str) -> Track {
+        Track { uri: format!("ytm:{name:_<11}"), title: name.into(), artist_names: "Artist".into(), playable: true, ..Default::default() }
+    }
+
+    /// A page of a radio.
+    fn page(names: &[&str], more: Option<&str>) -> Radio {
+        Radio { tracks: names.iter().map(|n| yt(n)).collect(), more: more.map(str::to_string) }
+    }
+
+    #[test]
+    fn a_radio_asks_for_more_near_its_end() {
+        let titles = |q: &QueueModel| q.upcoming(20).into_iter().map(|u| u.track.title).collect::<Vec<_>>();
+        let token = |q: &QueueModel| q.radio_more.as_ref().map(|(t, part)| (t.clone(), *part));
+        let mut q = QueueModel::new();
+        let seed = yt("seed");
+        q.set_single(seed.clone());
+        let (revision, song) = q.radio_ask(&seed).unwrap();
+        assert_eq!((revision, &song), (q.revision, &RadioAsk::Song(seed.uri.clone())));
+        let first = page(&["seed", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"], Some("t1"));
+        assert_eq!(q.take_radio(revision, &song, Some(first)), 8);
+        assert_eq!(token(&q), Some(("t1".into(), RadioPart::Context)));
+        assert_eq!(q.radio_ask(&seed), None, "eight songs to come");
+        for _ in 0..3 {
+            q.next_track(true);
+        }
+        let playing = q.current_track().unwrap();
+        let (revision, more) = q.radio_ask(&playing).unwrap();
+        assert_eq!(more, RadioAsk::More("t1".into(), RadioPart::Context));
+        // With repeat the radio so far plays again, and it waits for a queue that goes on by itself.
+        q.repeat = RepeatMode::Context;
+        assert_eq!(q.radio_ask(&playing), None);
+        q.repeat = RepeatMode::Track;
+        assert!(q.radio_ask(&playing).is_some());
+        q.repeat = RepeatMode::Off;
+        q.auto_advance = false;
+        assert_eq!(q.radio_ask(&playing), None);
+        q.auto_advance = true;
+        assert_eq!(q.autoplay_seed(&playing), None, "the radio goes on by itself");
+        assert_eq!(q.take_radio(revision.wrapping_add(1), &more, Some(page(&["late"], Some("tx")))), 0, "another revision");
+        // The pages of the site share songs.
+        assert_eq!(q.take_radio(revision, &more, Some(page(&["r2", "r9", "seed", "r10", "r9"], Some("t2")))), 2);
+        assert_eq!(titles(&q), ["r4", "r5", "r6", "r7", "r8", "r9", "r10"]);
+        assert_eq!(token(&q), Some(("t2".into(), RadioPart::Context)));
+        assert_eq!(q.radio_ask(&playing), None);
+        q.next_track(true);
+        q.next_track(true);
+        let playing = q.current_track().unwrap();
+        let (revision, more) = q.radio_ask(&playing).unwrap();
+        // A page without a new song ends the radio.
+        assert_eq!(q.take_radio(revision, &more, Some(page(&["r1", "r9"], Some("t3")))), 0);
+        assert_eq!((token(&q), q.radio_ask(&playing)), (None, None));
+        while q.next_track(true).is_some() {}
+        // Then autoplay goes on from its last song.
+        let last = q.current_track().unwrap();
+        assert_eq!(last.title, "r10");
+        assert_eq!(q.autoplay_seed(&last), Some((String::new(), last.uri.clone())));
+    }
+
+    #[test]
+    fn a_radio_ends_without_a_page_or_a_new_token() {
+        let mut q = QueueModel::new();
+        let seed = yt("seed");
+        q.set_single(seed.clone());
+        let (revision, song) = q.radio_ask(&seed).unwrap();
+        q.take_radio(revision, &song, Some(page(&["r1", "r2"], Some("t1"))));
+        let (revision, more) = q.radio_ask(&seed).unwrap();
+        assert_eq!(q.take_radio(revision, &more, None), 0);
+        assert!(q.radio_more.is_none(), "a page that does not come");
+        q.set_single(seed.clone());
+        let (revision, song) = q.radio_ask(&seed).unwrap();
+        q.take_radio(revision, &song, Some(page(&["r1"], Some("t1"))));
+        let (revision, more) = q.radio_ask(&seed).unwrap();
+        assert_eq!(q.take_radio(revision, &more, Some(page(&["r2"], Some("t1")))), 1);
+        assert!(q.radio_more.is_none(), "the same token again");
+        // A radio that comes after another context began is dropped.
+        q.set_single(seed.clone());
+        let (revision, song) = q.radio_ask(&seed).unwrap();
+        q.set_single(yt("other"));
+        assert_eq!(q.take_radio(revision, &song, Some(page(&["r1"], Some("t1")))), 0);
+        assert_eq!((q.context_tracks.len(), q.radio_more.is_none()), (1, true));
+    }
+
+    #[test]
+    fn a_shuffled_radio_plays_each_song_once() {
+        let mut q = QueueModel::new();
+        q.set_shuffle(true);
+        let seed = yt("seed");
+        q.set_single(seed.clone());
+        let (revision, song) = q.radio_ask(&seed).unwrap();
+        q.take_radio(revision, &song, Some(page(&["a", "b", "c", "d", "e", "f", "g", "h"], Some("t1"))));
+        assert_eq!(q.songs_left(), 8);
+        let mut played = vec![q.current_track().unwrap().title];
+        for _ in 0..3 {
+            played.push(q.next_track(true).unwrap().title);
+        }
+        assert_eq!(q.songs_left(), 5);
+        let (revision, more) = q.radio_ask(&q.current_track().unwrap()).unwrap();
+        assert_eq!(q.take_radio(revision, &more, Some(page(&["a", "i", "j"], None))), 2);
+        assert_eq!((q.songs_left(), q.radio_more.is_none()), (7, true));
+        while let Some(t) = q.next_track(true) {
+            played.push(t.title);
+        }
+        played.sort();
+        assert_eq!(played, ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "seed"]);
+    }
+
+    #[test]
+    fn a_youtube_album_plays_on_with_the_radio_of_its_last_song() {
+        let titles = |q: &QueueModel| q.upcoming(20).into_iter().map(|u| u.track.title).collect::<Vec<_>>();
+        let mut q = QueueModel::new();
+        let album = vec![yt("a"), yt("b")];
+        q.set_context("Album".into(), "ytm:album:MPREb_x".into(), album.clone(), 0);
+        assert_eq!(q.next_track(true).unwrap().title, "b");
+        assert!(q.can_autoplay());
+        assert_eq!(q.autoplay_seed(&album[1]), Some(("ytm:album:MPREb_x".into(), album[1].uri.clone())));
+        assert_eq!(q.radio_ask(&album[1]), None, "an album is not a lone song");
+        for (repeat, advance) in [(RepeatMode::Context, true), (RepeatMode::Track, true), (RepeatMode::Off, false)] {
+            q.repeat = repeat;
+            q.auto_advance = advance;
+            assert!(!q.can_autoplay(), "{repeat:?} {advance}");
+        }
+        q.repeat = RepeatMode::Off;
+        q.auto_advance = true;
+        // The radio of the last song comes as autoplay, without the songs of the album.
+        assert_eq!(q.add_radio(RadioPart::Autoplay, page(&["a", "b", "r1", "r2"], Some("t1"))), 2);
+        assert_eq!(titles(&q), ["r1", "r2"]);
+        assert!(q.upcoming(20).iter().all(|u| matches!(u.source, UpcomingSource::Autoplay(_))));
+        assert_eq!(q.autoplay_seed(&album[1]), None, "the radio goes on by itself");
+        let (revision, more) = q.radio_ask(&album[1]).unwrap();
+        assert_eq!(more, RadioAsk::More("t1".into(), RadioPart::Autoplay));
+        assert_eq!(q.take_radio(revision, &more, Some(page(&["r2", "r3"], Some("t2")))), 1);
+        assert_eq!(titles(&q), ["r1", "r2", "r3"]);
+        assert_eq!(q.next_track(true).unwrap().title, "r1");
+        assert_eq!(q.current_track().unwrap().title, "r1");
+        // Repeat plays the album again, and the radio waits.
+        q.repeat = RepeatMode::Context;
+        assert_eq!(q.radio_ask(&yt("r1")), None);
+        q.repeat = RepeatMode::Off;
+        // A page that comes after another context began is dropped.
+        let (revision, more) = q.radio_ask(&yt("r1")).unwrap();
+        q.set_context("List".into(), "ytm:playlist:VLx".into(), vec![yt("p1"), yt("p2")], 0);
+        assert_eq!(q.take_radio(revision, &more, Some(page(&["late"], Some("t3")))), 0);
+        assert_eq!((titles(&q), q.radio_more.is_none()), (vec!["p2".to_string()], true));
+    }
+
+    #[test]
+    fn who_autoplay_goes_on_from() {
+        let mut q = QueueModel::new();
+        // A lone YouTube Music song has its radio in the context.
+        let song = yt("song");
+        q.set_single(song.clone());
+        assert_eq!(q.autoplay_seed(&song), None);
+        assert!(matches!(q.radio_ask(&song), Some((_, RadioAsk::Song(_)))));
+        // Search results, or any other list.
+        q.set_context("Search".into(), String::new(), vec![yt("s1"), song.clone()], 1);
+        assert_eq!(q.autoplay_seed(&song), Some((String::new(), song.uri.clone())));
+        // A single on its album page is an album.
+        q.set_context("Single".into(), "ytm:album:MPREb_y".into(), vec![song.clone()], 0);
+        assert_eq!(q.radio_ask(&song), None);
+        assert_eq!(q.autoplay_seed(&song), Some(("ytm:album:MPREb_y".into(), song.uri.clone())));
+        // Spotify as before.
+        let t = track("1");
+        q.set_context("ctx".into(), "spotify:playlist:p".into(), vec![t.clone()], 0);
+        assert_eq!(q.autoplay_seed(&t), Some(("spotify:playlist:p".into(), t.uri.clone())));
+        assert_eq!(q.radio_ask(&t), None);
+        q.set_single(t.clone());
+        assert_eq!(q.autoplay_seed(&t), Some((t.uri.clone(), t.uri.clone())));
+        q.set_context("Liked".into(), catalog::COLLECTION_TRACKS_URI.into(), vec![t.clone()], 0);
+        assert_eq!(q.autoplay_seed(&t), Some((catalog::LIKED_SONGS_URI.into(), t.uri.clone())));
+        q.set_context("ctx".into(), "ytm:playlist:VLx".into(), vec![t.clone()], 0);
+        assert_eq!(q.autoplay_seed(&t), None);
+        let local = Track { uri: "spotify:local:a:b:c:3".into(), ..t.clone() };
+        assert_eq!(q.autoplay_seed(&local), None);
+        q.set_context("DJ".into(), rustify_core::dj::URI.into(), vec![t.clone()], 0);
+        assert!(!q.can_autoplay());
+        q.set_context("DJ".into(), rustify_core::dj::URI.into(), vec![song.clone()], 0);
+        assert!(!q.can_autoplay() && q.radio_ask(&song).is_none());
     }
 
     #[test]

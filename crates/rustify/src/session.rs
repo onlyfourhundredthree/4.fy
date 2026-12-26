@@ -1531,6 +1531,11 @@ impl Desk {
         self.v.started = true;
         self.v.pending_play = None;
         self.v.restore = None;
+        if youtube::is_track(&t.uri) {
+            // The song goes on with its radio, so the queue is named after that.
+            let label = tf("Radio: {title}", &[("title", &t.title)]);
+            return self.player.play_context(label, String::new(), vec![t.clone()], 0);
+        }
         self.player.play_track(t.clone())
     }
     pub fn choose_playlist_cover(&mut self, ctx: &mut Context, uri: &str) {
