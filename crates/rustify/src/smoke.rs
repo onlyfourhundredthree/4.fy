@@ -336,8 +336,9 @@ async fn live_memory_navigation() {
     if app.0.movie.frames.is_empty() {
         // Tracks without a Canvas still exercise texture upload and cleanup.
         app.0.movie.available = Some(true);
-        let size = (worker::VW * worker::VH * 3 / 2) as usize;
-        app.0.movie.frames.push(Arc::new(vec![128; size]));
+        let (w, h) = (worker::VW as usize, worker::VH as usize);
+        let frame = crate::canvas_frame::pack(&vec![128; w * h * 3 / 2], w, h).unwrap();
+        app.0.movie.frames.push(Arc::new(frame));
         host.step(&mut app, 0.05, &[]);
     }
     let frame = Arc::downgrade(&app.0.movie.frames[0]);

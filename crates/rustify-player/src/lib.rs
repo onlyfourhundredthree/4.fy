@@ -35,23 +35,11 @@ fn license_restricted(err: &SpotifyError) -> bool {
     matches!(err, SpotifyError::Status { status, .. } if *status == 403)
 }
 
-/// Typical tracks are decoded from memory so disk contention cannot stall the
-/// playback worker; long files above the limit stay file-backed. 24 MB holds
-/// ten minutes of Ogg at 320 kbit/s; lossless files read from disk instead.
-const CACHE_MEMORY_LIMIT: u64 = 24 * 1024 * 1024;
-
-fn cached_decoder(mut file: std::fs::File) -> Result<StreamDecoder, String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
-    if len <= CACHE_MEMORY_LIMIT {
-        let mut bytes = Vec::with_capacity(len as usize);
-        if file.read_to_end(&mut bytes).is_ok() {
-            return StreamDecoder::audio(Arc::new(bytes));
-        }
-        if file.seek(SeekFrom::Start(0)).is_err() {
-            return Err("audio cache seek failed".into());
-        }
-    }
+/// A downloaded track plays from its file, as a first play and a lossless one
+/// already do. Reading it into memory kept up to 24 MB per open track, twice
+/// that while one song blends into the next, though the output already holds
+/// two seconds of decoded audio against a slow disk.
+fn cached_decoder(file: std::fs::File) -> Result<StreamDecoder, String> {
     StreamDecoder::cached(file)
 }
 

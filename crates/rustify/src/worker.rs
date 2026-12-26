@@ -33,7 +33,7 @@ pub enum Event {
     Art(String, Result<(u32, u32, Vec<u8>, u32, Vec<u8>), bool>, bool),
     SearchMore(Route, SearchGroup, u64, Result<SearchData, &'static str>),
     Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
-    Movie(String, u64, Vec<Arc<Vec<u8>>>),
+    Movie(String, u64, crate::canvas_frame::Frames),
     History(Option<Vec<RecentItem>>),
     Changed(Result<Option<String>, &'static str>),
     Picked(Option<String>),

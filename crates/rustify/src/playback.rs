@@ -80,7 +80,10 @@ pub struct Movie {
     pub info: Option<canvas::CanvasInfo>,
     pub meta_task: Option<tokio::task::JoinHandle<()>>,
     pub task: Option<tokio::task::JoinHandle<()>>,
-    pub frames: Vec<Arc<Vec<u8>>>,
+    pub frames: crate::canvas_frame::Frames,
+    /// The frame on screen and its index, opened. The buffer is reused once
+    /// the renderer has uploaded it.
+    shown: Option<(usize, Arc<Vec<u8>>)>,
     pub start: f64,
     pub last_visible: f64,
     pub token: u64,
@@ -112,6 +115,7 @@ impl Movie {
             ctx.remove_image(id)
         }
         self.frames.clear();
+        self.shown = None;
         self.last = 0;
         self.video_retry_at = 0.;
         self.video_failures = 0;
@@ -144,8 +148,9 @@ impl Movie {
         self.meta_failures = self.meta_failures.saturating_add(1);
         self.meta_retry_at = now + canvas_retry_delay(self.meta_failures);
     }
-    pub fn video_loaded(&mut self, now: f64, frames: Vec<Arc<Vec<u8>>>) {
+    pub fn video_loaded(&mut self, now: f64, frames: crate::canvas_frame::Frames) {
         self.frames = frames;
+        self.shown = None;
         self.available = Some(true);
         self.video_failures = 0;
         self.video_retry_at = 0.;
@@ -154,6 +159,7 @@ impl Movie {
     }
     pub fn video_failed(&mut self, now: f64) {
         self.frames.clear();
+        self.shown = None;
         self.last = 0;
         self.video_failures = self.video_failures.saturating_add(1);
         if self.video_failures >= 3 {
@@ -181,9 +187,14 @@ impl Movie {
             self.last
         };
         if idx != self.last || self.tex.is_none() {
-            self.tex = ui
-                .ctx
-                .upload_nv12(self.tex, VW, VH, self.frames[idx].clone());
+            // Without a GPU nothing takes the frame, so it is not opened again.
+            let frame = match &self.shown {
+                Some((at, frame)) if *at == idx => Some(frame.clone()),
+                _ => self.open(idx),
+            };
+            if let Some(frame) = frame {
+                self.tex = ui.ctx.upload_nv12(self.tex, VW, VH, frame);
+            }
             self.last = idx
         }
         if let Some(id) = self.tex {
@@ -191,6 +202,17 @@ impl Movie {
             let mask = p.add_mask(a, 30., false, Default::default());
             p.with_mask(mask, |p| p.video_nv12(a, id, VW, VH))
         }
+    }
+    /// Opens frame `idx` for upload, into the last buffer when the renderer
+    /// is done with it.
+    fn open(&mut self, idx: usize) -> Option<Arc<Vec<u8>>> {
+        let mut buf = self.shown.take().map_or_else(Default::default, |(_, buf)| buf);
+        if Arc::get_mut(&mut buf).is_none() {
+            buf = Default::default();
+        }
+        crate::canvas_frame::unpack(self.frames.get(idx)?, Arc::get_mut(&mut buf)?)?;
+        self.shown = Some((idx, buf.clone()));
+        Some(buf)
     }
 }
 fn displayed_progress(position_ms: u64, duration_ms: u64, seek: Option<f32>) -> f32 {
@@ -1271,7 +1293,7 @@ mod tests {
         m.video_failed(12.);
         assert_eq!(m.available, Some(false));
         assert!(!m.video_due(100.));
-        m.video_loaded(20., vec![Arc::new(vec![0; 16])]);
+        m.video_loaded(20., vec![Arc::new(crate::canvas_frame::pack(&[0; 12], 4, 2).unwrap())]);
         assert_eq!(m.available, Some(true));
         assert_eq!(m.frames.len(), 1);
         assert!(m.video_due(20.));

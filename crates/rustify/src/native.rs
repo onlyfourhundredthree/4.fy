@@ -1,10 +1,10 @@
 //! Native platform services: folder picker and Canvas frame decoding.
 //! Windows uses shell/Media Foundation; other desktops use desktop dialogs and
 //! the cross-platform Canvas decoder (`canvas_codec`).
-use super::Arc;
-
 #[cfg(windows)]
 use super::worker::{FPS, VH, VW};
+#[cfg(windows)]
+use super::Arc;
 #[cfg(windows)]
 use windows::{
     core::Interface,
@@ -81,7 +81,7 @@ pub fn pick_folder() -> Option<String> {
 }
 
 #[cfg(not(windows))]
-pub fn decode_canvas(bytes: Vec<u8>) -> Option<Vec<Arc<Vec<u8>>>> {
+pub fn decode_canvas(bytes: Vec<u8>) -> Option<super::canvas_frame::Frames> {
     use super::worker::{FPS, VH, VW};
     super::canvas_codec::decode(&bytes, VW as usize, VH as usize, FPS)
 }
@@ -202,7 +202,7 @@ fn a_picked_path_keeps_its_spaces() {
 }
 
 #[cfg(windows)]
-pub fn decode_canvas(bytes: Vec<u8>) -> Option<Vec<Arc<Vec<u8>>>> {
+pub fn decode_canvas(bytes: Vec<u8>) -> Option<super::canvas_frame::Frames> {
     // The source is an in-memory Canvas MP4, never an episode video or URL.
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
@@ -273,7 +273,9 @@ pub fn decode_canvas(bytes: Vec<u8>) -> Option<Vec<Arc<Vec<u8>>>> {
                     return None;
                 }
             }
-            let frame = Arc::new(scale(&tmp, w, h, pitch, rows));
+            // Packed straight away, so the raw frames of a clip never pile up.
+            let (dw, dh) = (VW as usize, VH as usize);
+            let frame = Arc::new(super::canvas_frame::pack(&scale(&tmp, w, h, pitch, rows), dw, dh)?);
             while frames.len() < index.min(179) {
                 frames.push(frames.last().cloned().unwrap_or_else(|| frame.clone()))
             }

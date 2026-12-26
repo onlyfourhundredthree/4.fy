@@ -347,12 +347,16 @@ fn scale(frame: &rust_h264::decoder::Frame, vw: usize, vh: usize) -> Option<Vec<
     Some(out)
 }
 
-fn push_frame(
-    frames: &mut Vec<Arc<Vec<u8>>>,
+/// What becomes of each scaled NV12 frame as soon as it is decoded.
+type Keep<'a, T> = &'a dyn Fn(Vec<u8>) -> Option<T>;
+
+fn push_frame<T>(
+    frames: &mut Vec<Arc<T>>,
     index: usize,
     frame: &rust_h264::decoder::Frame,
     vw: usize,
     vh: usize,
+    keep: Keep<T>,
 ) -> Option<bool> {
     if index >= 180 {
         return Some(true);
@@ -360,7 +364,7 @@ fn push_frame(
     if index < frames.len() {
         return Some(false);
     }
-    let arc = Arc::new(scale(frame, vw, vh)?);
+    let arc = Arc::new(keep(scale(frame, vw, vh)?)?);
     while frames.len() < index {
         frames.push(frames.last().cloned().unwrap_or_else(|| arc.clone()));
     }
@@ -368,10 +372,15 @@ fn push_frame(
     Some(false)
 }
 
-pub fn decode(mp4: &[u8], vw: usize, vh: usize, fps: f64) -> Option<Vec<Arc<Vec<u8>>>> {
+/// Decodes a Canvas clip into packed frames of `vw`x`vh`.
+pub fn decode(mp4: &[u8], vw: usize, vh: usize, fps: f64) -> Option<crate::canvas_frame::Frames> {
+    decode_with(mp4, vw, vh, fps, &|raw| crate::canvas_frame::pack(&raw, vw, vh))
+}
+
+fn decode_with<T>(mp4: &[u8], vw: usize, vh: usize, fps: f64, keep: Keep<T>) -> Option<Vec<Arc<T>>> {
     let track = video_track(mp4)?;
     let config = parse_avcc_config(&track.avcc).ok()?;
-    let mut frames: Vec<Arc<Vec<u8>>> = Vec::new();
+    let mut frames: Vec<Arc<T>> = Vec::new();
     if let Some(step) = track.frame_step {
         use rust_h264::threading::ThreadedDecoder;
         let threads = std::thread::available_parallelism()
@@ -388,7 +397,7 @@ pub fn decode(mp4: &[u8], vw: usize, vh: usize, fps: f64) -> Option<Vec<Arc<Vec<
             let data = mp4.get(sample.offset..sample.offset + sample.size)?;
             for nal in parse_avcc(data, config.length_size) {
                 for frame in decoder.decode_nal(&nal).ok()? {
-                    if push_frame(&mut frames, index(shown), &frame, vw, vh)? {
+                    if push_frame(&mut frames, index(shown), &frame, vw, vh, keep)? {
                         return Some(frames);
                     }
                     shown += 1;
@@ -396,7 +405,7 @@ pub fn decode(mp4: &[u8], vw: usize, vh: usize, fps: f64) -> Option<Vec<Arc<Vec<
             }
         }
         for frame in decoder.flush() {
-            if push_frame(&mut frames, index(shown), &frame, vw, vh)? {
+            if push_frame(&mut frames, index(shown), &frame, vw, vh, keep)? {
                 return Some(frames);
             }
             shown += 1;
@@ -410,7 +419,7 @@ pub fn decode(mp4: &[u8], vw: usize, vh: usize, fps: f64) -> Option<Vec<Arc<Vec<
     let mut base: Option<i64> = None;
     let accept = |frame: &rust_h264::decoder::Frame,
                   pts: i64,
-                  frames: &mut Vec<Arc<Vec<u8>>>,
+                  frames: &mut Vec<Arc<T>>,
                   base: &mut Option<i64>| {
         let start = *base.get_or_insert(pts);
         let elapsed = pts.saturating_sub(start) as f64 / track.timescale as f64;
@@ -420,6 +429,7 @@ pub fn decode(mp4: &[u8], vw: usize, vh: usize, fps: f64) -> Option<Vec<Arc<Vec<
             frame,
             vw,
             vh,
+            keep,
         )
     };
     for sample in &track.samples {
@@ -449,8 +459,33 @@ mod tests {
         let mp4 = include_bytes!("../tests/fixtures/canvas_tiny.mp4");
         let frames = decode(mp4, 288, 512, 20.).expect("decode");
         assert!((12..=20).contains(&frames.len()), "{}", frames.len());
-        assert_eq!(frames[0].len(), 288 * 512 * 3 / 2);
+        let mut nv12 = Vec::new();
+        crate::canvas_frame::unpack(&frames[0], &mut nv12).unwrap();
+        assert_eq!(nv12.len(), 288 * 512 * 3 / 2);
         assert!(frames.iter().any(|f| f != &frames[0]));
+    }
+
+    #[test]
+    fn packed_canvas_frames_are_small_and_look_like_the_decoded_ones() {
+        let mp4 = include_bytes!("../tests/fixtures/canvas_tiny.mp4");
+        let raw = decode_with(mp4, 288, 512, 20., &Some).expect("decode");
+        let packed = decode(mp4, 288, 512, 20.).expect("decode");
+        assert_eq!(raw.len(), packed.len());
+        let size = 288 * 512 * 3 / 2;
+        let (mut kept, mut worst) = (0, 0f64);
+        let mut nv12 = Vec::new();
+        for (raw, packed) in raw.iter().zip(&packed) {
+            crate::canvas_frame::unpack(packed, &mut nv12).unwrap();
+            worst = worst.max(crate::canvas_frame::mean_error(raw, &nv12));
+            kept += packed.bytes();
+        }
+        eprintln!("{} frames: {kept} bytes packed, {} raw, worst mean error {worst:.2}", packed.len(), size * packed.len());
+        assert!(kept * 4 < size * packed.len());
+        assert!(worst < 3., "{worst}");
+        // A frame shown for longer is still kept only once.
+        let unique = packed.iter().enumerate().filter(|(i, f)| *i == 0 || !Arc::ptr_eq(f, &packed[i - 1])).count();
+        let distinct = raw.iter().enumerate().filter(|(i, f)| *i == 0 || !Arc::ptr_eq(f, &raw[i - 1])).count();
+        assert_eq!(unique, distinct);
     }
 
     #[test]

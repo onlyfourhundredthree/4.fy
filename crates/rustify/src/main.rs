@@ -30,6 +30,7 @@ mod verse;
 use rust_glass::winit::window::{Fullscreen, Window};
 #[cfg(any(not(windows), test))]
 mod canvas_codec;
+mod canvas_frame;
 mod changes;
 mod library;
 mod menus;

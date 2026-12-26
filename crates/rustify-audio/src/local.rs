@@ -885,6 +885,37 @@ mod tests {
         }
     }
 
+    /// Spotify files start with a page of their own metadata and can end with
+    /// stray bytes after the last page. The memory reader cuts both off; the
+    /// file reader skips the first and the Ogg reader ends quietly at the rest.
+    #[test]
+    fn a_cached_vorbis_file_plays_like_the_same_file_in_memory() {
+        let mut meta = b"OggS\0\x06".to_vec();
+        meta.extend_from_slice(&[0; 20]);
+        meta.extend_from_slice(&[1, 16]);
+        meta.extend_from_slice(b"spotify-metadata");
+        let whole = rest(&mut StreamDecoder::audio(Arc::new(SWEEP_OGG.to_vec())).unwrap());
+        let path = std::env::temp_dir().join(format!("rustify-cached-{}.ogg", std::process::id()));
+        for tail in [&b""[..], &[0], &[0; 300], b"OggS\0", b"OggS\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x05"] {
+            let data = [&meta[..], SWEEP_OGG, tail].concat();
+            assert!(close(&rest(&mut StreamDecoder::audio(Arc::new(data.clone())).unwrap()), &whole));
+            std::fs::write(&path, &data).unwrap();
+            let mut stream = StreamDecoder::cached(File::open(&path).unwrap()).unwrap();
+            let (rate, channels) = (stream.rate as u64, stream.channels);
+            let got = rest(&mut stream);
+            assert!(close(&got, &whole), "{} of {} samples with {} stray bytes", got.len(), whole.len(), tail.len());
+            let last = (whole.len() / channels) as u64 - rate / 10;
+            for frame in [last, rate, 0] {
+                assert!(stream.seek(frame).unwrap(), "{frame} with {} stray bytes", tail.len());
+                let at = frame as usize * channels;
+                let n = stream.samples().len();
+                assert!(n > 0 && close(stream.samples(), &whole[at..at + n]), "{frame}");
+            }
+            assert!(!stream.seek(rate * 600).unwrap());
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
     #[test]
     fn interrupted_download_is_an_error_not_the_end_of_the_track() {
         let audio = GrowingAudio::in_memory();
