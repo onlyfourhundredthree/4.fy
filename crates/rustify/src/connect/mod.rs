@@ -65,6 +65,44 @@ fn diagnostic(event: &str, detail: u64) {
     }
 }
 
+/// How long Connect waits for the access token, and for Spotify to take this device.
+const TOKEN_WAIT: Duration = Duration::from_secs(10);
+const REGISTER_WAIT: Duration = Duration::from_secs(20);
+
+/// The access token, without cutting off a refresh that is under way: that goes on by itself,
+/// since a refresh stopped halfway may lose the token Spotify has just handed out instead.
+async fn token(session: &AuthSession) -> Result<String> {
+    let session = session.clone();
+    let refresh = tokio::spawn(async move { session.token().await });
+    match timeout(TOKEN_WAIT, refresh).await {
+        Ok(Ok(Ok(token))) => Ok(token),
+        Ok(_) => Err("Sign in again"),
+        Err(_) => {
+            diagnostic("Token timed out", 0);
+            Err("Connection timed out")
+        }
+    }
+}
+
+/// Runs `task` on a thread of its own. On the runtime that the app shares, a task that blocked
+/// its thread kept the Connect task it had just woken from running again: Connect then waited
+/// without end and without a word, past every timeout, and Spotify heard nothing of what played.
+fn run_apart(name: &str, task: impl Future<Output = ()> + Send + 'static) {
+    match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => {
+            let started = std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || runtime.block_on(task));
+            if started.is_err() {
+                diagnostic("Thread unavailable", 0);
+            }
+        }
+        Err(_) => {
+            tokio::spawn(task);
+        }
+    }
+}
+
 pub(super) fn device_name() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
@@ -556,7 +594,7 @@ struct Link {
 
 impl Link {
     async fn open(session: &AuthSession, id: &str) -> Result<Self> {
-        let token = session.token().await.map_err(|_| "Sign in again")?;
+        let token = token(session).await?;
         let mut url = reqwest::Url::parse("https://dealer.g2.spotify.com:443/").unwrap();
         url.query_pairs_mut().append_pair("access_token", &token);
         // No redirects: the next request would carry this URL as its referer.
@@ -618,7 +656,7 @@ impl Link {
 
 impl Client {
     async fn request(&self, method: reqwest::Method, path: &str, body: Vec<u8>) -> Result<Vec<u8>> {
-        let token = self.session.token().await.map_err(|_| "Sign in again")?;
+        let token = token(&self.session).await?;
         let kind = match method.as_str() {
             "PUT" if path.contains("/inactive") => "Inactive HTTP",
             "PUT" => "State HTTP",
@@ -687,7 +725,7 @@ impl Client {
         path: &str,
         body: &Value,
     ) -> Result<Vec<u8>> {
-        let token = self.session.token().await.map_err(|_| "Sign in again")?;
+        let token = token(&self.session).await?;
         let resp = self
             .http
             .request(method, format!("{BASE}/{path}"))
@@ -951,8 +989,12 @@ impl Receiver {
         };
         let (tx, state) = watch::channel(initial);
         let (commands, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
-        tokio::spawn(async move {
+        run_apart("Connect", async move {
             loop {
+                // Signed out, and nobody is left to turn Connect on again.
+                if flag.has_changed().is_err() {
+                    break;
+                }
                 if !*flag.borrow() {
                     tx.send_modify(|s| {
                         s.enabled = false;
@@ -1191,7 +1233,10 @@ impl Link {
         commands_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Request>,
     ) -> Result<()> {
         let id = self.client.id.clone();
-        let cluster = self.put(&state.registration(player.snapshot().volume)).await?;
+        let registration = state.registration(player.snapshot().volume);
+        let cluster = timeout(REGISTER_WAIT, self.put(&registration))
+            .await
+            .map_err(|_| "State request timed out")??;
         if cluster.device.get(&id).is_none_or(|d| d.is_offline) {
             return Err("Device registration failed");
         }
@@ -1542,6 +1587,20 @@ mod tests {
             assert_eq!(opened.await.unwrap().err(), Some("Dealer unavailable"));
             server.await.unwrap();
         }
+    }
+
+    #[test]
+    fn connect_goes_on_while_the_shared_runtime_is_stuck() {
+        let shared = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        shared.block_on(async {
+            run_apart("Connect test", async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let _ = done.send(());
+            });
+            // The only thread of the shared runtime blocks, as a task that blocks its thread does.
+            assert!(finished.recv_timeout(Duration::from_secs(10)).is_ok());
+        });
     }
 
     #[tokio::test(flavor = "multi_thread")]
