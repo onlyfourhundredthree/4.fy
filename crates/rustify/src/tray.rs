@@ -9,6 +9,9 @@ pub enum Command {
     Previous,
     #[cfg_attr(windows, allow(dead_code))]
     Quit,
+    /// The notification of the system was pressed.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Notified,
 }
 
 /// Adds a command to those the window has not handled yet. A window that hangs drops all but the
@@ -102,6 +105,19 @@ pub fn init(window: std::sync::Arc<rust_glass::winit::window::Window>) {
 
 pub fn refresh_language() {
     imp::refresh_language();
+}
+
+/// Shows a notification of the system from the tray icon, which brings the window back when
+/// pressed ([`Command::Notified`]). Returns whether it could: there is none without the icon, and
+/// only Windows has one.
+pub fn notify(title: &str, body: &str) -> bool {
+    #[cfg(windows)]
+    return imp::notify(title, body);
+    #[cfg(not(windows))]
+    {
+        let _ = (title, body);
+        false
+    }
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -853,8 +869,8 @@ mod imp {
             UI::{
                 Shell::{
                     DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
-                    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-                    NOTIFYICONDATAW,
+                    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_LARGE_ICON, NIIF_USER,
+                    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
                 },
                 WindowsAndMessaging::{
                     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, KillTimer, LoadIconW,
@@ -1072,6 +1088,10 @@ mod imp {
             match lp.0 as u32 {
                 WM_LBUTTONUP | WM_LBUTTONDBLCLK => show_window(window.0 as isize),
                 WM_RBUTTONUP => popup(window.0 as isize),
+                NIN_BALLOONUSERCLICK => {
+                    show_window(window.0 as isize);
+                    push(Command::Notified)
+                }
                 _ => {}
             }
             return LRESULT(0);
@@ -1168,6 +1188,24 @@ mod imp {
     }
 
     pub fn set_visible(_visible: bool) {}
+
+    /// A balloon of the tray icon, which Windows 10 and 11 show as a notification with the icon.
+    pub fn notify(title: &str, body: &str) -> bool {
+        if !ACTIVE.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut data = icon_data();
+        data.uFlags |= NIF_INFO;
+        data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+        let fill = |to: &mut [u16], text: &str| {
+            let units: Vec<u16> = text.encode_utf16().take(to.len() - 1).collect();
+            to[..units.len()].copy_from_slice(&units);
+            to[units.len()..].fill(0);
+        };
+        fill(&mut data.szInfoTitle, title);
+        fill(&mut data.szInfo, body);
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &data).as_bool() }
+    }
 
     pub fn enabled() -> bool {
         ACTIVE.load(Ordering::Relaxed)

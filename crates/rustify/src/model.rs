@@ -613,6 +613,8 @@ pub struct Extras {
     pub lyric_mode: LyricMode,
     /// Lyrics show a translation into the language of the app under each line.
     pub translate_lyrics: bool,
+    /// No notification of the system when an artist one follows puts out something new.
+    pub no_release_alerts: bool,
     /// From before there were modes. [`Desk::new`] turns it into one.
     #[serde(skip_serializing)]
     pub no_sweep: bool,
@@ -1039,6 +1041,10 @@ pub struct View {
     pub translate_asked: Option<String>,
     /// The cleaner of a playlist, while it is open.
     pub cleanup: Option<cleanup::Modal>,
+    /// What the task that looks for new releases shares with the window.
+    pub release_watch: Option<Arc<new_releases::Watch>>,
+    /// The library page the artists it looks at came from.
+    pub release_library: usize,
 }
 /// An endless list on the search page.
 #[derive(Clone, Copy, Debug, PartialEq)]

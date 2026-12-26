@@ -1059,6 +1059,14 @@
  "Couldn’t load the playlist": "Liste yüklenemedi",
  "Remove {count} song": "{count} şarkıyı kaldır",
  "Remove {count} songs": "{count} şarkıyı kaldır",
- "Playlist cleaned up": "Liste temizlendi"
+ "Playlist cleaned up": "Liste temizlendi",
+ "New single": "Yeni tekli",
+ "New EP": "Yeni EP",
+ "New compilation": "Yeni derleme",
+ "New album": "Yeni albüm",
+ "{count} new release": "{count} yeni çıkış",
+ "{count} new releases": "{count} yeni çıkış",
+ "New releases from artists you follow": "Takip ettiğiniz sanatçıların yeni çıkışları",
+ "A Windows notification when an artist you follow puts out a song or an album. Fourify looks twice a day, also from the tray.": "Takip ettiğiniz bir sanatçı şarkı ya da albüm çıkardığında Windows bildirimi gelir. Fourify günde iki kez bakar, tepsideyken de."
 }
 

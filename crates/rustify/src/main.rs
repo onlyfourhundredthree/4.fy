@@ -4,6 +4,7 @@ mod artist_modal;
 mod autostart;
 mod chrome;
 mod cleanup;
+mod new_releases;
 #[cfg(windows)]
 mod clipboard;
 mod connect;
@@ -72,7 +73,7 @@ use rustify_core::{
     downloads::{canonical_uri, OfflineKind, OfflineManifest, OfflinePlaylist},
     local_files, login, lyrics, playlist_extras,
     podcast::{self, ShowPage},
-    translation,
+    releases, translation,
     user_data::{self, Preferences},
     youtube, ApiClient, AudioCache, AuthSession, Pathfinder, SpClient, SpotifyError,
 };
@@ -173,6 +174,12 @@ impl Fourify {
                 tray::Command::Previous => {
                     if let Some(d) = self.desk.as_mut() {
                         d.skip(-1)
+                    }
+                }
+                tray::Command::Notified => {
+                    show = true;
+                    if let Some(d) = self.desk.as_mut() {
+                        d.open_notified(ctx)
                     }
                 }
             }

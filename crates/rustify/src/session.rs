@@ -1824,6 +1824,7 @@ impl Desk {
         self.audio = display;
         self.quiz_tick(ctx);
         self.touch_library();
+        self.feed_release_watch();
         self.remember_played();
         self.dj_tick(ctx);
         self.sleep_poll(Some(ctx));
@@ -2031,6 +2032,7 @@ impl Desk {
                 Event::Unimported(uris, done) => self.unimported(ctx, uris, done),
                 Event::Extras(list, done) => self.extras_changed(ctx, list, done),
                 Event::Translated(uri, done) => self.translated(ctx, uri, done),
+                Event::Releases(news) => self.new_releases(ctx, news),
                 Event::Forgotten(gone) => {
                     for list in [&mut self.prefs.local_folders, &mut self.prefs.local_files] {
                         list.retain(|p| !gone.contains(p))

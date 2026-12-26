@@ -1632,6 +1632,13 @@ impl Desk {
                     None => note(ui, tr("Ctrl+Alt+Shift with Space plays or pauses, with ← and → changes the track, with ↑ and ↓ the volume")),
                 }
             }
+            if self.setting_switch(ui, tr("New releases from artists you follow"), !self.extra.no_release_alerts) {
+                self.extra.no_release_alerts ^= true;
+                self.save()
+            }
+            if !self.extra.no_release_alerts {
+                note(ui, tr("A Windows notification when an artist you follow puts out a song or an album. Fourify looks twice a day, also from the tray."))
+            }
         }
         if !searching { group(ui, tr("Appearance")); }
         if settings_hit_any(&q, &["Appearance", "Themes", "skin", "Spotify", "Liquid Glass", "interface", "Color themes"]) {

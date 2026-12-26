@@ -43,6 +43,9 @@ pub enum Event {
     Extras(String, Result<&'static str, ()>),
     /// The lyrics of this song in the language of the app, or that they could not be translated.
     Translated(String, Result<Arc<translation::Translation>, ()>),
+    /// New releases of artists one follows, with the name of the artist, that the system could not
+    /// tell of.
+    Releases(Vec<(String, releases::Release)>),
     Scanned(bool),
     /// The songs of these folders and files are off the list.
     Forgotten(Vec<String>),
