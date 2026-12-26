@@ -18,6 +18,7 @@ mod hotkeys;
 mod i18n;
 mod instance;
 mod jam;
+mod jam_quiz;
 mod jam_ui;
 #[cfg(feature = "lab")]
 mod lab;

@@ -33,8 +33,8 @@ const TOP: usize = 60;
 /// Height of the part above the choices.
 const PANEL: f32 = 214.;
 /// The colors of a right and of a wrong answer.
-const RIGHT: Color = Color::hex(0x3ddc84);
-const WRONG: Color = Color::hex(0xff5c6c);
+pub(crate) const RIGHT: Color = Color::hex(0x3ddc84);
+pub(crate) const WRONG: Color = Color::hex(0xff5c6c);
 
 /// Random numbers for the choice of songs: SplitMix64, which is plenty for a game.
 #[derive(Clone, Debug)]
@@ -64,7 +64,7 @@ impl Rng {
     }
 }
 /// A new seed for every game.
-fn seed() -> u64 {
+pub(crate) fn seed() -> u64 {
     static GAMES: AtomicU64 = AtomicU64::new(0);
     let n = GAMES.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     session::now_ms() ^ n ^ (u64::from(std::process::id()) << 40)
@@ -606,7 +606,25 @@ pub struct Board {
     game: Option<Quiz>,
     best: Option<Best>,
     /// When the last game let what played before go on, which may not play again yet.
-    resumed: Option<Instant>,
+    pub(crate) resumed: Option<Instant>,
+    /// A game with everyone in the Jam.
+    pub(crate) party: Option<jam_quiz::Party>,
+    /// The game with the Jam this guest left, which does not take them back.
+    pub(crate) left: Option<u64>,
+}
+
+impl Board {
+    /// The songs of `kind`, once they are there.
+    pub(crate) fn songs_of(&self, kind: Kind) -> Option<&[Track]> {
+        match kind {
+            Kind::History => self.history.as_deref(),
+            Kind::List => self.songs.as_ref().map(|(_, s)| s.as_slice()),
+        }
+    }
+    /// The name of the list the quiz was opened from.
+    pub(crate) fn list_name(&self) -> Option<String> {
+        self.list.as_ref().map(|(_, name)| name.clone())
+    }
 }
 
 /// Whether the songs of a choice are there.
@@ -633,6 +651,8 @@ struct Source {
 enum Input {
     Choose(Kind),
     Start,
+    /// A game with everyone in the Jam.
+    StartJam,
     Answer(usize),
     Next,
     Done,
@@ -640,7 +660,7 @@ enum Input {
 }
 
 /// `key` pressed alone this frame, which no one else gets then.
-fn plain(ctx: &mut Context, key: Key) -> bool {
+pub(crate) fn plain(ctx: &mut Context, key: Key) -> bool {
     ctx.input.keys.iter().any(|(k, m)| *k == key && !m.ctrl && !m.alt && !m.command) && ctx.input.take_key(key)
 }
 
@@ -663,6 +683,9 @@ impl Desk {
         ui.spacing = 0.;
         page_title(ui, tr("Song quiz"));
         ui.space(14.);
+        if self.v.quiz.party.is_some() {
+            return self.party_page(ui);
+        }
         let mut covers = Vec::new();
         let input = if let Some(game) = &self.v.quiz.game {
             game_screen(ui, game, now, &mut covers)
@@ -672,7 +695,8 @@ impl Desk {
                 ui.ctx.request_repaint_after(Duration::from_millis(80))
             }
             let chosen = if sources.iter().any(|s| s.kind == self.v.quiz.kind) { self.v.quiz.kind } else { Kind::History };
-            start_screen(ui, &sources, chosen)
+            let lobby = self.party_lobby(chosen);
+            start_screen(ui, &sources, chosen, lobby.as_ref())
         };
         for (a, art) in covers {
             self.cover(ui, a, &art, false, Icon::Music)
@@ -684,6 +708,9 @@ impl Desk {
     }
     /// The game goes on with the clock and with what the player says of its song.
     pub fn quiz_tick(&mut self, ctx: &mut Context) {
+        if self.v.quiz.party.is_some() {
+            return self.party_tick(ctx);
+        }
         if self.v.quiz.game.is_none() {
             return;
         }
@@ -700,6 +727,9 @@ impl Desk {
     }
     /// 1 to 4 answer, Enter goes on from an answer.
     pub fn quiz_keys(&mut self, ctx: &mut Context) {
+        if self.v.quiz.party.is_some() {
+            return self.party_keys(ctx);
+        }
         let Some(stage) = self.v.quiz.game.as_ref().map(|g| g.stage) else { return };
         let now = (ctx.time * 1000.) as u64;
         match stage {
@@ -736,13 +766,17 @@ impl Desk {
     }
     /// Fourify closes or signs out: the song stops, and nothing else begins to play.
     pub fn quiz_quit(&mut self) {
+        self.party_quit();
         if self.v.quiz.game.take().is_some() {
             snippet::stop(self)
         }
     }
 
-    /// Ends the game, if there is one: its song stops, and what played before goes on.
-    fn quiz_end(&mut self) {
+    /// Ends the game, if there is one: its song stops, and what played before goes on. A game
+    /// with the Jam ends for everyone when the host leaves it, and goes on without a guest who
+    /// does.
+    pub(crate) fn quiz_end(&mut self) {
+        self.party_end();
         if let Some(mut game) = self.v.quiz.game.take() {
             let actions = game.leave();
             self.quiz_run(actions)
@@ -752,6 +786,7 @@ impl Desk {
         match input {
             Input::Choose(kind) => self.v.quiz.kind = kind,
             Input::Start => self.quiz_start(now),
+            Input::StartJam => self.party_start(),
             Input::Answer(n) => {
                 let actions = self.v.quiz.game.as_mut().map(|g| g.answer(now, n)).unwrap_or_default();
                 self.quiz_run(actions)
@@ -812,7 +847,7 @@ impl Desk {
         }
     }
     /// Pauses what plays, here or on the device Fourify controls, or lets it go on.
-    fn quiz_hold(&mut self, pause: bool) {
+    pub(crate) fn quiz_hold(&mut self, pause: bool) {
         if let Some(id) = self.remote_target().map(str::to_owned) {
             if self.audio.is_playing() == pause {
                 self.connect.set_paused(&id, pause)
@@ -874,7 +909,7 @@ impl Desk {
     }
 }
 
-fn artists(t: &Track) -> String {
+pub(crate) fn artists(t: &Track) -> String {
     if !t.artist_names.is_empty() {
         return t.artist_names.clone();
     }
@@ -887,8 +922,9 @@ fn seconds(ms: u64) -> String {
     tf("{seconds} s", &[("seconds", &s)])
 }
 
-/// The choice of songs, and the way to begin.
-fn start_screen(ui: &mut Ui, sources: &[Source], chosen: Kind) -> Option<Input> {
+/// The choice of songs, and the way to begin: alone, or in a Jam this app hosts with the guests
+/// of `lobby` who can play along.
+fn start_screen(ui: &mut Ui, sources: &[Source], chosen: Kind, lobby: Option<&jam_quiz::Lobby>) -> Option<Input> {
     let mut input = None;
     para(ui, tr("Hear 10 seconds of a song and pick its name out of four. The sooner you answer, the more points you get."));
     ui.space(28.);
@@ -947,10 +983,61 @@ fn start_screen(ui: &mut Ui, sources: &[Source], chosen: Kind) -> Option<Input> 
     if go && ready {
         input = Some(Input::Start)
     }
+    if let Some(lobby) = lobby {
+        let names = |n: &[String]| n.join(", ");
+        let shared = lobby.songs >= MIN_SONGS;
+        if !lobby.players.is_empty() {
+            // Beside the other where there is room for both, under it where there is not.
+            let label = tr("Play with everyone in the Jam");
+            let jw = button_width(ui, label, 15., 64., 200.);
+            let b = if a.width() >= w + 12. + jw {
+                sub(a, w + 12., 0., jw, 44.)
+            } else {
+                ui.space(10.);
+                let a = row(ui, 44.);
+                sub(a, 0., 0., jw.min(a.width()), 44.)
+            };
+            let can = ready && shared;
+            if !can {
+                ui.opacity *= 0.45
+            }
+            let go = ui.add_enabled(can, |ui| button(ui, "quiz-jam", b, label, Some(Icon::Connect), 15., Tone::Main, false));
+            ui.opacity = opacity;
+            if go && can {
+                input = Some(Input::StartJam)
+            }
+            ui.space(12.);
+            let a = row(ui, 20.);
+            text(ui, a, &tf("Playing along: {names}", &[("names", &names(&lobby.players))]), 13.5, Weight::Medium, MUTED);
+            if ready && !shared {
+                ui.space(4.);
+                let a = row(ui, 20.);
+                let said = tf("Needs {least} songs others can play too, this has {count}", &[("least", &MIN_SONGS.to_string()), ("count", &lobby.songs.to_string())]);
+                text(ui, a, &said, 13.5, Weight::Regular, PINK);
+            }
+        } else {
+            ui.space(12.);
+        }
+        if !lobby.older.is_empty() {
+            ui.space(4.);
+            let a = row(ui, 20.);
+            text(ui, a, &tf("Can't play along, their Fourify is too old: {names}", &[("names", &names(&lobby.older))]), 13.5, Weight::Regular, FAINT);
+        }
+    }
     ui.space(30.);
     para(ui, tr("What's playing pauses during the quiz and goes on afterwards. Quiz songs don't count in your stats."));
     ui.space(12.);
     input
+}
+
+/// The first screen in a Jam, as the pictures of the game with the Jam show it.
+#[cfg(test)]
+pub(crate) fn start_shot(ui: &mut Ui, lobby: &jam_quiz::Lobby) {
+    let sources = vec![
+        Source { kind: Kind::History, icon: Icon::Chart, title: tr("Your top songs of the last 3 months").into(), ready: Ready::Songs(46), best: 6_420 },
+        Source { kind: Kind::List, icon: Icon::Music, title: "Late Night Drive".into(), ready: Ready::Songs(31), best: 0 },
+    ];
+    start_screen(ui, &sources, Kind::List, Some(lobby));
 }
 
 /// A round, the end, or the word that the songs did not play.
@@ -958,15 +1045,32 @@ fn game_screen(ui: &mut Ui, game: &Quiz, now: u64, covers: &mut Vec<(Rect, Image
     match (game.stage, game.round.as_ref()) {
         (Stage::Question | Stage::Reveal, Some(r)) => {
             let mut input = None;
-            header(ui, game);
+            let shown = (game.stage == Stage::Reveal).then_some(r);
+            let marks: Vec<bool> = game.done.iter().chain(shown).map(Round::right).collect();
+            header(ui, game.number(), game.rounds, game.score, &marks);
             ui.space(18.);
             if game.stage == Stage::Question {
-                question(ui, r, now)
-            } else if reveal(ui, game, r, now, covers) {
-                input = Some(Input::Next)
+                let clock = match r.heard {
+                    None => Clock::Wait(tr("Getting the song ready…")),
+                    Some(heard) => Clock::Run { end: heard + ANSWER_MS, sounding: r.sounding, failed: false, prompt: tr("Which song is this?") },
+                };
+                question(ui, clock, now)
+            } else {
+                let verdict = Verdict { right: r.right(), picked: r.picked.is_some(), points: r.points, took: r.took };
+                let next = if game.last() { tr("See results") } else { tr("Next") };
+                let k = game.since(now) as f32 / REVEAL_MS as f32;
+                if reveal(ui, game.song(r.song), verdict, Some(next), k, covers) {
+                    input = Some(Input::Next)
+                }
             }
             ui.space(16.);
-            if let Some(n) = choice_grid(ui, game, r) {
+            let names: Vec<(String, String)> = r.choices.iter().map(|&c| (game.song(c).title.clone(), artists(game.song(c)))).collect();
+            let pick = match (game.stage, r.heard) {
+                (Stage::Reveal, _) => Pick::Shown { right: r.choices.iter().position(|&c| c == r.song).unwrap_or(0), picked: r.picked },
+                (_, None) => Pick::Closed,
+                _ => Pick::Open,
+            };
+            if let Some(n) = choice_grid(ui, game.number(), &names, pick) {
                 input = Some(Input::Answer(n))
             }
             ui.space(16.);
@@ -981,31 +1085,41 @@ fn game_screen(ui: &mut Ui, game: &Quiz, now: u64, covers: &mut Vec<(Rect, Image
 }
 
 /// The round, the score, and a mark for each round: how it went, or that it is still to come.
-fn header(ui: &mut Ui, game: &Quiz) {
+/// `marks` are those that went, right or not.
+pub(crate) fn header(ui: &mut Ui, number: usize, rounds: usize, score: u32, marks: &[bool]) {
     let a = row(ui, 26.);
-    let round = tf("Round {n} of {total}", &[("n", &game.number().to_string()), ("total", &game.rounds.to_string())]);
+    let round = tf("Round {n} of {total}", &[("n", &number.to_string()), ("total", &rounds.to_string())]);
     text(ui, sub(a, 0., 0., a.width() * 0.6, 26.), &round, 15., Weight::Semibold, MUTED);
-    right(ui, a, &i18n::tn("{count} point", "{count} points", u64::from(game.score)), 15., Weight::Bold, WHITE);
+    right(ui, a, &i18n::tn("{count} point", "{count} points", u64::from(score)), 15., Weight::Bold, WHITE);
     ui.space(10.);
     let a = row(ui, 6.);
-    let n = game.rounds.max(1);
+    let n = rounds.max(1);
     let gap = 6.;
     let w = (a.width() - gap * (n - 1) as f32) / n as f32;
-    let shown = game.round.as_ref().filter(|_| game.stage == Stage::Reveal);
     for i in 0..n {
-        let r = game.done.get(i).or(shown.filter(|_| i == game.done.len()));
-        let c = match r {
-            Some(r) if r.right() => RIGHT,
-            Some(_) => WRONG,
-            None if i == game.done.len() => accent_color(),
+        let c = match marks.get(i) {
+            Some(true) => RIGHT,
+            Some(false) => WRONG,
+            None if i + 1 == number => accent_color(),
             None => Color::white(0.12),
         };
         ui.painter().fill(sub(a, i as f32 * (w + gap), 0., w, 6.), Corner::Capsule, c)
     }
 }
 
+/// How the time to answer stands.
+pub(crate) enum Clock<'a> {
+    /// Nothing to answer yet: a spinner and these words.
+    Wait(&'a str),
+    /// The time runs out at `end`. `failed` where the song could not play, and it runs all the
+    /// same.
+    Run { end: u64, sounding: bool, failed: bool, prompt: &'a str },
+    /// The answer is in with `left` ms to go, or the time ran out.
+    Held { left: u64, prompt: &'a str },
+}
+
 /// The time left to answer, as a ring that empties.
-fn question(ui: &mut Ui, r: &Round, now: u64) {
+pub(crate) fn question(ui: &mut Ui, clock: Clock, now: u64) {
     let a = row(ui, PANEL);
     surface(ui, a, 22., 0.);
     let mid = vec2(a.center().x, a.top() + 88.);
@@ -1013,87 +1127,127 @@ fn question(ui: &mut Ui, r: &Round, now: u64) {
     let track = Color::white(0.1);
     ui.painter().arc(mid, radius, width, 0., TAU, track, track);
     let prompt = sub(a, 0., PANEL - 52., a.width(), 26.);
-    let Some(heard) = r.heard else {
-        sized_spinner(ui, mid, 0.7, 16.);
-        center(ui, prompt, tr("Getting the song ready…"), 16., Weight::Semibold, MUTED);
-        return;
+    let ring = |ui: &mut Ui, left: u64| {
+        let k = left as f32 / ANSWER_MS as f32;
+        // The last five seconds turn red.
+        let c = accent_color().lerp(WRONG, (1. - left as f32 / 5_000.).clamp(0., 1.));
+        if k > 0.002 {
+            ui.painter().arc(mid, radius, width, -FRAC_PI_2, TAU * k, c, c)
+        }
     };
-    let left = (heard + ANSWER_MS).saturating_sub(now);
-    let k = left as f32 / ANSWER_MS as f32;
-    // The last five seconds turn red.
-    let c = accent_color().lerp(WRONG, (1. - left as f32 / 5_000.).clamp(0., 1.));
-    if k > 0.002 {
-        ui.painter().arc(mid, radius, width, -FRAC_PI_2, TAU * k, c, c)
+    match clock {
+        Clock::Wait(words) => {
+            sized_spinner(ui, mid, 0.7, 16.);
+            center(ui, prompt, words, 16., Weight::Semibold, MUTED);
+        }
+        Clock::Run { end, sounding, failed, prompt: words } => {
+            let left = end.saturating_sub(now).min(ANSWER_MS);
+            ring(ui, left);
+            center(ui, Rect::from_center_size(mid - vec2(0., 7.), vec2(90., 40.)), &left.div_ceil(1000).to_string(), 34., Weight::Bold, WHITE);
+            if failed {
+                ui.painter().icon(mid + vec2(0., 27.), 16., Icon::Warning, WRONG);
+                center(ui, prompt, words, 17., Weight::Semibold, WRONG)
+            } else {
+                bars(ui, mid + vec2(0., 27.), 18., sounding);
+                center(ui, prompt, words, 17., Weight::Semibold, WHITE)
+            }
+        }
+        Clock::Held { left, prompt: words } => {
+            ring(ui, left.min(ANSWER_MS));
+            if left > 0 {
+                ui.painter().fill(Rect::from_center_size(mid, vec2(46., 46.)), Corner::Capsule, accent_color().fade(0.18));
+                ui.painter().icon(mid, 24., Icon::Check, accent_color())
+            } else {
+                center(ui, Rect::from_center_size(mid - vec2(0., 2.), vec2(90., 40.)), "0", 34., Weight::Bold, MUTED)
+            }
+            center(ui, prompt, words, 16., Weight::Semibold, MUTED)
+        }
     }
-    center(ui, Rect::from_center_size(mid - vec2(0., 7.), vec2(90., 40.)), &left.div_ceil(1000).to_string(), 34., Weight::Bold, WHITE);
-    bars(ui, mid + vec2(0., 27.), 18., r.sounding);
-    center(ui, prompt, tr("Which song is this?"), 17., Weight::Semibold, WHITE)
 }
 
-/// The song after the answer, and the way on. Returns whether that was pressed.
-fn reveal(ui: &mut Ui, game: &Quiz, r: &Round, now: u64, covers: &mut Vec<(Rect, ImageSet)>) -> bool {
+/// How an answer went.
+pub(crate) struct Verdict {
+    pub right: bool,
+    /// One of the four was picked, rather than none in time.
+    pub picked: bool,
+    pub points: u32,
+    pub took: u64,
+}
+
+/// The song after the answer, and the way on: `next`, the words of a button, and `k`, how far
+/// the line to the next round is. Returns whether the button was pressed.
+pub(crate) fn reveal(ui: &mut Ui, song: &Track, v: Verdict, next: Option<&str>, k: f32, covers: &mut Vec<(Rect, ImageSet)>) -> bool {
     let a = row(ui, PANEL);
     surface(ui, a, 22., 0.);
-    let song = game.song(r.song);
     let side = if a.width() < 520. { 104. } else { 150. };
     covers.push((sub(a, 28., 28., side, side), song.art.clone()));
     let x = 28. + side + 24.;
     let w = a.width() - x - 28.;
-    let (verdict, color) = if r.right() {
+    let (verdict, color) = if v.right {
         (tr("Correct!"), RIGHT)
-    } else if r.picked.is_some() {
+    } else if v.picked {
         (tr("Not quite"), WRONG)
     } else {
         (tr("Time's up"), WRONG)
     };
     text(ui, sub(a, x, 26., w, 32.), verdict, 26., Weight::Bold, color);
-    let gained = if r.points > 0 {
-        format!("+{} · {}", i18n::tn("{count} point", "{count} points", u64::from(r.points)), seconds(r.took))
+    let gained = if v.points > 0 {
+        format!("+{} · {}", i18n::tn("{count} point", "{count} points", u64::from(v.points)), seconds(v.took))
     } else {
         tr("No points").to_owned()
     };
     text(ui, sub(a, x, 60., w, 20.), &gained, 14., Weight::Medium, MUTED);
     text(ui, sub(a, x, 94., w, 28.), &song.title, 21., Weight::Bold, WHITE);
     text(ui, sub(a, x, 124., w, 22.), &artists(song), 15., Weight::Regular, MUTED);
-    let label = if game.last() { tr("See results") } else { tr("Next") };
-    let bw = button_width(ui, label, 14., 56., 120.);
-    let b = sub(a, a.width() - 28. - bw, PANEL - 28. - 40., bw, 40.);
-    let pressed = button(ui, "quiz-next", b, label, Some(Icon::ChevronRight), 14., Tone::Main, true);
+    let pressed = next.is_some_and(|label| {
+        let bw = button_width(ui, label, 14., 56., 120.);
+        let b = sub(a, a.width() - 28. - bw, PANEL - 28. - 40., bw, 40.);
+        button(ui, "quiz-next", b, label, Some(Icon::ChevronRight), 14., Tone::Main, true)
+    });
     // It goes on by itself when this line is full.
-    let k = (game.since(now) as f32 / REVEAL_MS as f32).clamp(0., 1.);
     let line = sub(a, 28., PANEL - 14., a.width() - 56., 3.);
     ui.painter().fill(line, Corner::Capsule, Color::white(0.08));
-    ui.painter().fill(sub(line, 0., 0., line.width() * k, 3.), Corner::Capsule, accent_color().fade(0.8));
+    ui.painter().fill(sub(line, 0., 0., line.width() * k.clamp(0., 1.), 3.), Corner::Capsule, accent_color().fade(0.8));
     pressed
 }
 
-/// The four names. After the answer the right one is green and a wrong pick red.
-fn choice_grid(ui: &mut Ui, game: &Quiz, r: &Round) -> Option<usize> {
-    let asking = game.stage == Stage::Question;
-    let open = asking && r.heard.is_some();
+/// What can be done with the four names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Pick {
+    /// Nothing yet, before the song sounds.
+    Closed,
+    Open,
+    /// This one was picked, and the answer is still to come.
+    Picked(usize),
+    /// The answer: `right` is green, a wrong pick red.
+    Shown { right: usize, picked: Option<usize> },
+}
+
+/// The four names, each a title and its artists. Returns the one clicked. `key` tells the rounds
+/// apart.
+pub(crate) fn choice_grid(ui: &mut Ui, key: usize, names: &[(String, String)], pick: Pick) -> Option<usize> {
     let cols = if ui.available_width() < 600. { 1 } else { 2 };
     let mut out = None;
-    for (i, b) in cells(ui, 4, cols, vec2(12., 12.), 76.) {
-        let song = game.song(r.choices[i]);
-        let by = artists(song);
+    for (i, b) in cells(ui, names.len().min(4), cols, vec2(12., 12.), 76.) {
+        let (title, by) = &names[i];
         let opacity = ui.opacity;
         let (mut hover, mut mark) = (0., None);
-        if open {
-            let label = if by.is_empty() { song.title.clone() } else { format!("{} · {by}", song.title) };
-            let (resp, h) = hit(ui, ("quiz-choice", game.number(), i), b, &label);
-            hover = h;
-            if resp.clicked() {
-                out = Some(i)
+        match pick {
+            Pick::Open => {
+                let label = if by.is_empty() { title.clone() } else { format!("{title} · {by}") };
+                let (resp, h) = hit(ui, ("quiz-choice", key, i), b, &label);
+                hover = h;
+                if resp.clicked() {
+                    out = Some(i)
+                }
             }
-        } else if asking {
             // Nothing to know it by yet.
-            ui.opacity *= 0.55
-        } else if r.choices[i] == r.song {
-            mark = Some((RIGHT, Icon::Check))
-        } else if r.picked == Some(i) {
-            mark = Some((WRONG, Icon::Close))
-        } else {
-            ui.opacity *= 0.4
+            Pick::Closed => ui.opacity *= 0.55,
+            Pick::Picked(p) if p == i => mark = Some((accent_color(), None)),
+            Pick::Picked(_) => ui.opacity *= 0.4,
+            Pick::Shown { right, .. } if right == i => mark = Some((RIGHT, Some(Icon::Check))),
+            Pick::Shown { picked: Some(p), .. } if p == i => mark = Some((WRONG, Some(Icon::Close))),
+            Pick::Shown { .. } => ui.opacity *= 0.4,
         }
         surface(ui, b, 18., hover);
         if let Some((c, _)) = mark {
@@ -1106,10 +1260,10 @@ fn choice_grid(ui: &mut Ui, game: &Quiz, r: &Round) -> Option<usize> {
         ui.painter().fill(badge, Corner::Capsule, mark.map_or(Color::white(0.1 + 0.08 * hover), |(c, _)| c.fade(0.3)));
         center(ui, badge, &(i + 1).to_string(), 15., Weight::Bold, WHITE);
         let x = 66.;
-        let w = b.width() - x - if mark.is_some() { 50. } else { 18. };
-        text(ui, sub(b, x, 15., w, 24.), &song.title, 16.5, Weight::Semibold, WHITE);
-        text(ui, sub(b, x, 40., w, 20.), &by, 13.5, Weight::Regular, MUTED);
-        if let Some((c, i)) = mark {
+        let w = b.width() - x - if mark.is_some_and(|(_, i)| i.is_some()) { 50. } else { 18. };
+        text(ui, sub(b, x, 15., w, 24.), title, 16.5, Weight::Semibold, WHITE);
+        text(ui, sub(b, x, 40., w, 20.), by, 13.5, Weight::Regular, MUTED);
+        if let Some((c, Some(i))) = mark {
             ui.painter().icon(vec2(b.right() - 28., b.center().y), 20., i, c)
         }
         ui.opacity = opacity
@@ -1164,15 +1318,24 @@ fn end_screen(ui: &mut Ui, game: &Quiz, covers: &mut Vec<(Rect, ImageSet)>) -> O
     ui.space(32.);
     section_title(ui, tr("Your answers"));
     ui.space(8.);
-    for (n, r) in game.done.iter().enumerate() {
+    if let Some(uri) = answers(ui, game.done.iter().map(|r| (game.song(r.song), r.points, r.right())), covers) {
+        input = Some(Input::Open(uri))
+    }
+    input
+}
+
+/// Every song of a game, with what its answer brought and whether it was right. Returns the link
+/// of the one clicked.
+pub(crate) fn answers<'a>(ui: &mut Ui, done: impl Iterator<Item = (&'a Track, u32, bool)>, covers: &mut Vec<(Rect, ImageSet)>) -> Option<String> {
+    let mut out = None;
+    for (n, (song, points, good)) in done.enumerate() {
         let a = row(ui, 58.);
         let w = a.width();
-        let song = game.song(r.song);
         if Route::link(&song.uri).is_some() {
             let (hit, h) = hit_line(ui, ("quiz-answer", n), a, &song.title);
             ui.painter().fill(a, 10., Color::white(0.07 * h));
             if hit.clicked() {
-                input = Some(Input::Open(song.uri.clone()))
+                out = Some(song.uri.clone())
             }
         }
         center(ui, sub(a, 0., 0., 34., 58.), &(n + 1).to_string(), 15., Weight::Bold, MUTED);
@@ -1180,12 +1343,12 @@ fn end_screen(ui: &mut Ui, game: &Quiz, covers: &mut Vec<(Rect, ImageSet)>) -> O
         let words = w - 98. - 130.;
         text(ui, sub(a, 98., 9., words, 22.), &song.title, 15., Weight::Semibold, WHITE);
         text(ui, sub(a, 98., 30., words, 20.), &artists(song), 13., Weight::Regular, MUTED);
-        let points = if r.points > 0 { format!("+{}", format_count(u64::from(r.points))) } else { "0".to_owned() };
-        right(ui, sub(a, w - 130., 0., 84., 58.), &points, 15., Weight::Semibold, if r.points > 0 { WHITE } else { MUTED });
-        let (i, c) = if r.right() { (Icon::Check, RIGHT) } else { (Icon::Close, WRONG) };
+        let said = if points > 0 { format!("+{}", format_count(u64::from(points))) } else { "0".to_owned() };
+        right(ui, sub(a, w - 130., 0., 84., 58.), &said, 15., Weight::Semibold, if points > 0 { WHITE } else { MUTED });
+        let (i, c) = if good { (Icon::Check, RIGHT) } else { (Icon::Close, WRONG) };
         ui.painter().icon(vec2(a.right() - 24., a.center().y), 18., i, c)
     }
-    input
+    out
 }
 
 fn gave_up(ui: &mut Ui) -> Option<Input> {
@@ -1684,7 +1847,7 @@ mod tests {
                 let mut covers = Vec::new();
                 match &self.screen {
                     Screen::Start(list, kind) => {
-                        start_screen(&mut ui, &sources(*list), *kind);
+                        start_screen(&mut ui, &sources(*list), *kind, None);
                     }
                     Screen::Game(game, now) => {
                         game_screen(&mut ui, game, *now, &mut covers);

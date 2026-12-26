@@ -7,7 +7,7 @@ const MEMBER: f32 = 26.;
 
 impl Desk {
     /// The name the others see.
-    fn jam_name(&self) -> String {
+    pub(crate) fn jam_name(&self) -> String {
         if let Some(Page::Profile(u)) = self.pages.get(&Route::Profile).map(|p| p.as_ref()) {
             if let Some(n) = [&u.display_name, &u.username].into_iter().find(|n| !n.trim().is_empty()) {
                 return n.clone();
@@ -152,6 +152,8 @@ impl Desk {
         let Some(jam) = self.jam.as_mut() else { return };
         let mut asks = Vec::new();
         let mut steers = Vec::new();
+        let mut quizzes = Vec::new();
+        let mut members = false;
         let mut end = None;
         while let Some(e) = jam.next() {
             match e {
@@ -160,7 +162,11 @@ impl Desk {
                     ctx.toast(Some(Icon::Connect), tf("You joined {name}’s Jam", &[("name", &host)]));
                     jam.host = Some(host);
                 }
-                Event::Members(m) => jam.members = m,
+                Event::Members(m) => {
+                    jam.members = m;
+                    members = true
+                }
+                Event::Quiz { from, msg } => quizzes.push((from, msg)),
                 Event::Arrived(name) => ctx.toast(Some(Icon::User), tf("{name} joined the Jam", &[("name", &name)])),
                 Event::Left(name) => ctx.toast(Some(Icon::User), tf("{name} left the Jam", &[("name", &name)])),
                 Event::Host(s) => jam.shared = Some(s),
@@ -191,8 +197,17 @@ impl Desk {
                 ctx.toast(Some(Icon::Queue), tf("{name} added {title}", &[("name", &name), ("title", &track.title)]));
             }
         }
-        for (name, steer) in steers {
-            self.jam_obey(ctx, &name, steer)
+        // The music waits for everyone while they play a song quiz.
+        if !self.party_hosting() {
+            for (name, steer) in steers {
+                self.jam_obey(ctx, &name, steer)
+            }
+        }
+        if members {
+            self.party_members()
+        }
+        for (from, msg) in quizzes {
+            self.party_news(ctx, from, msg)
         }
         match action {
             Some(Action::Load { track, position_ms, paused }) => self.jam_play(track, position_ms, paused),
