@@ -1400,24 +1400,60 @@ impl Desk {
             self.jobs.scan(paths.cloned().collect())
         }
     }
-    /// Adds one audio file, unless its folder is scanned anyway.
-    pub fn add_file(&mut self, path: &std::path::Path) {
-        if self.v.scanning {
-            self.v.rescan = true
+    /// Copies the songs of these files and folders into Fourify.
+    pub fn import(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
         }
-        if self.prefs.add_local_file(path) {
-            self.save()
-        }
-        self.scan()
+        self.v.importing = true;
+        self.jobs.import(paths)
     }
-    pub fn add_folder(&mut self, path: String) {
-        if self.v.scanning {
-            self.v.rescan = true
+    /// A file or folder dropped on the window. All of one drop are imported together.
+    pub fn dropped(&mut self, path: PathBuf) {
+        self.v.dropped.push(path)
+    }
+    fn import_dropped(&mut self) {
+        if !self.v.dropped.is_empty() {
+            let paths = std::mem::take(&mut self.v.dropped);
+            self.import(paths);
+            self.go_local()
         }
-        if self.prefs.add_local_folder(path) {
-            self.save()
+    }
+    fn imported(&mut self, ctx: &mut Context, done: Result<local_files::Imported, ()>) {
+        self.v.importing = false;
+        self.reload(Route::Files);
+        let Ok(done) = done else {
+            ctx.toast(Some(Icon::Warning), tr("Couldn’t add the songs"));
+            return;
+        };
+        let new = done.songs.len() - done.known;
+        let message = match (new, done.known, done.failed.len()) {
+            (0, 0, 0) => tr("There were no songs to add").to_owned(),
+            (0, 0, failed) => i18n::tn("Couldn’t copy {count} song", "Couldn’t copy {count} songs", failed as u64),
+            (0, known, 0) => i18n::tn("This song is already in Fourify", "These songs are already in Fourify", known as u64),
+            (new, _, 0) => i18n::tn("Added {count} song", "Added {count} songs", new as u64),
+            (new, _, failed) => tf("Added {count}, couldn’t copy {failed}", &[("count", &new.to_string()), ("failed", &failed.to_string())]),
+        };
+        let icon = if done.failed.is_empty() { Icon::Check } else { Icon::Warning };
+        ctx.toast(Some(icon), &message)
+    }
+    /// Takes imported songs out of Fourify: their copies, and where they were added to playlists.
+    pub fn unimport(&mut self, uris: Vec<String>) {
+        self.jobs.unimport(uris)
+    }
+    fn unimported(&mut self, ctx: &mut Context, uris: Vec<String>, done: Result<usize, ()>) {
+        match done {
+            Ok(0) => ctx.toast(Some(Icon::Info), tr("This song is in a folder added before. Remove the folder in Local files.")),
+            Ok(n) => {
+                self.reload(Route::Files);
+                let lists: Vec<Route> = self.pages.iter().filter(|(_, p)| matches!(&***p, Page::List(l) if l.tracks.iter().any(|t| uris.contains(&t.uri)))).map(|(r, _)| r.clone()).collect();
+                for r in lists {
+                    self.reload(r)
+                }
+                ctx.toast(Some(Icon::Check), &i18n::tn("Removed {count} song from Fourify", "Removed {count} songs from Fourify", n as u64))
+            }
+            Err(()) => ctx.toast(Some(Icon::Warning), tr("Couldn’t remove the song")),
         }
-        self.scan()
     }
     /// Saves a change of the Discord settings. The first one counts at once, more of them in a row
     /// only when the listener has decided: Discord passes on five changes in 20 seconds.
@@ -1797,6 +1833,7 @@ impl Desk {
             Quality::Reduced
         };
         ctx.theme.reduce_motion = self.extra.reduce;
+        self.import_dropped();
         for _ in 0..10 {
             let Ok(evt) = self.rx.try_recv() else { break };
             match evt {
@@ -1989,8 +2026,10 @@ impl Desk {
                     self.v.history_at = ctx.time;
                 }
                 Event::Changed(result) => self.finish_change(ctx, result),
-                Event::Picked(Some(path)) => self.add_folder(path),
-                Event::Picked(None) => (),
+                Event::PickedSongs(paths) => self.import(paths.into_iter().map(PathBuf::from).collect()),
+                Event::Imported(done) => self.imported(ctx, done),
+                Event::Unimported(uris, done) => self.unimported(ctx, uris, done),
+                Event::Extras(list, done) => self.extras_changed(ctx, list, done),
                 Event::Forgotten(gone) => {
                     for list in [&mut self.prefs.local_folders, &mut self.prefs.local_files] {
                         list.retain(|p| !gone.contains(p))

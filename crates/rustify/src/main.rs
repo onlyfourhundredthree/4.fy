@@ -69,7 +69,7 @@ use rustify_core::{
     catalog::*,
     discord,
     downloads::{canonical_uri, OfflineKind, OfflineManifest, OfflinePlaylist},
-    local_files, login, lyrics,
+    local_files, login, lyrics, playlist_extras,
     podcast::{self, ShowPage},
     user_data::{self, Preferences},
     youtube, ApiClient, AudioCache, AuthSession, Pathfinder, SpClient, SpotifyError,
@@ -692,12 +692,8 @@ impl App for Fourify {
     }
     fn file_dropped(&mut self, ctx: &mut Context, p: &std::path::Path) {
         if let Some(d) = self.desk.as_mut() {
-            if p.is_dir() {
-                d.add_folder(p.to_string_lossy().into_owned());
-                d.go_local()
-            } else if local_files::is_audio_file(p) {
-                d.add_file(p);
-                d.go_local()
+            if p.is_dir() || local_files::is_audio_file(p) {
+                d.dropped(p.to_path_buf())
             } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("css")) {
                 d.add_theme(ctx, p)
             } else {

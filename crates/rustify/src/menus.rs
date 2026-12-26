@@ -224,6 +224,8 @@ enum Do {
     DownloadTrack(Box<Track>),
     DownloadCancel(String),
     DownloadRemove(String),
+    /// Takes an imported song out of Fourify.
+    Unimport(String),
     Export {
         tracks: Vec<Track>,
         source: String,
@@ -398,6 +400,10 @@ impl Desk {
                         Do::Queue(false),
                     ));
                 } else {
+                    // Fourify keeps these in playlists itself, see `playlist_extras`.
+                    list.push(
+                        Entry::submenu(Icon::Plus, tr("Add to playlist"), SubKind::Pick(Box::new(track.clone()))).divider(),
+                    );
                     list.push(Entry::new(
                         Icon::Queue,
                         tr("Add to queue"),
@@ -525,7 +531,9 @@ impl Desk {
                                             mv(Position::Top),
                                         ))
                                     }
-                                    if i + 1 < p.uids.len() {
+                                    // Songs added through Fourify stay after those of Spotify.
+                                    let spotify = p.uids.iter().filter(|u| !playlist_extras::is_extra(u)).count();
+                                    if i + 1 < spotify {
                                         add(Entry::new(
                                             Icon::ChevronDown,
                                             tr("Move down"),
@@ -562,6 +570,19 @@ impl Desk {
                         list.push(Entry::new(Icon::Layers, tr("Go to album"), Do::Open(Route::item(&al.uri))).divider());
                     }
                     list.push(Entry::new(Icon::Copy, tr("Copy link"), Do::Copy(track.uri.clone())).divider());
+                }
+                if local {
+                    if let Some((u, id)) = src.as_ref().filter(|(_, id)| playlist_extras::is_extra(id)) {
+                        list.push(
+                            Entry::new(Icon::Trash, tr("Remove from playlist"), Do::Change(Change::Remove(u.clone(), id.clone())))
+                                .danger()
+                                .divider(),
+                        );
+                    }
+                    // Songs of the folders of older versions are not Fourify's to delete: it says so.
+                    if local_files::is_local_uri(&track.uri) {
+                        list.push(Entry::new(Icon::Close, tr("Remove from Fourify"), Do::Unimport(track.uri.clone())).danger());
+                    }
                 }
                 if self.lyric_card_possible(&track.uri) {
                     list.push(Entry::new(Icon::Lyrics, tr("Make a card from lyrics"), Do::LyricCard(track.uri.clone())).divider());
@@ -911,6 +932,8 @@ impl Desk {
                         LibraryKind::LikedSongs | LibraryKind::Playlist | LibraryKind::Folder
                     )
                 })
+                // Spotify cannot like a song of this computer or of YouTube Music.
+                .filter(|i| i.kind != LibraryKind::LikedSongs || !playlist_extras::can_hold(&pick.track.uri))
                 .cloned()
                 .collect()
         };
@@ -1646,6 +1669,7 @@ impl Desk {
                 Do::DownloadTrack(track) => self.start_track_download(ctx, &track),
                 Do::DownloadCancel(u) => self.cancel_download(ctx, &u),
                 Do::DownloadRemove(u) => self.remove_download(ctx, &u),
+                Do::Unimport(u) => self.unimport(vec![u]),
                 Do::Export {
                     tracks,
                     source,

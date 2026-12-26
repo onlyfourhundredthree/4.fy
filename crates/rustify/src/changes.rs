@@ -185,8 +185,12 @@ impl Change {
                         l.description = d.clone()
                     }
                     Add(_, t) => {
-                        l.tracks.push(t.clone());
-                        l.uids.push(String::new())
+                        // Before the songs added through Fourify, as Spotify's end is there.
+                        let at = l.uids.iter().position(|u| playlist_extras::is_extra(u)).unwrap_or(l.tracks.len()).min(l.tracks.len());
+                        l.tracks.insert(at, t.clone());
+                        if l.uids.len() >= at {
+                            l.uids.insert(at, String::new())
+                        }
                     }
                     Remove(_, id) | Move(_, id, _)
                         if !id.is_empty() && l.uids.len() == l.tracks.len() =>
@@ -197,7 +201,7 @@ impl Change {
                             if let Move(_, _, pos) = self {
                                 let dest = match pos {
                                     Position::Top => 0,
-                                    Position::Bottom => l.uids.len(),
+                                    Position::Bottom => l.uids.iter().position(|u| playlist_extras::is_extra(u)).unwrap_or(l.uids.len()),
                                     Position::BeforeUid(k) => {
                                         l.uids.iter().position(|x| x == k).unwrap_or(i)
                                     }
@@ -221,6 +225,13 @@ impl Change {
 }
 impl Desk {
     pub fn change(&mut self, ctx: &mut Context, c: Change) {
+        // Songs Spotify cannot hold are kept in playlists by Fourify.
+        match &c {
+            Add(u, t) if playlist_extras::can_hold(&t.uri) => return self.add_extra(ctx, u.clone(), t.clone()),
+            Remove(u, id) if playlist_extras::is_extra(id) => return self.remove_extra(u.clone(), id.clone()),
+            Move(_, id, _) if playlist_extras::is_extra(id) => return,
+            _ => (),
+        }
         if self.pending.is_some() {
             ctx.toast(Some(Icon::Clock), tr("Wait for the current edit to finish"));
             return;
@@ -339,6 +350,41 @@ impl Desk {
             self.change(ctx, Change::Add(u, track));
         }
     }
+    /// Adds a song of this computer or of YouTube Music to a playlist, in Fourify.
+    fn add_extra(&mut self, ctx: &mut Context, list: String, track: Track) {
+        if !playlist_extras::applies(&list) {
+            ctx.toast(Some(Icon::Info), tr("Songs of your computer and of YouTube Music can be added to playlists only"));
+            return;
+        }
+        let j = self.jobs.clone();
+        let at = session::iso(session::now_ms());
+        tokio::task::spawn_blocking(move || {
+            let done = playlist_extras::add(&list, &track, &at).map(|_| tr("Added to playlist")).map_err(|_| ());
+            j.send(Event::Extras(list, done))
+        });
+    }
+    fn remove_extra(&mut self, list: String, uid: String) {
+        let j = self.jobs.clone();
+        tokio::task::spawn_blocking(move || {
+            let done = playlist_extras::remove(&list, &uid).map(|_| tr("Removed from playlist")).map_err(|_| ());
+            j.send(Event::Extras(list, done))
+        });
+    }
+    /// The songs added through Fourify to `list` changed. Its page shows them at once.
+    pub fn extras_changed(&mut self, ctx: &mut Context, list: String, done: Result<&'static str, ()>) {
+        match done {
+            Ok(message) => {
+                if let Some(p) = self.pages.get_mut(&Route::item(&list)) {
+                    if let Page::List(l) = Arc::make_mut(p) {
+                        playlist_extras::merge(l)
+                    }
+                }
+                self.v.revision += 1;
+                ctx.toast(Some(Icon::Check), message)
+            }
+            Err(()) => ctx.toast(Some(Icon::Warning), tr("Couldn’t save changes")),
+        }
+    }
     pub fn like(&mut self, ctx: &mut Context, t: &Track) {
         if t.uri.starts_with("spotify:episode:") {
             self.change(
@@ -382,5 +428,22 @@ mod tests {
         let Page::List(l) = p else { panic!() };
         assert_eq!(l.uids, ["b", "a"]);
         assert_eq!(l.total_tracks, 2);
+    }
+    #[test]
+    fn songs_of_spotify_go_before_those_added_through_fourify() {
+        let song = |uri: &str| Track { uri: uri.into(), ..Default::default() };
+        let extra = format!("{}1", playlist_extras::UID);
+        let mut p = Page::List(PlaylistPage {
+            uri: "spotify:playlist:p".into(),
+            tracks: vec![song("spotify:track:a"), song("spotify:track:b"), song("ytm:dQw4w9WgXcQ")],
+            uids: vec!["a".into(), "b".into(), extra.clone()],
+            ..Default::default()
+        });
+        Add("spotify:playlist:p".into(), song("spotify:track:new")).preview(&mut p, false);
+        Move("spotify:playlist:p".into(), "a".into(), Position::Bottom).preview(&mut p, false);
+        let Page::List(l) = p else { panic!() };
+        let uris: Vec<_> = l.tracks.iter().map(|t| t.uri.as_str()).collect();
+        assert_eq!(uris, ["spotify:track:b", "spotify:track:new", "spotify:track:a", "ytm:dQw4w9WgXcQ"]);
+        assert_eq!(l.uids, ["b", "", "a", extra.as_str()]);
     }
 }

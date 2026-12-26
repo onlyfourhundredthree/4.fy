@@ -919,6 +919,10 @@ pub struct View {
     pub cache_bytes: Option<u64>,
     pub scanning: bool,
     pub rescan: bool,
+    /// Songs are being copied into Fourify.
+    pub importing: bool,
+    /// Files dropped on the window, imported together once the drop is over.
+    pub dropped: Vec<PathBuf>,
     /// The settings could not be written the last time.
     pub unsaved: bool,
     /// Checksums of the preferences and the interface settings as they were last saved.

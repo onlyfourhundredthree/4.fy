@@ -58,6 +58,94 @@ pub fn pick_folder() -> Option<String> {
     dialog(&["--file-selection", "--directory"], &["--getexistingdirectory", "."])
 }
 
+/// The patterns of the audio files Fourify plays, for the file dialogs.
+#[cfg(not(windows))]
+fn audio_patterns() -> String {
+    ["mp3", "m4a", "aac", "flac", "ogg", "oga", "wav"].map(|e| format!("*.{e} *.{}", e.to_uppercase())).join(" ")
+}
+
+/// The paths a dialog printed one to a line.
+#[cfg(not(windows))]
+fn lines(out: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(out).lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn pick_songs() -> Vec<String> {
+    let (filter, patterns) = (format!("--file-filter={} | {}", crate::i18n::tr("Audio files"), audio_patterns()), audio_patterns());
+    let zenity: [&str; 4] = ["--file-selection", "--multiple", "--separator=\n", filter.as_str()];
+    let kdialog: [&str; 5] = ["--getopenfilename", ".", patterns.as_str(), "--multiple", "--separate-output"];
+    for (bin, args) in [("zenity", &zenity[..]), ("kdialog", &kdialog[..])] {
+        let Ok(out) = std::process::Command::new(bin).args(args).output() else {
+            continue;
+        };
+        match out.status.code() {
+            Some(0) => return lines(&out.stdout),
+            Some(1) => return Vec::new(),
+            _ => {}
+        }
+    }
+    Vec::new()
+}
+
+#[cfg(target_os = "macos")]
+pub fn pick_songs() -> Vec<String> {
+    use std::process::Command;
+    let script = format!(
+        r#"set picked to choose file with prompt "{}" of type {{"public.audio"}} with multiple selections allowed
+set out to ""
+repeat with f in picked
+set out to out & POSIX path of f & linefeed
+end repeat
+return out"#,
+        crate::i18n::tr("Choose songs")
+    );
+    let Ok(out) = Command::new("osascript").args(["-e", script.as_str()]).output() else {
+        return Vec::new();
+    };
+    if out.status.success() { lines(&out.stdout) } else { Vec::new() }
+}
+
+/// Asks for audio files, as many as wanted. Nothing when the dialog was closed.
+#[cfg(windows)]
+pub fn pick_songs() -> Vec<String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    std::thread::spawn(|| unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
+        let _apt = Apartment;
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        dialog
+            .SetOptions(FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST)
+            .ok()?;
+        let (audio, all) = (HSTRING::from(crate::i18n::tr("Audio files")), HSTRING::from(crate::i18n::tr("All files")));
+        let (audio_spec, all_spec) = (HSTRING::from("*.mp3;*.m4a;*.aac;*.flac;*.ogg;*.oga;*.wav"), HSTRING::from("*.*"));
+        let types = [
+            COMDLG_FILTERSPEC { pszName: PCWSTR(audio.as_ptr()), pszSpec: PCWSTR(audio_spec.as_ptr()) },
+            COMDLG_FILTERSPEC { pszName: PCWSTR(all.as_ptr()), pszSpec: PCWSTR(all_spec.as_ptr()) },
+        ];
+        dialog.SetFileTypes(&types).ok()?;
+        let _ = dialog.SetTitle(&HSTRING::from(crate::i18n::tr("Choose songs")));
+        dialog.Show(None).ok()?;
+        let items = dialog.GetResults().ok()?;
+        let mut paths = Vec::new();
+        for i in 0..items.GetCount().ok()? {
+            let Ok(path) = items.GetItemAt(i).and_then(|item| item.GetDisplayName(SIGDN_FILESYSPATH)) else {
+                continue;
+            };
+            if let Ok(text) = path.to_string() {
+                paths.push(text)
+            }
+            CoTaskMemFree(Some(path.0.cast()));
+        }
+        Some(paths)
+    })
+    .join()
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
 #[cfg(target_os = "macos")]
 pub fn pick_folder() -> Option<String> {
     use std::process::Command;

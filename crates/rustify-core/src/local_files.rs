@@ -490,14 +490,164 @@ fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Scanned, Sp
         ids.insert(entry.uri.clone());
         existing.push(entry);
     }
-    existing.sort_by(|a, b| {
+    sort(&mut existing);
+    Ok((existing, missed))
+}
+
+fn sort(files: &mut [LocalFile]) {
+    files.sort_by(|a, b| {
         a.artist
             .to_lowercase()
             .cmp(&b.artist.to_lowercase())
             .then_with(|| a.album.to_lowercase().cmp(&b.album.to_lowercase()))
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
-    Ok((existing, missed))
+}
+
+/// Where the songs [`import`] takes are kept: copies of Fourify's own, so that a song stays when
+/// its original is moved or deleted.
+pub fn library_dir() -> PathBuf {
+    data_dir().join("music")
+}
+
+/// Whether the song is one of the copies of [`library_dir`], which Fourify may delete.
+pub fn is_imported(file: &LocalFile) -> bool {
+    is_imported_in(file, &library_dir())
+}
+
+fn is_imported_in(file: &LocalFile, dir: &Path) -> bool {
+    file.path.starts_with(dir)
+}
+
+/// What [`import`] did.
+#[derive(Debug, Default)]
+pub struct Imported {
+    /// The songs, as they were given: new ones and ones that were there already.
+    pub songs: Vec<Track>,
+    /// How many of them were there already.
+    pub known: usize,
+    /// What could not be copied.
+    pub failed: Vec<PathBuf>,
+}
+
+/// Copies audio files into [`library_dir`] and lists them. A folder brings the audio files in it.
+/// A file that is there already, by its name and its bytes, is not copied again.
+pub fn import(paths: &[PathBuf]) -> Result<Imported, SpotifyError> {
+    import_into(&registry_path(), &library_dir(), paths)
+}
+
+fn import_into(registry: &Path, dir: &Path, paths: &[PathBuf]) -> Result<Imported, SpotifyError> {
+    let mut wanted = Vec::new();
+    let mut failed = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            let mut found = Vec::new();
+            collect_files(path, &mut found, &mut failed);
+            found.sort();
+            wanted.extend(found);
+        } else if is_audio_file(path) {
+            wanted.push(path.clone());
+        }
+    }
+    fs::create_dir_all(dir)?;
+    // Copied before the list is changed, which another Fourify waits for meanwhile.
+    let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for from in wanted {
+        match copy_in(&from, dir) {
+            Ok(to) => {
+                if !copies.iter().any(|(_, c)| *c == to) {
+                    copies.push((from, to))
+                }
+            }
+            Err(_) => failed.push(from),
+        }
+    }
+    change_registry_at(registry, |files| {
+        let mut ids: HashSet<String> = files.iter().map(|f| f.uri.clone()).collect();
+        let mut done = Imported { failed, ..Default::default() };
+        for (from, to) in &copies {
+            if let Some(known) = files.iter().find(|f| f.path == *to) {
+                done.known += 1;
+                done.songs.push(known.as_track());
+                continue;
+            }
+            // The tags, the name and the folder of the original say what the song is.
+            let mut entry = local_file_from_path(from, None, &ids);
+            entry.path = to.clone();
+            ids.insert(entry.uri.clone());
+            done.songs.push(entry.as_track());
+            files.push(entry);
+        }
+        sort(files);
+        Ok(done)
+    })
+}
+
+/// The copy of `from` in `dir`: one with its name and bytes, or a new one under a free name.
+fn copy_in(from: &Path, dir: &Path) -> Result<PathBuf, SpotifyError> {
+    let name = from.file_name().ok_or_else(|| std::io::Error::other("no name"))?;
+    let stem = Path::new(name).file_stem().map_or_else(Default::default, |s| s.to_string_lossy().into_owned());
+    let ext = Path::new(name).extension().map(|e| e.to_string_lossy().into_owned());
+    for n in 1.. {
+        let to = match (n, &ext) {
+            (1, _) => dir.join(name),
+            (_, Some(ext)) => dir.join(format!("{stem} ({n}).{ext}")),
+            (_, None) => dir.join(format!("{stem} ({n})")),
+        };
+        if to.exists() {
+            if same_bytes(from, &to) {
+                return Ok(to);
+            }
+            continue;
+        }
+        let part = to.with_file_name(format!(".{}.part", to.file_name().unwrap_or_default().to_string_lossy()));
+        let copied = fs::copy(from, &part).and_then(|_| fs::rename(&part, &to));
+        if let Err(e) = copied {
+            let _ = fs::remove_file(&part);
+            return Err(e.into());
+        }
+        return Ok(to);
+    }
+    unreachable!()
+}
+
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
+    if ma.len() != mb.len() {
+        return false;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else { return false };
+    let (mut ba, mut bb) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    loop {
+        let Ok(n) = fa.read(&mut ba) else { return false };
+        if n == 0 {
+            return true;
+        }
+        if fb.read_exact(&mut bb[..n]).is_err() || ba[..n] != bb[..n] {
+            return false;
+        }
+    }
+}
+
+/// Takes imported songs out of Fourify, and deletes the copies of them. Songs of a scanned folder
+/// are left alone: the next scan would bring them back. Says how many went.
+pub fn remove_imported(uris: &[String]) -> Result<usize, SpotifyError> {
+    remove_imported_at(&registry_path(), &library_dir(), uris)
+}
+
+fn remove_imported_at(registry: &Path, dir: &Path, uris: &[String]) -> Result<usize, SpotifyError> {
+    let gone = change_registry_at(registry, |files| {
+        let (gone, kept): (Vec<_>, Vec<_>) =
+            std::mem::take(files).into_iter().partition(|f| uris.contains(&f.uri) && is_imported_in(f, dir));
+        *files = kept;
+        Ok(gone)
+    })?;
+    for f in &gone {
+        // One that another program holds stays on the disk. The song is off the list either way.
+        let _ = fs::remove_file(&f.path);
+    }
+    Ok(gone.len())
 }
 
 pub fn path_for_uri(uri: &str) -> Option<PathBuf> {
@@ -914,6 +1064,60 @@ mod tests {
         fs::write(&path, "[{").unwrap();
         assert!(registry_to_update_from(&path).unwrap().is_empty());
         assert_eq!(fs::read(path.with_extension("json.bak")).unwrap(), b"[{");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn imported_songs_are_copies_that_stay() {
+        let dir = std::env::temp_dir().join(format!("rustify-local-import-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (registry, library, away) = (dir.join("local_files.json"), dir.join("music"), dir.join("Away Album"));
+        fs::create_dir_all(away.join("Disc 2")).unwrap();
+        let [one, two, deep] = [away.join("Someone - One.mp3"), dir.join("Two.flac"), away.join("Disc 2").join("Three.ogg")];
+        for (path, bytes) in [(&one, b"one".as_slice()), (&two, b"two"), (&deep, b"three")] {
+            fs::write(path, bytes).unwrap();
+        }
+        fs::write(away.join("cover.jpg"), b"not a song").unwrap();
+
+        let done = import_into(&registry, &library, &[two.clone(), away.clone()]).unwrap();
+        let titles: Vec<_> = done.songs.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, ["Two", "Three", "One"], "in the order given, a folder's songs by name");
+        assert!(done.known == 0 && done.failed.is_empty());
+        let files = load_registry_from(&registry);
+        assert_eq!(files.len(), 3);
+        assert!(files.iter().all(|f| f.path.starts_with(&library) && is_imported_in(f, &library)));
+        let first = files.iter().find(|f| f.title == "One").unwrap();
+        assert_eq!((first.artist.as_str(), first.album.as_str()), ("Someone", "Away Album"), "the original's name and folder");
+
+        // The originals can go: the songs stay.
+        fs::remove_dir_all(&away).unwrap();
+        assert_eq!(fs::read(&first.path).unwrap(), b"one");
+
+        // The same file again is not copied twice; another with the same name gets its own.
+        fs::write(dir.join("Two.flac"), b"two").unwrap();
+        let again = import_into(&registry, &library, &[two.clone()]).unwrap();
+        assert_eq!((again.known, again.songs[0].uri.clone()), (1, done.songs[0].uri.clone()));
+        let other = dir.join("other").join("Two.flac");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, b"another two").unwrap();
+        let more = import_into(&registry, &library, &[other]).unwrap();
+        assert_eq!(more.known, 0);
+        assert!(library.join("Two (2).flac").exists());
+        assert_ne!(more.songs[0].uri, done.songs[0].uri, "two songs, two uris");
+        assert_eq!(load_registry_from(&registry).len(), 4);
+
+        // Removed, the copy goes too. A song of a scanned folder is not Fourify's to delete.
+        let outside = dir.join("Scanned.mp3");
+        fs::write(&outside, b"scanned").unwrap();
+        change_registry_at(&registry, |files| {
+            files.push(LocalFile { path: outside.clone(), uri: "spotify:local:scanned".into(), ..files[0].clone() });
+            Ok(())
+        })
+        .unwrap();
+        let gone = remove_imported_at(&registry, &library, &[first.uri.clone(), "spotify:local:scanned".into()]).unwrap();
+        assert_eq!(gone, 1);
+        assert!(!first.path.exists() && outside.exists());
+        assert_eq!(load_registry_from(&registry).len(), 4);
         let _ = fs::remove_dir_all(&dir);
     }
 

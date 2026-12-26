@@ -15,6 +15,7 @@ pub mod login;
 pub mod lyrics;
 pub mod mix;
 pub mod pathfinder;
+pub mod playlist_extras;
 pub mod playplay;
 pub mod podcast;
 pub mod proxy;

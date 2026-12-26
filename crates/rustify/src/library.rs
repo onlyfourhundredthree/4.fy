@@ -989,7 +989,11 @@ impl Desk {
             let b = sub(area, 0., step * i as f32, w, if flat { h } else { h - 2. });
             let mid = |x: f32, w: f32| sub(b, x, 0., w, b.height());
             let id = ui.make_id(("row", list.limit, i, &t.uri));
-            let source = list.own.and_then(|l| l.uids.get(src).filter(|x| !x.is_empty()).map(|x| (list.uri.to_owned(), x.clone())));
+            // A song added through Fourify can be taken out of any playlist, one of Spotify only of the listener's own.
+            let source = list.own.and_then(|l| {
+                let own = l.owner == "You";
+                l.uids.get(src).filter(|x| !x.is_empty() && (own || playlist_extras::is_extra(x))).map(|x| (list.uri.to_owned(), x.clone()))
+            });
             self.v.right_targets.push((b, Menu::track(t.clone(), source.clone())));
             let name = if t.title.is_empty() {
                 tr("Untitled")
@@ -1144,52 +1148,66 @@ impl Desk {
             self.downloads_page(ui);
             return;
         }
+        // Folders and files of older versions, which are scanned where they are.
         let folders = self.prefs.local_folders.clone();
-        if folders.is_empty() && self.prefs.local_files.is_empty() && ts.is_empty() {
-            if state(ui, Icon::Folder, tr("No music folders yet"), tr("Add one or drop it here: MP3, M4A, AAC, FLAC, Ogg, WAV"), Some((tr("Add folder"), Icon::Plus))) && self.can_pick(ui.ctx) {
-                self.jobs.pick_folder()
+        let files = self.prefs.local_files.len();
+        let scanned = !folders.is_empty() || files > 0;
+        let adding = if self.v.importing { tr("Adding…") } else { tr("Add songs") };
+        if !scanned && ts.is_empty() {
+            let hint = tr("Choose songs on your computer or drop them here: MP3, M4A, AAC, FLAC, Ogg, WAV");
+            if state(ui, Icon::Music, tr("No songs yet"), hint, Some((adding, Icon::Plus))) && !self.v.importing && self.can_pick(ui.ctx) {
+                self.jobs.pick_songs()
             }
             return;
         }
-        ui.space(12.);
-        for (i, path) in folders.iter().enumerate() {
-            let a = row(ui, 36.);
-            let (_, h) = hit(ui, ("folder", i), a, path);
-            ui.painter().fill(a, 10., Color::white(0.05 * h));
-            ui.painter().icon(vec2(a.left() + 14., a.center().y), 17., Icon::Folder, muted_color());
-            text(ui, sub(a, 34., 0., a.width() - 76., 36.), path, 14., Weight::Regular, muted_color().lerp(WHITE, h));
-            if !self.v.scanning && icon(ui, ("remove", i), sub(a, a.width() - 34., 1., 34., 34.), Icon::Close, tr("Remove folder"), false) {
-                self.forget(vec![path.clone()])
-            }
-        }
-        let files = self.prefs.local_files.len();
-        if files > 0 {
-            let a = row(ui, 36.);
-            let label = tf("Separate files: {count}", &[("count", &files.to_string())]);
-            ui.painter().icon(vec2(a.left() + 14., a.center().y), 17., Icon::Music, muted_color());
-            text(ui, sub(a, 34., 0., a.width() - 76., 36.), &label, 14., Weight::Regular, muted_color());
-            if !self.v.scanning && icon(ui, "remove-files", sub(a, a.width() - 34., 1., 34., 34.), Icon::Close, tr("Remove these files from the list"), false) {
-                self.forget(self.prefs.local_files.clone())
-            }
-        }
-        ui.space(8.);
         let a = row(ui, 36.);
-        let add = button_width(ui, tr("Add folder"), 14., 51., 126.);
+        let add = button_width(ui, adding, 14., 51., 126.);
         let label = if self.v.scanning { tr("Scanning…") } else { tr("Rescan") };
-        let rescan = button_width(ui, label, 14., 51., 118.);
+        // Only the songs of folders need looking at again.
+        let rescan = if scanned { button_width(ui, label, 14., 51., 118.) } else { 0. };
         // The filter needs its 120 points more than this button its words.
         let words = a.width() >= add + rescan + 144.;
-        let rescan = if words { rescan } else { 36. };
-        if pill(ui, "add", sub(a, 0., 0., add, 36.), tr("Add folder"), Some(Icon::Plus), false) && self.can_pick(ui.ctx) {
-            self.jobs.pick_folder()
+        let rescan = if words || !scanned { rescan } else { 36. };
+        if pill(ui, "add-songs", sub(a, 0., 0., add, 36.), adding, Some(Icon::Plus), false) && !self.v.importing && self.can_pick(ui.ctx) {
+            self.jobs.pick_songs()
         }
-        let b = sub(a, add + 8., 0., rescan, 36.);
-        if if words { pill(ui, "rescan", b, label, Some(Icon::Repeat), false) } else { icon(ui, "rescan", b, Icon::Repeat, label, false) } {
-            self.scan()
+        if scanned {
+            let b = sub(a, add + 8., 0., rescan, 36.);
+            if if words { pill(ui, "rescan", b, label, Some(Icon::Repeat), false) } else { icon(ui, "rescan", b, Icon::Repeat, label, false) } {
+                self.scan()
+            }
         }
-        let w = (a.width() - add - rescan - 24.).clamp(120., 320.);
+        let gap = if scanned { 24. } else { 16. };
+        let w = (a.width() - add - rescan - gap).clamp(120., 320.);
         self.v.editing |= ui.in_rect("local-filter", sub(a, a.width() - w, 0., w, 36.), |ui| ui.add(TextEdit::new(&mut self.v.local_filter).search().hint(tr("Filter")).width(w)).focused);
+        ui.space(10.);
+        let note = tr("Songs you add are copied into Fourify, so they keep playing when the original is moved or deleted. Add them to any playlist from their menu.");
+        ui.styled_text(note, TextStyle::new(13.).wrap(ui.available_width()), muted_color());
         ui.space(12.);
+        if scanned {
+            section_title(ui, tr("Folders added before"));
+            ui.space(6.);
+            for (i, path) in folders.iter().enumerate() {
+                let a = row(ui, 36.);
+                let (_, h) = hit(ui, ("folder", i), a, path);
+                ui.painter().fill(a, 10., Color::white(0.05 * h));
+                ui.painter().icon(vec2(a.left() + 14., a.center().y), 17., Icon::Folder, muted_color());
+                text(ui, sub(a, 34., 0., a.width() - 76., 36.), path, 14., Weight::Regular, muted_color().lerp(WHITE, h));
+                if !self.v.scanning && icon(ui, ("remove", i), sub(a, a.width() - 34., 1., 34., 34.), Icon::Close, tr("Remove folder"), false) {
+                    self.forget(vec![path.clone()])
+                }
+            }
+            if files > 0 {
+                let a = row(ui, 36.);
+                let label = tf("Separate files: {count}", &[("count", &files.to_string())]);
+                ui.painter().icon(vec2(a.left() + 14., a.center().y), 17., Icon::Music, muted_color());
+                text(ui, sub(a, 34., 0., a.width() - 76., 36.), &label, 14., Weight::Regular, muted_color());
+                if !self.v.scanning && icon(ui, "remove-files", sub(a, a.width() - 34., 1., 34., 34.), Icon::Close, tr("Remove these files from the list"), false) {
+                    self.forget(self.prefs.local_files.clone())
+                }
+            }
+            ui.space(14.);
+        }
         let q = self.v.local_filter.trim().to_lowercase();
         let filter: Vec<Track> = if q.is_empty() {
             vec![]
@@ -1199,7 +1217,7 @@ impl Desk {
         let songs = if q.is_empty() { ts } else { &filter };
         if songs.is_empty() {
             let (title, hint) = if q.is_empty() {
-                (tr("No songs in these folders"), tr("Add another one, or rescan after copying music here"))
+                (tr("No songs yet"), tr("Choose songs on your computer or drop them here: MP3, M4A, AAC, FLAC, Ogg, WAV"))
             } else {
                 (tr("No songs match the filter"), tr("Try part of a title or an artist"))
             };

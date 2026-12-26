@@ -87,7 +87,8 @@ impl<'a> Head<'a> {
                 h.own = !h.liked && l.owner == "You";
                 h.saves = (!h.liked && !h.own).then_some(LibraryKind::Playlist);
                 h.download = Some(&l.uri);
-                h.rows.own = h.own.then_some(l);
+                // Songs added through Fourify can be taken out of a list that is not one's own.
+                h.rows.own = (h.own || l.uids.iter().any(|u| playlist_extras::is_extra(u))).then_some(l);
                 h.text = strip_html(&l.description);
                 if h.saves.is_some() && readable(&l.owner) && l.owner != "Unknown" {
                     h.owner = &l.owner;

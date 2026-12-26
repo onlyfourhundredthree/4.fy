@@ -33,7 +33,14 @@ pub enum Event {
     SearchMore(Route, SearchGroup, u64, Result<SearchData, &'static str>),
     History(Option<Vec<RecentItem>>),
     Changed(Result<Option<String>, &'static str>),
-    Picked(Option<String>),
+    /// Songs chosen in the file dialog, to be imported.
+    PickedSongs(Vec<String>),
+    /// What an import did, or that the list of songs could not be saved.
+    Imported(Result<local_files::Imported, ()>),
+    /// These imported songs were taken out, so many of them.
+    Unimported(Vec<String>, Result<usize, ()>),
+    /// The songs added through Fourify to this playlist changed, and what to say of it.
+    Extras(String, Result<&'static str, ()>),
     Scanned(bool),
     /// The songs of these folders and files are off the list.
     Forgotten(Vec<String>),
@@ -141,6 +148,17 @@ impl Jobs {
                 page
             });
         }
+        let page = self.fetch_saved(r).await;
+        // The songs added through Fourify come after those of Spotify, online and offline.
+        page.map(|mut page| {
+            if let Page::List(l) = &mut page {
+                playlist_extras::merge(l)
+            }
+            page
+        })
+    }
+
+    async fn fetch_saved(&self, r: &Route) -> Result<Page, SpotifyError> {
         match self.fetch_online(r).await {
             Ok(page) => Ok(page),
             Err(e) => {
@@ -359,9 +377,25 @@ impl Jobs {
             j.send(Event::Scanned(done.is_ok_and(|(_, missed)| missed.is_none())));
         });
     }
-    pub fn pick_folder(&self) {
+    pub fn pick_songs(&self) {
         let j = self.clone();
-        tokio::task::spawn_blocking(move || j.send(Event::Picked(native::pick_folder())));
+        tokio::task::spawn_blocking(move || j.send(Event::PickedSongs(native::pick_songs())));
+    }
+    /// Copies the songs of these files and folders into Fourify.
+    pub fn import(&self, paths: Vec<PathBuf>) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || j.send(Event::Imported(local_files::import(&paths).map_err(|_| ()))));
+    }
+    /// Takes imported songs out of Fourify and out of the playlists they were added to.
+    pub fn unimport(&self, uris: Vec<String>) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let done = local_files::remove_imported(&uris).map_err(|_| ());
+            if done.is_ok() {
+                let _ = playlist_extras::forget(&uris);
+            }
+            j.send(Event::Unimported(uris, done))
+        });
     }
     pub fn pick_download_folder(&self) {
         let j = self.clone();
