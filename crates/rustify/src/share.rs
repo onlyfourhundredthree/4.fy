@@ -852,7 +852,6 @@ impl Desk {
     /// be copied or saved. The lyrics are those the window has already, and `lines` are indexes
     /// of their `lines`; four at most count, in the order of the song, and those without words are
     /// left out.
-    #[allow(dead_code)] // For the lines picked on the lyrics.
     pub fn lyrics_card(&mut self, ctx: &mut Context, song: &Track, lines: Vec<usize>) {
         let page = self.pages.get(&Route::Lyrics(song.uri.clone())).cloned();
         let card = match page.as_deref() {

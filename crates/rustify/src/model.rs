@@ -1019,6 +1019,11 @@ pub struct View {
     pub selection_uri: String,
     pub selected_tracks: HashSet<String>,
     pub selection_anchor: Option<usize>,
+    /// Lines of the lyrics being picked for a card.
+    pub lyric_pick: Option<verse::LyricPick>,
+    /// The card asked for: the song and the lines of its lyrics, as indices into their `lines` in
+    /// the order they are sung. The overlays take it from here and make the card.
+    pub lyric_card: Option<(String, Vec<usize>)>,
 }
 /// An endless list on the search page.
 #[derive(Clone, Copy, Debug, PartialEq)]

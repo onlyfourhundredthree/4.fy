@@ -232,6 +232,7 @@ enum Do {
     SelectTracks(String),
     EditProfile(String),
     CopyProfile(String),
+    LyricCard(String),
 }
 use Menu::*;
 
@@ -559,6 +560,9 @@ impl Desk {
                         list.push(Entry::new(Icon::Layers, tr("Go to album"), Do::Open(Route::item(&al.uri))).divider());
                     }
                     list.push(Entry::new(Icon::Copy, tr("Copy link"), Do::Copy(track.uri.clone())).divider());
+                }
+                if self.lyric_card_possible(&track.uri) {
+                    list.push(Entry::new(Icon::Lyrics, tr("Make a card from lyrics"), Do::LyricCard(track.uri.clone())).divider());
                 }
             }
             Artist { uri, name } => {
@@ -1661,6 +1665,7 @@ impl Desk {
                     self.v.selection_anchor = None;
                     ctx.request_repaint();
                 }
+                Do::LyricCard(uri) => self.pick_lyrics(&uri, ctx.frame),
             }
             // Unless the choice led to another menu, this one flows back.
             if self.v.menu.is_none() && !dialog {

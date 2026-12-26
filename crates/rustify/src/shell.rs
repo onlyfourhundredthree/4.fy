@@ -57,6 +57,8 @@ impl Desk {
             ctx.set_focus(None)
         } else if self.v.library_typing {
             self.search_library(ctx, false)
+        } else if !self.v.searching && !self.v.editing && self.picking_lyrics(ctx.frame) {
+            self.v.lyric_pick = None
         } else if self.v.searching || !self.v.query.is_empty() && !self.v.expanded {
             self.leave_search(ctx)
         } else if self.v.editing {
@@ -457,6 +459,12 @@ impl Desk {
         self.menu(ctx);
         self.credits_modal(ctx);
         self.artist_modal(ctx);
+        // The lines picked on the lyrics of the song that plays become a card.
+        if let Some((uri, lines)) = self.v.lyric_card.take() {
+            if let Some(song) = self.audio.now_playing.clone().filter(|t| t.uri == uri) {
+                self.lyrics_card(ctx, &song, lines)
+            }
+        }
         self.share_modal(ctx);
         self.mix_dialog(ctx);
         if show_news {

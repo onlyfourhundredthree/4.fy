@@ -42,12 +42,208 @@ fn dots(ui: &mut Ui, at: Vec2, size: f32, part: f32, shown: f32, dim: Color, sti
     }
 }
 
+/// A card has room for this many lines.
+pub const CARD_LINES: usize = 4;
+/// A pick that was not drawn for longer than this many frames was left behind.
+const LEFT: u64 = 3;
+/// Height of the bar under lyrics whose lines are being picked.
+const BAR: f32 = 44.;
+
+/// Lines of a song's lyrics picked for a card. Meanwhile a press picks a line instead of going to
+/// it, and the lyrics stay where they are.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LyricPick {
+    pub uri: String,
+    /// Indices into the lines of the lyrics, in the order they are sung.
+    pub lines: Vec<usize>,
+    /// Where in the song the lyrics stand still, once they were shown.
+    pub at: Option<u64>,
+    /// The frame it began in, and the last one it was drawn in.
+    pub since: u64,
+    pub seen: u64,
+}
+/// What a press on a line did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Picked {
+    Added,
+    Removed,
+    /// There are as many as a card holds.
+    Full,
+    /// A line without words, or none at all.
+    Blank,
+}
+impl LyricPick {
+    pub fn new(uri: &str, frame: u64) -> Self {
+        Self { uri: uri.into(), since: frame, seen: frame, ..Default::default() }
+    }
+    pub fn has(&self, line: usize) -> bool {
+        self.lines.binary_search(&line).is_ok()
+    }
+    /// Picks line `i` of `l`, or puts it back.
+    pub fn toggle(&mut self, l: &lyrics::Lyrics, i: usize) -> Picked {
+        if !l.lines.get(i).is_some_and(pickable) {
+            return Picked::Blank;
+        }
+        match self.lines.binary_search(&i) {
+            Ok(n) => {
+                self.lines.remove(n);
+                Picked::Removed
+            }
+            Err(_) if self.lines.len() >= CARD_LINES => Picked::Full,
+            Err(n) => {
+                self.lines.insert(n, i);
+                Picked::Added
+            }
+        }
+    }
+    /// What Create asks for: the song and its picked lines. Nothing while none is picked.
+    pub fn card(&self) -> Option<(String, Vec<usize>)> {
+        (!self.lines.is_empty()).then(|| (self.uri.clone(), self.lines.clone()))
+    }
+    /// Drawn in the frame before `frame`, so in sight now.
+    pub fn shown(&self, frame: u64) -> bool {
+        frame <= self.seen + 1
+    }
+    /// Out of sight in `frame` for no longer than going from one place of the lyrics to another
+    /// takes.
+    fn kept(&self, frame: u64) -> bool {
+        frame <= self.seen + LEFT
+    }
+}
+/// A line with words, which a card can show.
+pub fn pickable(line: &lyrics::LyricLine) -> bool {
+    !sung::silent(&line.words)
+}
+/// A pick ends when another song plays or its lyrics were out of sight. Otherwise its lyrics are
+/// drawn in `frame`.
+pub fn keep_pick(pick: &mut Option<LyricPick>, uri: &str, frame: u64) {
+    if pick.as_ref().is_some_and(|p| p.uri != uri || !p.kept(frame)) {
+        *pick = None
+    }
+    if let Some(p) = pick {
+        p.seen = frame
+    }
+}
+
+/// Colors of lyrics while lines are picked: the others, under the pointer, a picked one and what
+/// lies under that.
+#[derive(Clone, Copy)]
+struct Inks {
+    rest: Color,
+    hover: Color,
+    picked: Color,
+    fill: Color,
+}
+impl Inks {
+    /// On the color of the cover the picked ones are white, elsewhere in the accent, which is
+    /// mostly light so that it shows on dark glass.
+    fn new(flat: bool, dark: bool, tint: Color) -> Self {
+        let ink = Color::black(0.86);
+        match (flat, dark) {
+            (true, true) => Self { rest: Color::white(0.42), hover: WHITE, picked: ink, fill: Color::white(0.94) },
+            (true, false) => Self { rest: Color::black(0.5), hover: ink, picked: ink, fill: Color::white(0.94) },
+            _ => {
+                let fill = accent_color();
+                Self { rest: tint.fade(0.5), hover: WHITE, picked: if fill.luma() > 0.5 { ink } else { WHITE }, fill }
+            }
+        }
+    }
+}
+/// A line while lines are picked. `t` is how far it is picked, `h` how much the pointer is on it.
+/// What is under it stays within `span` across.
+#[allow(clippy::too_many_arguments)]
+fn pick_line(ui: &mut Ui, at: Vec2, text: &Rc<TextLayout>, height: f32, size: f32, span: (f32, f32), t: f32, h: f32, can: bool, inks: Inks) {
+    let mut back = Rect::from_min_size(at, vec2(text.size.x, height)).expand2(vec2(size * 0.36, size * 0.11));
+    (back.min.x, back.max.x) = (back.min.x.max(span.0), back.max.x.min(span.1));
+    let corner = size * 0.34;
+    if t > 0.003 {
+        ui.painter().fill(back, corner, inks.fill.fade(t))
+    }
+    if can && h > 0.003 {
+        ui.painter().fill(back, corner, Color::white(0.08 * h * (1. - t)))
+    }
+    let rest = if can { inks.rest.lerp(inks.hover, h * 0.45) } else { inks.rest.fade(0.5) };
+    ui.painter().text(at, text, rest.lerp(inks.picked, t))
+}
+/// What was pressed in the bar under the picked lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BarPress {
+    Create,
+    Cancel,
+}
+/// The bar under lyrics whose lines are being picked: how many there are, what makes a card of
+/// them and the way out.
+fn pick_bar(ui: &mut Ui, a: Rect, count: usize) -> Option<BarPress> {
+    ui.painter().fill(a, 14., Color::black(0.3));
+    let (size, h) = (14., 32.);
+    let y = a.center().y - h * 0.5;
+    let (create, cancel) = (tr("Create card"), tr("Cancel"));
+    let label = tf("{count} of 4 lines", &[("count", &count.to_string())]);
+    let make = button_width(ui, create, size, 32., 104.);
+    let words = button_width(ui, cancel, size, 30., 72.);
+    let said = ui.ctx.measure(&label, size, Weight::Semibold).x;
+    // A narrow panel has room for a cross only.
+    let quit = if said + words + make + 42. <= a.width() { words } else { h };
+    let go = rect(a.right() - 6. - make, y, make, h);
+    let back = rect(go.left() - 8. - quit, y, quit, h);
+    draw_text(ui, rect(a.left() + 14., a.top(), (back.left() - a.left() - 22.).max(0.), a.height()), &label, size, Weight::Semibold, WHITE, false);
+    let cancelled = if quit < words {
+        icon(ui, "pick-cancel", back, Icon::Close, cancel, false)
+    } else {
+        button(ui, "pick-cancel", back, cancel, None, size, Tone::Main, false)
+    };
+    let old = ui.enabled;
+    ui.enabled = old && count > 0;
+    let made = button(ui, "pick-create", go, create, None, size, Tone::Main, true);
+    ui.enabled = old;
+    if made && count > 0 {
+        Some(BarPress::Create)
+    } else if cancelled {
+        Some(BarPress::Cancel)
+    } else {
+        None
+    }
+}
+
 impl Desk {
-    /// Who wrote the lyrics down.
-    fn verse_foot(&mut self, ui: &mut Ui, a: Rect, l: &lyrics::Lyrics, flat: bool) {
+    /// Opens the lyrics of what plays, to pick lines of them for a card.
+    pub fn pick_lyrics(&mut self, uri: &str, frame: u64) {
+        if self.audio.now_playing.as_ref().is_none_or(|t| t.uri != uri) {
+            return;
+        }
+        if self.v.expanded {
+            self.show_mode(1)
+        } else {
+            self.v.pane = Pane::Lyrics
+        }
+        // Lines picked a moment ago stay picked.
+        match self.v.lyric_pick.as_mut() {
+            Some(p) if p.uri == uri && p.kept(frame) => p.seen = frame,
+            _ => self.v.lyric_pick = Some(LyricPick::new(uri, frame)),
+        }
+    }
+    /// Whether a card can be made of the lyrics of `uri`: it plays, and its lyrics have words or
+    /// are not there yet.
+    pub fn lyric_card_possible(&self, uri: &str) -> bool {
+        if self.audio.now_playing.as_ref().is_none_or(|t| t.uri != uri) {
+            return false;
+        }
+        match self.pages.get(&Route::Lyrics(uri.into())).map(|p| &**p) {
+            Some(Page::Lyrics(l)) => l.lines.iter().any(pickable),
+            Some(_) => false,
+            None => has_lyrics(uri),
+        }
+    }
+    /// Lines are being picked where the lyrics are in sight.
+    pub fn picking_lyrics(&self, frame: u64) -> bool {
+        self.v.lyric_pick.as_ref().is_some_and(|p| p.shown(frame))
+    }
+    /// Who wrote the lyrics down. `room` at the right end stays free.
+    fn verse_foot(&mut self, ui: &mut Ui, a: Rect, l: &lyrics::Lyrics, flat: bool, room: f32) {
         let provider = l.provider_display_name.as_deref().or(l.provider.as_deref()).unwrap_or(tr("Lyrics"));
         let (size, color) = if flat { (13., Color::white(0.7)) } else { (12., MUTED) };
-        let wide = (ui.ctx.measure(provider, size, Weight::Medium).x + 2.).min((a.width() - 12.).max(0.));
+        let free = a.width() - 12. - if flat { room } else { room * 2. };
+        let wide = (ui.ctx.measure(provider, size, Weight::Medium).x + 2.).min(free.max(0.));
         let x = if flat { 6. } else { (a.width() - wide) * 0.5 };
         text(ui, sub(a, x, 0., wide, a.height()), provider, size, Weight::Medium, color);
     }
@@ -56,12 +252,14 @@ impl Desk {
         if has_lyrics(&song.uri) {
             self.ensure(&key)
         }
+        keep_pick(&mut self.v.lyric_pick, &song.uri, ui.ctx.frame);
         let page = self.pages.get(&key).cloned();
         let Some(Page::Lyrics(l)) = page.as_deref() else {
             if self.loading.contains_key(&key) {
                 spinner(ui, a.center(), 1.);
                 return;
             }
+            self.v.lyric_pick = None;
             center(ui, a, tr("Lyrics unavailable"), 21., Weight::Bold, WHITE);
             if has_lyrics(&song.uri)
                 && pill(
@@ -78,6 +276,12 @@ impl Desk {
             return;
         };
         let synced = l.sync_type != "UNSYNCED";
+        // A card shows lines with words, so there have to be some.
+        let words = l.lines.iter().any(pickable);
+        if !words {
+            self.v.lyric_pick = None
+        }
+        let picking = self.v.lyric_pick.is_some();
         let playing = self.audio.is_playing();
         let width = a.width().min(1380.);
         // Left aligned on the color of the cover, and what is sung stays white.
@@ -103,7 +307,9 @@ impl Desk {
         let small_style = TextStyle { size: size * 0.72, weight: Weight::Semibold, ..style };
         let b = rect(a.center().x - width * 0.5, a.top(), width, a.height() - 34.);
         let done = ui.in_rect(("verse", &song.uri, big), b, |ui| {
-            let now = clock(ui, pos, playing).saturating_add_signed(self.extra.offset as i64);
+            let live = clock(ui, pos, playing).saturating_add_signed(self.extra.offset as i64);
+            // While lines are picked the lyrics stand still, whatever plays meanwhile.
+            let now = self.v.lyric_pick.as_mut().map_or(live, |p| *p.at.get_or_insert(live));
             let source = Arc::as_ptr(page.as_ref().unwrap()) as usize;
             let id = ui.make_id(("metric", wrap.to_bits(), size.to_bits(), source, song.duration_ms));
             let pad = size * 0.78;
@@ -150,7 +356,7 @@ impl Desk {
             let resume = ui.ctx.try_get::<f64>(manual).unwrap_or(0.);
             let n = active.unwrap_or(0);
             let last = ui.ctx.try_get::<usize>(id.with("last")).filter(|_| !opens);
-            let follow = synced && ui.ctx.time >= resume && (last != Some(n) || resume > 0.);
+            let follow = !picking && synced && ui.ctx.time >= resume && (last != Some(n) || resume > 0.);
             let line_y = (lead + (0..n).map(height).sum::<f32>() + (height(n) - b.height()) * 0.5).max(0.);
             if follow && last.is_none() {
                 restore_scroll_offset(ui, "lines", vec2(0., line_y))
@@ -160,7 +366,10 @@ impl Desk {
             let mut next = laid.get(active.map_or(0, |n| n + 1)).map(|r| r.0.from.saturating_sub(now).max(1));
             let mut wake = |ms: u64| next = Some(next.map_or(ms, |n| n.min(ms)));
             let fade = (b.height() * 0.22).min(size * 2.7);
-            ScrollArea::new().id("lines").height(b.height()).fade(fade, fade).show(ui, |ui| {
+            let (inks, since, span) = (picking.then(|| Inks::new(flat, dark, tint)), self.v.lyric_pick.as_ref().map_or(0, |p| p.since), (b.left(), b.right()));
+            // The bar under picked lines is higher than the name of who wrote them down.
+            let view = b.height() - if picking { BAR - 34. } else { 0. };
+            ScrollArea::new().id("lines").height(view).fade(fade, fade).show(ui, |ui| {
                 ui.spacing = 0.;
                 ui.space(lead);
                 for (n, (line, full)) in laid.iter().enumerate() {
@@ -200,8 +409,8 @@ impl Desk {
                         if lit > 0.02 {
                             let side = if centered { 0. } else if l.is_rtl { -0.6 } else { 0.6 };
                             let part = now.saturating_sub(line.from) as f32 / (line.until - line.from).max(1) as f32;
-                            dots(ui, origin + vec2(side * size, 0.), size, part, lit, shade(false, 0.), self.extra.reduce);
-                            if on {
+                            dots(ui, origin + vec2(side * size, 0.), size, part, lit, shade(false, 0.), self.extra.reduce || picking);
+                            if on && !picking {
                                 wake(if self.extra.reduce { 100 } else { 0 })
                             }
                         }
@@ -216,6 +425,17 @@ impl Desk {
                         let vr = rect(r.left(), voice_y, r.width(), height);
                         voice_y += height + voice_gap;
                         let (response, h) = hit(ui, j, vr, text);
+                        let origin = vec2(origin.x, vr.center().y);
+                        let left = |x: &TextLayout| origin.x - x.size.x * if centered { 0.5 } else if l.is_rtl { 1. } else { 0. };
+                        let at = vec2(left(&main), vr.center().y - height * 0.5);
+                        if let (Some(p), Some(inks)) = (self.v.lyric_pick.as_mut(), inks) {
+                            if response.clicked() && p.toggle(l, j) == Picked::Full {
+                                ui.ctx.toast(Some(Icon::Info), tr("Up to 4 lines"))
+                            }
+                            let t = ui.ctx.animate_bool(id.with(("picked", since, j)), p.has(j), Tuning::SNAP).clamp(0., 1.);
+                            pick_line(ui, at, &main, height, vstyle.size, span, t, h, pickable(&l.lines[j]), inks);
+                            continue;
+                        }
                         if response.clicked() && synced {
                             self.seek_active(l.lines[j].start_ms.saturating_add_signed(-(self.extra.offset as i64)));
                             ui.ctx.set(manual, 0.01f64)
@@ -235,9 +455,6 @@ impl Desk {
                                 tint.fade((0.43 - distance * 0.78).clamp(0.16, 0.43)).lerp(WHITE, h * 0.24)
                             }
                         };
-                        let origin = vec2(origin.x, vr.center().y);
-                        let left = |x: &TextLayout| origin.x - x.size.x * if centered { 0.5 } else if l.is_rtl { 1. } else { 0. };
-                        let at = vec2(left(&main), vr.center().y - height * 0.5);
                         let scale = 1. + if self.extra.reduce { 0. } else { lit * if flat { 0.07 } else if big { 0.12 } else { 0.065 } };
                         let dim = shade(active.is_some_and(|x| n < x), h);
                         let bright = dim.lerp(WHITE, if on { 1. } else { lit.max(if flat { 0. } else { h * 0.5 }) });
@@ -260,7 +477,7 @@ impl Desk {
                 }
                 ui.space(tail);
             });
-            if let Some(ms) = next.filter(|_| synced && playing) {
+            if let Some(ms) = next.filter(|_| synced && playing && !picking) {
                 ui.ctx.request_repaint_after(Duration::from_millis(ms.max(if self.extra.eco { 33 } else { 8 })))
             }
             if follow {
@@ -276,7 +493,24 @@ impl Desk {
             center(ui, a, tr("Instrumental"), 22., Weight::Bold, MUTED);
             return;
         }
-        self.verse_foot(ui, rect(b.left(), b.bottom() + 6., width, 26.), l, flat)
+        if let Some(count) = self.v.lyric_pick.as_ref().map(|p| p.lines.len()) {
+            // Under the lines, the way they stand.
+            let w = if big { width.min(560.) } else { width };
+            let x = if centered { b.center().x - w * 0.5 } else if l.is_rtl { b.right() - w } else { b.left() };
+            match pick_bar(ui, rect(x, a.bottom() - BAR, w, BAR), count) {
+                Some(BarPress::Create) => self.v.lyric_card = self.v.lyric_pick.take().and_then(|p| p.card()),
+                Some(BarPress::Cancel) => self.v.lyric_pick = None,
+                None => (),
+            }
+            return;
+        }
+        let foot = rect(b.left(), b.bottom() + 6., width, 26.);
+        self.verse_foot(ui, foot, l, flat, if words { 40. } else { 0. });
+        // Beside who wrote them down, under the lyrics, where nothing else is.
+        let card = rect(foot.right() - 32., foot.center().y - 15., 30., 30.);
+        if words && icon(ui, "lyric-card", card, Icon::Share, tr("Make a card from lyrics"), false) {
+            self.v.lyric_pick = Some(LyricPick::new(&song.uri, ui.ctx.frame))
+        }
     }
 }
 
@@ -329,4 +563,142 @@ fn render_lyric_progress() {
             .sum::<u64>()
     };
     assert!(light(62) < light(127) && light(127) < light(192) && light(192) < light(257));
+}
+
+#[cfg(test)]
+mod picking {
+    use super::*;
+
+    fn lyrics_of(words: &[&str]) -> lyrics::Lyrics {
+        let line = |(n, w): (usize, &&str)| lyrics::LyricLine { start_ms: n as u64 * 1000, words: (*w).into(), ..Default::default() };
+        lyrics::Lyrics { lines: words.iter().enumerate().map(line).collect(), ..Default::default() }
+    }
+    #[test]
+    fn lines_are_picked_in_their_order_and_put_back() {
+        let l = lyrics_of(&["one", "two", "three", "four", "five"]);
+        let mut p = LyricPick::new("spotify:track:a", 7);
+        for i in [4, 1, 2] {
+            assert_eq!(p.toggle(&l, i), Picked::Added)
+        }
+        assert_eq!(p.lines, [1, 2, 4], "in the order they are sung");
+        assert_eq!(p.toggle(&l, 2), Picked::Removed);
+        assert_eq!(p.lines, [1, 4]);
+        assert!(p.has(4) && !p.has(2));
+    }
+    #[test]
+    fn a_card_holds_four_lines() {
+        let l = lyrics_of(&["a", "b", "c", "d", "e"]);
+        let mut p = LyricPick::new("u", 0);
+        for i in [3, 0, 2, 1] {
+            assert_eq!(p.toggle(&l, i), Picked::Added)
+        }
+        assert_eq!(p.toggle(&l, 4), Picked::Full);
+        assert_eq!(p.lines, [0, 1, 2, 3]);
+        // One put back makes room again.
+        assert_eq!(p.toggle(&l, 0), Picked::Removed);
+        assert_eq!(p.toggle(&l, 4), Picked::Added);
+        assert_eq!(p.lines, [1, 2, 3, 4]);
+    }
+    #[test]
+    fn lines_without_words_are_not_picked() {
+        let l = lyrics_of(&["", "  ", "♪", "♫ ♪", "Words", "• ·"]);
+        let mut p = LyricPick::new("u", 0);
+        for i in [0, 1, 2, 3, 5, 6, 99] {
+            assert_eq!(p.toggle(&l, i), Picked::Blank, "line {i}")
+        }
+        assert!(p.lines.is_empty());
+        assert_eq!(p.toggle(&l, 4), Picked::Added);
+        assert_eq!(l.lines.iter().filter(|x| pickable(x)).count(), 1);
+    }
+    #[test]
+    fn a_pick_ends_with_its_song_or_out_of_sight() {
+        let mut pick = Some(LyricPick::new("spotify:track:a", 10));
+        keep_pick(&mut pick, "spotify:track:a", 11);
+        assert_eq!(pick.as_ref().map(|p| p.seen), Some(11));
+        keep_pick(&mut pick, "spotify:track:a", 11 + LEFT);
+        assert!(pick.is_some(), "a few frames without it are a change of place");
+        keep_pick(&mut pick, "spotify:track:b", 15);
+        assert!(pick.is_none(), "another song ends it");
+        let mut pick = Some(LyricPick::new("spotify:track:a", 10));
+        let p = pick.as_ref().unwrap();
+        assert!(p.kept(10 + LEFT) && !p.kept(11 + LEFT));
+        // Escape goes to the pick only while it is in sight.
+        assert!(p.shown(11) && !p.shown(12));
+        keep_pick(&mut pick, "spotify:track:a", 11 + LEFT);
+        assert!(pick.is_none(), "lyrics that were out of sight end it");
+        let mut none = None;
+        keep_pick(&mut none, "spotify:track:a", 3);
+        assert!(none.is_none());
+    }
+    #[test]
+    fn create_asks_for_the_song_and_its_lines() {
+        let l = lyrics_of(&["a", "b", "c"]);
+        let mut p = LyricPick::new("spotify:track:a", 0);
+        assert_eq!(p.card(), None, "nothing to make a card of");
+        p.toggle(&l, 2);
+        p.toggle(&l, 0);
+        assert_eq!(p.card(), Some(("spotify:track:a".to_string(), vec![0, 2])));
+    }
+
+    /// The panel, the big player and the lyrics page of the Spotify look while lines are picked,
+    /// and a bar with nothing picked yet. `RUSTIFY_PICK_PREVIEW` names a PNG to save it to.
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn render_picking() {
+        const SIZE: (u32, u32) = (1200, 620);
+        /// Where the edge of a line is, whether it is picked, and the color around it.
+        #[derive(Default)]
+        struct Demo(Vec<(Vec2, bool, Color)>);
+        impl App for Demo {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                self.0.clear();
+                let a = ctx.screen;
+                ctx.background().fill(a, 0., Color::hex(0x101018));
+                let lines = ["I walked along the water", "Every lamp along the harbour", "♪", "And start again from two", "Hold on"];
+                let tint = WHITE.lerp(Color::hex(0x7aa2ff), 0.2);
+                let places = [
+                    (rect(16., 16., 320., 520.), 20., false, false, Color::hex(0x23233a), vec![1, 3], 0),
+                    (rect(352., 16., 480., 520.), 34., true, false, Color::hex(0x161622), vec![0], 3),
+                    (rect(848., 16., 336., 520.), 26., false, true, Color::hex(0x7a3b2e), vec![1, 3, 4], 0),
+                ];
+                for (n, (place, size, centered, flat, back, picked, hover)) in places.into_iter().enumerate() {
+                    region(ctx, ("pick", n), place, |ui| {
+                        ui.painter().fill(place, 18., back);
+                        let b = place.shrink(16.);
+                        let align = if centered { TextAlign::Center } else { TextAlign::Left };
+                        let style = TextStyle::new(size).weight(Weight::Bold).wrap(b.width() * 0.9).align(align);
+                        let mut y = b.top() + 8.;
+                        for (i, words) in lines.iter().enumerate() {
+                            let text = ui.layout_text(words, &style);
+                            let height = text.size.y.max(size);
+                            let x = if centered { b.center().x - text.size.x * 0.5 } else { b.left() + 6. };
+                            let on = picked.contains(&i);
+                            let h = if i == hover { 1. } else { 0. };
+                            pick_line(ui, vec2(x, y), &text, height, size, (b.left(), b.right()), on as u8 as f32, h, pickable(&lyrics::LyricLine { words: (*words).into(), ..Default::default() }), Inks::new(flat, true, tint));
+                            if i != hover {
+                                self.0.push((vec2(x - size * 0.2, y + height * 0.5), on, back))
+                            }
+                            y += height + size * 0.78;
+                        }
+                        pick_bar(ui, rect(b.left(), b.bottom() - BAR, b.width(), BAR), picked.len());
+                    });
+                }
+                region(ctx, "nothing", rect(352., 552., 480., 52.), |ui| {
+                    pick_bar(ui, rect(356., 556., 472., BAR), 0);
+                });
+            }
+        }
+        let mut demo = Demo::default();
+        let mut host = rust_glass::headless::Headless::new(SIZE.0, SIZE.1, 1.).unwrap();
+        host.settle(&mut demo, 0.6);
+        let frame = host.pixels();
+        if let Some(path) = std::env::var_os("RUSTIFY_PICK_PREVIEW") {
+            image::save_buffer(path, &frame, SIZE.0, SIZE.1, image::ColorType::Rgba8).unwrap();
+        }
+        for (p, on, back) in &demo.0 {
+            let at = (p.y as usize * SIZE.0 as usize + p.x as usize) * 4;
+            let off: i32 = (0..3).map(|c| (frame[at + c] as i32 - (back.to_array()[c] * 255.) as i32).abs()).sum();
+            assert_eq!(off > 90, *on, "at {p:?} {off}");
+        }
+    }
 }

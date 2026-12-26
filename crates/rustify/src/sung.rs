@@ -189,7 +189,7 @@ pub struct Row {
     pub also: Vec<(usize, Vec<Word>)>,
 }
 /// A line of notes stands for music without words.
-fn silent(words: &str) -> bool {
+pub fn silent(words: &str) -> bool {
     !words.chars().any(|c| !c.is_whitespace() && !matches!(c, '♪' | '♫' | '♩' | '♬' | '•' | '·'))
 }
 /// A shorter overlap than this is just rounding between one line and the next.

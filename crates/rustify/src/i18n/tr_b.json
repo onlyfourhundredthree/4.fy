@@ -947,5 +947,9 @@
  "Couldn't make the card": "Kart oluşturulamadı",
  "Couldn't copy the card": "Kart kopyalanamadı",
  "Couldn't save the card": "Kart kaydedilemedi",
- "Saved to {folder}": "{folder} klasörüne kaydedildi"
+ "Saved to {folder}": "{folder} klasörüne kaydedildi",
+ "Make a card from lyrics": "Sözlerden kart oluştur",
+ "Create card": "Kart oluştur",
+ "{count} of 4 lines": "{count}/4 satır",
+ "Up to 4 lines": "En fazla 4 satır seçebilirsiniz"
 }
