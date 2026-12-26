@@ -826,7 +826,16 @@ impl Desk {
         let pane = self.v.last_pane;
         let a = row(ui, 36.);
         let tabs = [Pane::Queue, Pane::Lyrics, Pane::Details];
-        let w = a.width() - 44.;
+        // Beside the tabs, full screen: from the lyrics it shows them big. It is there for every
+        // tab, so that the tabs do not move when another one is chosen.
+        let tabbed = tabs.contains(&pane);
+        let w = a.width() - if tabbed { 80. } else { 44. };
+        if tabbed {
+            let (glyph, label) = if self.v.fullscreen { (Icon::ArrowsIn, tr("Leave full screen")) } else { (Icon::ArrowsOut, tr("Full screen")) };
+            if icon(ui, "full-screen", sub(a, a.width() - 70., 1., 34., 34.), glyph, label, false) {
+                self.full_screen()
+            }
+        }
         if let Some(at) = tabs.iter().position(|p| *p == pane) {
             let mut n = at;
             let tab_labels = [tr("Queue|tab"), tr("Lyrics|tab"), tr("Details|tab")];

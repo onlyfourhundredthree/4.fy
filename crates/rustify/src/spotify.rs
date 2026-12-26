@@ -448,6 +448,9 @@ impl Desk {
             ui.painter().fill(a, corner(), color);
             let pad = if a.width() < 700. { 24. } else { 64. };
             self.verse(ui, a.shrink2(vec2(pad, 16.)), song, self.audio.position_ms, true);
+            if icon(ui, "full-lyrics", sub(a, a.width() - 88., 12., 36., 36.), Icon::ArrowsOut, tr("Full screen"), false) {
+                self.full_screen()
+            }
             if icon(ui, "close-lyrics", sub(a, a.width() - 48., 12., 36., 36.), Icon::Close, tr("Close panel"), false) {
                 self.v.pane = Pane::None
             }
