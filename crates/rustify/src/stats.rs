@@ -174,20 +174,18 @@ fn folder() -> PathBuf {
 
 /// Looks at the player every second while Fourify runs, whether its window is open or not. The
 /// player of a new sign-in takes the place of the one before.
+///
+/// On a thread of its own: a task that blocks the runtime the app shares would stop the count,
+/// as it once stopped Connect.
 pub fn watch(player: Player) {
     let me = WATCHER.fetch_add(1, Ordering::Relaxed) + 1;
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tick.tick().await;
-            if WATCHER.load(Ordering::Relaxed) != me {
-                break;
-            }
+    let _ = std::thread::Builder::new().name("Stats".into()).spawn(move || {
+        while WATCHER.load(Ordering::Relaxed) == me {
+            std::thread::sleep(Duration::from_secs(1));
             let s = player.snapshot();
             let ended = tracker().observe(&s, Instant::now(), session::now_ms(), utc_offset);
             if let Some(p) = ended {
-                let _ = tokio::task::spawn_blocking(move || keep(&folder(), &p));
+                let _ = keep(&folder(), &p);
             }
         }
     });
