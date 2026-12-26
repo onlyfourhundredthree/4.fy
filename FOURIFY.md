@@ -25,6 +25,14 @@
   - Şarkılar `ytm:<video id>`, albümler/listeler `ytm:album:<id>`, `ytm:playlist:<id>`. YouTube Music linkleri arama kutusuna yapıştırılabilir.
   - YT şarkılarında beğenme, çalma listesine ekleme, indirme, Canvas, Connect ve Discord linki yok (yerel dosyalardaki gibi). Sözler LRCLIB'den.
   - YouTube bir gün bu yolu kapatabilir; o zaman önce yt-dlp'nin yeni sürümü beklenir (Fourify onu kendisi indirir).
+- **Jam (birlikte dinleme, cihazlar panelinin en üstünde):** Spotify'ın Jam'i değil, Fourify'lar arasında çalışır. Biri "Jam başlat" der ve davet kodunu paylaşır, diğerleri kodu yazıp katılır (host dışında en fazla 8 kişi). Herkes şarkıyı kendi hesabından ya da YouTube Music'ten çalar; Fourify onları aynı şarkıda ve aynı yerde tutar. Kod: `crates/rustify/src/jam.rs` (ağ ve senkron), `jam_ui.rs` (kart):
+  - Arada bizim sunucumuz yok. [iroh](https://github.com/n0-computer/iroh) iki uygulamayı doğrudan bağlar (UDP delik açma), olmazsa n0'ın genel relay sunucularından geçirir. Bağlantı uçtan uca şifrelidir (QUIC/TLS), relay içeriği göremez.
+  - Davet kodu, host'un o Jam için ürettiği anahtarın 52 harflik base32 hâlidir. Her Jam'de yeni anahtar üretilir. Kodda IP adresi yoktur, adres n0'ın DNS'inden (pkarr) bulunur.
+  - Host, çalanı (şarkı, konum, saat, duraklatma) saniyede bir, değişince de hemen yollar. Misafir host'un saatini ping'le ölçer (NTP gibi, en hızlı cevap esas alınır) ve 300 ms'den fazla kayınca o yere atlar.
+  - Misafir kendi başına duraklatabilir. Başka bir şarkı açarsa takip durur, "Birlikte dinle" ile geri döner. Misafirin "Sıraya ekle" ve "Sonra çal" istekleri host'un sırasına gider.
+  - Yerel dosyalar paylaşılmaz. YouTube Music şarkıları misafirde yalnızca YouTube Music açıksa çalar. Karşıdan gelen şarkı bilgisi temizlenir: uzunluklar kısaltılır, kapaklar yalnızca Spotify ve YouTube sunucularından alınır.
+  - Jam, Ayarlar'daki proxy'yi kullanmaz.
+  - Testler: `cargo test -p rustify --bin Fourify jam` (senkron mantığı). İnternetle iki Jam'i bu bilgisayarda bağlayan deneme: `cargo test -p rustify --bin Fourify jam -- --ignored --nocapture`.
 - **Yalnızca Setup:** Kurulumsuz (portable) kullanım yok. Fourify yalnızca Setup'ın kurduğu yerden (kayıt defterindeki `InstallLocation`) çalışır; başka yerdeki her kopya Setup'ı açar (`setup.rs`, `runs_as_player`). Debug derlemeler geliştirme için doğrudan açılır. Sürümlerde yalnızca `-Setup.exe` var; güncelleyici de onu indirir, SHA-256'sını denetler ve sonundaki 16 baytlık `Fourify.Setup.v1` imini silip programı değiştirir.
 
 ## Yeni sürüm çıkarmak
@@ -49,6 +57,7 @@ Uygulamanın bağlandığı adresler:
 - `raw.githubusercontent.com/onlyfourhundredthree/4.fy` (`theme-gallery` dalı): paylaşılan CSS temaları. Bu dosyalar kod değil, sadece stil içerir.
 - `api.github.com` ve `github.com`: güncelleyici, yalnızca `onlyfourhundredthree/4.fy` reposu için.
 - YouTube Music açıksa: `music.youtube.com` (arama ve sayfalar), `*.googlevideo.com` (ses), `*.googleusercontent.com` / `i.ytimg.com` (kapaklar), `api.github.com` ve `github.com/yt-dlp/yt-dlp` (yt-dlp'nin kendisi).
+- Yalnızca bir Jam sürerken: n0'ın relay sunucuları (`*.relay.n0.iroh.link`), adres defteri (`dns.iroh.link`) ve Jam'deki diğer Fourify'lar. Doğrudan bağlantıda Jam'dekiler birbirinin IP adresini görebilir.
 
 Bilinmeyen bir sunucuya veri gönderen kod bulunmadı. Program yalnızca şu durumlarda başka program çalıştırıyor: dosya gezginini açmak, kaldırma sırasında kendi dosyasını silmek, güncelleme ve YouTube Music açıksa yt-dlp (yalnızca şarkının ses adresini sormak için, `--ignore-config` ile). `build.rs` yalnızca git sürüm bilgisini okuyor ve Windows kaynaklarını derliyor.
 

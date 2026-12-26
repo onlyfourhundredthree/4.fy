@@ -1557,12 +1557,9 @@ impl Desk {
                     if let Song(t, _) = m {
                         if self.track_blocked(&t) {
                             ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
-                        } else if next {
-                            self.queue_track_active(&t, true);
-                            ctx.toast(Some(Icon::Queue), tr("Playing next"));
                         } else {
-                            self.queue_track_active(&t, false);
-                            ctx.toast(Some(Icon::Queue), tr("Added to queue"));
+                            let said = self.queue_track_active(&t, next);
+                            ctx.toast(Some(Icon::Queue), tr(said));
                         }
                     }
                 }

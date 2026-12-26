@@ -333,6 +333,7 @@ impl Desk {
             ),
             media: None,
             hotkeys: None,
+            jam: None,
             jobs,
             rx,
             player,
@@ -1073,7 +1074,15 @@ impl Desk {
         };
         self.set_repeat_active(mode);
     }
-    pub fn queue_track_active(&mut self, track: &Track, next: bool) {
+    /// Returns what to tell the listener. In a Jam of someone else the song goes to that queue.
+    pub fn queue_track_active(&mut self, track: &Track, next: bool) -> &'static str {
+        if let Some(jam) = self.jam_guest() {
+            if !jam::shareable(&track.uri) {
+                return "Songs from your computer can’t be shared in a Jam";
+            }
+            jam.ask(track.clone(), next);
+            return "Sent to the Jam queue";
+        }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.connect.queue(&id, &track.uri, next);
         } else if next {
@@ -1081,6 +1090,7 @@ impl Desk {
         } else {
             self.player.add_to_queue(track.clone());
         }
+        if next { "Playing next" } else { "Added to queue" }
     }
     pub fn connect_transfer(&mut self, ctx: &mut Context, from: &str, to: &str, paused: bool) {
         if !self.v.connect.connected {

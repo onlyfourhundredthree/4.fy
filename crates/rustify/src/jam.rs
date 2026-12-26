@@ -1,0 +1,1241 @@
+//! Jam: Fourify apps listen together. The one who starts it shares what plays on this computer,
+//! the others play the same song at the same place, each from their own account or from YouTube
+//! Music. There is no server of ours in between: iroh connects the apps directly, and through the
+//! public relays of n0 where it cannot.
+//!
+//! Each guest opens one stream to the host, and both write one JSON message per line on it.
+use iroh::{
+    endpoint::{presets, ConnectionError, Connection, Incoming, RecvStream, SendStream, VarInt},
+    Endpoint, EndpointId,
+};
+use rust_glass::context::Waker;
+use rustify_core::catalog::{ImageSet, Track};
+use rustify_player::{Player, PlayerState};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{mpsc as std_mpsc, Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    sync::{broadcast, mpsc, OwnedSemaphorePermit, Semaphore},
+};
+
+const ALPN: &[u8] = b"fourify/jam/1";
+pub const MAX_GUESTS: usize = 8;
+/// What an invite looks like as a link.
+const LINK: &str = "fourify://jam/";
+/// Longer lines end the connection.
+const MAX_LINE: usize = 64 * 1024;
+const NAME_LEN: usize = 40;
+/// How a connection is closed.
+const BYE: u32 = 0;
+const ENDED: u32 = 1;
+const FULL: u32 = 8;
+/// How often the host looks at its player, and tells the guests when nothing changed.
+const TICK: Duration = Duration::from_millis(250);
+const SYNC_EVERY: Duration = Duration::from_secs(1);
+/// A position that moved this much more than the time did was a seek.
+const JUMP_MS: u64 = 1500;
+/// How far a guest may be from the host before it seeks.
+const DRIFT_MS: u64 = 300;
+/// Time after a seek or a new song before the position is looked at again.
+const COOLDOWN: Duration = Duration::from_secs(3);
+/// A song that has not started by then cannot be played here.
+const LOAD_WAIT: Duration = Duration::from_secs(15);
+/// Close to the start or the end of a song, a different one here is the song ending, not a choice.
+const EDGE_MS: u64 = 5000;
+/// The most a seek is pushed ahead to make up for the time it takes.
+const MAX_LEAD_MS: i64 = 1500;
+
+// ---------------------------------------------------------------- invites
+
+/// The invite code of a Jam: its key in base32, 52 letters and digits.
+pub fn code(id: EndpointId) -> String {
+    data_encoding::BASE32_NOPAD.encode(id.as_bytes()).to_ascii_lowercase()
+}
+
+/// Reads an invite code, with or without its link around it. Spaces and line breaks from a
+/// message it was copied out of do not matter.
+pub fn parse_invite(s: &str) -> Option<EndpointId> {
+    let s = s.trim();
+    let s = match s.get(..LINK.len()) {
+        Some(head) if head.eq_ignore_ascii_case(LINK) => &s[LINK.len()..],
+        _ => s,
+    };
+    let s: String = s.chars().filter(|c| !c.is_whitespace() && *c != '/').collect::<String>().to_ascii_lowercase();
+    if s.len() != 52 && s.len() != 64 {
+        return None;
+    }
+    s.parse().ok()
+}
+
+// ---------------------------------------------------------------- messages
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Msg {
+    // A guest to the host.
+    Hello { name: String },
+    Ping { id: u64, t0_us: u64 },
+    QueueAdd { track: Track, next: bool },
+    // The host to its guests.
+    Welcome { host: String },
+    Now(Now),
+    Pong { id: u64, t0_us: u64, t1_us: u64 },
+    Members { names: Vec<String> },
+}
+
+/// What plays at the host.
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+struct Now {
+    /// Only what others can play too.
+    track: Option<Track>,
+    /// Something plays that cannot be shared: a file of the host's computer.
+    elsewhere: bool,
+    position_ms: u64,
+    /// The clock of the host when `position_ms` was read, in milliseconds since 1970.
+    sent_at_ms: u64,
+    playing: bool,
+    paused: bool,
+    loading: bool,
+    generation: u64,
+}
+
+impl Now {
+    fn of(s: &PlayerState, wall_ms: u64) -> Self {
+        let track = s.now_playing.clone().filter(|t| shareable(&t.uri)).and_then(clean);
+        Self {
+            elsewhere: track.is_none() && s.now_playing.is_some(),
+            track,
+            position_ms: s.position_ms,
+            sent_at_ms: wall_ms,
+            playing: s.playing,
+            paused: s.paused,
+            loading: s.audio_loading,
+            generation: s.playback_generation,
+        }
+    }
+    fn uri(&self) -> Option<&str> {
+        self.track.as_ref().map(|t| t.uri.as_str())
+    }
+    fn advancing(&self) -> bool {
+        self.playing && !self.paused && !self.loading && self.track.is_some()
+    }
+}
+
+/// Whether the guests have to hear about it now rather than within a second.
+fn differs(before: &Now, now: &Now, elapsed_ms: u64) -> bool {
+    let expected = if before.advancing() { before.position_ms + elapsed_ms } else { before.position_ms };
+    before.uri() != now.uri()
+        || before.elsewhere != now.elsewhere
+        || before.playing != now.playing
+        || before.paused != now.paused
+        || before.loading != now.loading
+        || before.generation != now.generation
+        || expected.abs_diff(now.position_ms) > JUMP_MS
+}
+
+fn line(msg: &Msg) -> Arc<str> {
+    let mut s = serde_json::to_string(msg).unwrap_or_default();
+    s.push('\n');
+    s.into()
+}
+
+fn wall_us() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64)
+}
+
+fn wall_ms() -> u64 {
+    wall_us() / 1000
+}
+
+// ---------------------------------------------------------------- what may cross
+
+/// Songs everyone can play: of Spotify, or of YouTube Music.
+pub fn shareable(uri: &str) -> bool {
+    let id = |id: &str| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    ["spotify:track:", "spotify:episode:", "ytm:"].iter().any(|head| uri.strip_prefix(head).is_some_and(id))
+}
+
+fn short(s: &str, most: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(most).collect()
+}
+
+/// A link inside the app, or nothing.
+fn clean_uri(uri: &str) -> String {
+    let fine = uri.len() <= 120 && uri.contains(':') && uri.bytes().all(|b| b.is_ascii_alphanumeric() || b":_-.".contains(&b));
+    if fine { uri.into() } else { String::new() }
+}
+
+/// Covers come from Spotify and YouTube only, so that a song cannot make the app load an address
+/// of someone else.
+fn art_host(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.contains(['@', ':']) {
+        return false;
+    }
+    ["scdn.co", "spotifycdn.com", "googleusercontent.com", "ytimg.com", "ggpht.com"]
+        .iter()
+        .any(|d| host == *d || host.strip_suffix(d).is_some_and(|sub| sub.ends_with('.')))
+}
+
+/// What a song from the other side may carry.
+fn clean(mut t: Track) -> Option<Track> {
+    if !shareable(&t.uri) {
+        return None;
+    }
+    t.title = short(&t.title, 300);
+    t.artist_names = short(&t.artist_names, 300);
+    t.artists.truncate(20);
+    for a in &mut t.artists {
+        a.name = short(&a.name, 200);
+        a.uri = clean_uri(&a.uri);
+    }
+    if let Some(album) = &mut t.album {
+        album.name = short(&album.name, 300);
+        album.uri = clean_uri(&album.uri);
+    }
+    t.art = ImageSet { sources: t.art.sources.into_iter().filter(|s| s.url.len() <= 500 && art_host(&s.url)).take(8).collect() };
+    t.added_at.clear();
+    t.playcount = None;
+    t.narration = None;
+    t.playable = true;
+    Some(t)
+}
+
+pub fn clean_name(s: &str) -> String {
+    let name = short(s, NAME_LEN);
+    let name = name.trim();
+    if name.is_empty() { "Fourify".into() } else { name.into() }
+}
+
+// ---------------------------------------------------------------- the two clocks
+
+/// How the host's clock stands to this one, from the replies to pings: the reply that came back
+/// fastest says it best.
+#[derive(Default)]
+struct Clock {
+    /// Round trip and offset in milliseconds, the last few.
+    window: VecDeque<(f64, f64)>,
+}
+
+impl Clock {
+    fn add(&mut self, rtt_ms: f64, offset_ms: f64) {
+        self.window.push_back((rtt_ms, offset_ms));
+        if self.window.len() > 8 {
+            self.window.pop_front();
+        }
+    }
+    fn reset(&mut self) {
+        self.window.clear()
+    }
+    /// Enough replies to place the host's position.
+    fn ready(&self) -> bool {
+        self.window.len() >= 3
+    }
+    /// The host's clock minus this one.
+    fn offset(&self) -> f64 {
+        self.window.iter().min_by(|a, b| a.0.total_cmp(&b.0)).map_or(0., |s| s.1)
+    }
+}
+
+/// The offset of a ping sent at `t0`, answered at `t1` by the other clock and back at `t3`.
+fn offset_ms(t0_us: u64, t1_us: u64, t3_us: u64) -> f64 {
+    (t1_us as f64 - (t0_us as f64 + t3_us as f64) / 2.) / 1000.
+}
+
+/// What the host plays, as it stands here.
+#[derive(Clone, Debug)]
+pub struct Shared {
+    pub track: Option<Track>,
+    pub elsewhere: bool,
+    /// Where the host is at `at`.
+    pub position_ms: u64,
+    pub at: Instant,
+    pub paused: bool,
+    pub loading: bool,
+    /// The song moves on at the host.
+    pub advancing: bool,
+}
+
+impl Shared {
+    fn of(now: Now, offset_ms: f64, wall_ms: f64, at: Instant) -> Self {
+        let advancing = now.advancing();
+        let mut position_ms = now.position_ms;
+        if advancing {
+            position_ms += (wall_ms + offset_ms - now.sent_at_ms as f64).clamp(0., 60_000.) as u64;
+        }
+        Self { elsewhere: now.elsewhere, track: now.track, position_ms, at, paused: now.paused, loading: now.loading, advancing }
+    }
+    /// Where the host is at `now`.
+    pub fn position(&self, now: Instant) -> u64 {
+        let mut p = self.position_ms;
+        if self.advancing {
+            p += now.saturating_duration_since(self.at).as_millis() as u64;
+        }
+        match self.track.as_ref().map(|t| t.duration_ms) {
+            Some(d) if d > 0 => p.min(d),
+            _ => p,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- following the host
+
+/// The player of a guest, as far as following goes.
+#[derive(Clone, Debug, Default)]
+pub struct Local {
+    pub uri: Option<String>,
+    pub playing: bool,
+    pub paused: bool,
+    pub loading: bool,
+    pub position_ms: u64,
+    pub error_serial: u64,
+}
+
+impl Local {
+    pub fn of(s: &PlayerState) -> Self {
+        Self {
+            uri: s.now_playing.as_ref().map(|t| t.uri.clone()),
+            playing: s.is_playing(),
+            paused: s.paused,
+            loading: s.audio_loading,
+            position_ms: s.position_ms,
+            error_serial: s.error_serial,
+        }
+    }
+    fn stopped(&self) -> bool {
+        !self.playing && !self.paused && !self.loading
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Action {
+    Load { track: Track, position_ms: u64, paused: bool },
+    Seek(u64),
+    Pause(bool),
+}
+
+impl PartialEq for Action {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Load { track: a, position_ms: p, paused: x }, Self::Load { track: b, position_ms: q, paused: y }) => a.uri == b.uri && p == q && x == y,
+            (Self::Seek(a), Self::Seek(b)) => a == b,
+            (Self::Pause(a), Self::Pause(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Why a guest does not hear what the host plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// Nothing has come from the host yet.
+    Waiting,
+    Silent,
+    /// A file of the host's computer.
+    Elsewhere,
+    NeedsYoutube,
+    Failed,
+    /// The listener went their own way.
+    Alone,
+}
+
+struct Asked {
+    uri: String,
+    at: Instant,
+    errors: u64,
+    /// The player had it.
+    seen: bool,
+}
+
+/// Keeps the player of a guest at the song and the place of the host. The guest may still pause
+/// here; playing something else stops the following until they ask for it again.
+#[derive(Default)]
+pub struct Follower {
+    asked: Option<Asked>,
+    failed: Option<String>,
+    /// Whether the host was paused the last time this went by it.
+    paused: Option<bool>,
+    last_fix: Option<Instant>,
+    /// A seek was made and the next look learns from where it landed.
+    after_seek: bool,
+    /// How far ahead seeks go, learnt from where they land.
+    lead_ms: i64,
+    pub alone: bool,
+}
+
+pub fn playable_here(uri: &str, youtube: bool) -> bool {
+    shareable(uri) && (youtube || !uri.starts_with("ytm:"))
+}
+
+impl Follower {
+    /// Follows the host again after the listener went their own way.
+    pub fn rejoin(&mut self) {
+        *self = Self { lead_ms: self.lead_ms, ..Self::default() }
+    }
+
+    pub fn note(&self, host: Option<&Shared>, youtube: bool) -> Option<Note> {
+        let Some(host) = host else { return Some(Note::Waiting) };
+        let Some(track) = &host.track else {
+            return Some(if host.elsewhere { Note::Elsewhere } else { Note::Silent });
+        };
+        if !playable_here(&track.uri, youtube) {
+            return Some(Note::NeedsYoutube);
+        }
+        if self.alone {
+            Some(Note::Alone)
+        } else if self.failed.as_deref() == Some(track.uri.as_str()) {
+            Some(Note::Failed)
+        } else {
+            None
+        }
+    }
+
+    pub fn step(&mut self, host: &Shared, local: &Local, youtube: bool, now: Instant) -> Option<Action> {
+        let track = host.track.as_ref()?;
+        if self.alone || !playable_here(&track.uri, youtube) || self.failed.as_deref() == Some(track.uri.as_str()) {
+            return None;
+        }
+        let target = host.position(now);
+        let here = local.uri.as_deref() == Some(track.uri.as_str());
+        let remaining = if track.duration_ms > 0 { track.duration_ms.saturating_sub(target) } else { u64::MAX };
+        let Some(a) = self.asked.as_mut().filter(|a| a.uri == track.uri) else {
+            return self.load(track, host, local, target, now);
+        };
+        if here {
+            a.seen = true;
+        } else if local.error_serial != a.errors {
+            self.failed = Some(track.uri.clone());
+            return None;
+        } else if !a.seen {
+            if now.saturating_duration_since(a.at) > LOAD_WAIT {
+                self.failed = Some(track.uri.clone());
+            }
+            return None;
+        } else if remaining < EDGE_MS {
+            // It ended here a moment before it ends there.
+            return None;
+        } else if target < EDGE_MS || local.uri.is_none() {
+            // The host plays it again.
+            return self.load(track, host, local, target, now);
+        } else {
+            self.alone = true;
+            return None;
+        }
+        // The same song here and there.
+        let turned = self.paused.replace(host.paused).is_some_and(|was| was != host.paused);
+        if turned && local.paused != host.paused {
+            self.last_fix = Some(now);
+            return Some(Action::Pause(host.paused));
+        }
+        if self.last_fix.is_some_and(|t| now.saturating_duration_since(t) < COOLDOWN) {
+            return None;
+        }
+        if host.advancing && local.stopped() && remaining > EDGE_MS {
+            // It ended here, and the host started it again.
+            return self.load(track, host, local, target, now);
+        }
+        if !host.advancing || !local.playing || local.loading {
+            self.after_seek = false;
+            return None;
+        }
+        let drift = local.position_ms as i64 - target as i64;
+        if std::mem::take(&mut self.after_seek) && drift.abs() < 2 * MAX_LEAD_MS {
+            self.lead_ms = (self.lead_ms - drift).clamp(0, MAX_LEAD_MS);
+        }
+        if drift.unsigned_abs() > DRIFT_MS {
+            self.last_fix = Some(now);
+            self.after_seek = true;
+            let to = (target as i64 + self.lead_ms).max(0) as u64;
+            return Some(Action::Seek(match track.duration_ms {
+                0 => to,
+                d => to.min(d.saturating_sub(1)),
+            }));
+        }
+        None
+    }
+
+    fn load(&mut self, track: &Track, host: &Shared, local: &Local, target: u64, now: Instant) -> Option<Action> {
+        self.asked = Some(Asked { uri: track.uri.clone(), at: now, errors: local.error_serial, seen: false });
+        self.paused = Some(host.paused);
+        self.last_fix = Some(now);
+        self.after_seek = false;
+        // Waits where the host stands still, and starts with it while its song loads.
+        let paused = !(host.advancing || host.loading);
+        Some(Action::Load { track: track.clone(), position_ms: target, paused })
+    }
+}
+
+// ---------------------------------------------------------------- the handle
+
+#[derive(Debug)]
+pub enum Event {
+    /// Others can join with this code.
+    Hosting { code: String },
+    /// In the Jam of this host.
+    Joined { host: String },
+    /// The guests, by name.
+    Members(Vec<String>),
+    Arrived(String),
+    Left(String),
+    Host(Shared),
+    /// A guest asks for a song.
+    Asked { name: String, track: Track, next: bool },
+    Ended(End),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// No connection to the relays, so no one could reach this Jam.
+    Offline,
+    /// The host could not be reached with that code.
+    Unreachable,
+    Full,
+    HostEnded,
+    Lost,
+}
+
+enum Cmd {
+    Ask(Track, bool),
+    Stop,
+}
+
+/// Sends to the window, and wakes it.
+#[derive(Clone)]
+struct Out {
+    tx: std_mpsc::Sender<Event>,
+    waker: Option<Waker>,
+}
+
+impl Out {
+    fn send(&self, e: Event) {
+        if self.tx.send(e).is_ok() {
+            if let Some(w) = &self.waker {
+                w.wake()
+            }
+        }
+    }
+}
+
+/// A Jam this app takes part in. Dropping it ends it, or leaves it.
+pub struct Jam {
+    host_role: bool,
+    /// The invite code, once others can join.
+    pub code: Option<String>,
+    /// The name of the host, once in.
+    pub host: Option<String>,
+    pub members: Vec<String>,
+    /// What the host plays, as last heard.
+    pub shared: Option<Shared>,
+    pub follower: Follower,
+    cmds: mpsc::UnboundedSender<Cmd>,
+    events: std_mpsc::Receiver<Event>,
+}
+
+impl Jam {
+    fn new(host_role: bool, waker: Option<Waker>) -> (Self, mpsc::UnboundedReceiver<Cmd>, Out) {
+        let (cmds, cmd_rx) = mpsc::unbounded_channel();
+        let (tx, events) = std_mpsc::channel();
+        let jam = Self { host_role, code: None, host: None, members: Vec::new(), shared: None, follower: Follower::default(), cmds, events };
+        (jam, cmd_rx, Out { tx, waker })
+    }
+
+    /// Starts a Jam that shares what `player` plays.
+    pub fn start(player: Player, name: &str, waker: Option<Waker>) -> Self {
+        Self::start_with(move || player.snapshot(), name, waker)
+    }
+
+    fn start_with(playing: impl Fn() -> Arc<PlayerState> + Send + 'static, name: &str, waker: Option<Waker>) -> Self {
+        let (jam, cmds, out) = Self::new(true, waker);
+        tokio::spawn(host(playing, clean_name(name), cmds, out));
+        jam
+    }
+
+    /// Joins the Jam of an invite code. Nothing when it is not one.
+    pub fn join(invite: &str, name: &str, waker: Option<Waker>) -> Option<Self> {
+        let id = parse_invite(invite)?;
+        let (jam, cmds, out) = Self::new(false, waker);
+        tokio::spawn(guest(id, clean_name(name), cmds, out));
+        Some(jam)
+    }
+
+    pub fn is_host(&self) -> bool {
+        self.host_role
+    }
+
+    pub fn next(&self) -> Option<Event> {
+        self.events.try_recv().ok()
+    }
+
+    /// Asks the host to queue a song.
+    pub fn ask(&self, track: Track, next: bool) {
+        let _ = self.cmds.send(Cmd::Ask(track, next));
+    }
+}
+
+impl Drop for Jam {
+    fn drop(&mut self) {
+        let _ = self.cmds.send(Cmd::Stop);
+    }
+}
+
+// ---------------------------------------------------------------- the wire
+
+/// Reads one message per line until the stream ends, a line is too long, or no one listens.
+async fn read_msgs(recv: RecvStream, tx: mpsc::UnboundedSender<Msg>) {
+    let mut r = BufReader::new(recv);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match (&mut r).take(MAX_LINE as u64 + 1).read_until(b'\n', &mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) if buf.last() != Some(&b'\n') => break,
+            // A message of a later version is skipped.
+            Ok(_) => {
+                if let Ok(m) = serde_json::from_slice::<Msg>(&buf) {
+                    if tx.send(m).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Writes what is said to this one first, then what is said to all.
+async fn write_lines(mut send: SendStream, mut direct: mpsc::UnboundedReceiver<Arc<str>>, mut all: Option<broadcast::Receiver<Arc<str>>>) {
+    loop {
+        let l = tokio::select! {
+            biased;
+            d = direct.recv() => match d {
+                Some(l) => l,
+                None => break,
+            },
+            b = async { all.as_mut().expect("checked").recv().await }, if all.is_some() => match b {
+                Ok(l) => l,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            },
+        };
+        if send.write_all(l.as_bytes()).await.is_err() {
+            break;
+        }
+    }
+    let _ = send.finish();
+}
+
+fn selected_path(conn: &Connection) -> Option<String> {
+    conn.paths().iter().find(|p| p.is_selected()).map(|p| p.remote_addr().to_string())
+}
+
+// ---------------------------------------------------------------- the host
+
+struct Guest {
+    no: u64,
+    name: String,
+    conn: Connection,
+}
+
+struct Room {
+    name: String,
+    guests: Mutex<Vec<Guest>>,
+    next_no: Mutex<u64>,
+    all: broadcast::Sender<Arc<str>>,
+    /// The last `Now`, for those who come in.
+    last: Mutex<Option<Arc<str>>>,
+}
+
+impl Room {
+    fn names(&self) -> Vec<String> {
+        self.guests.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|g| g.name.clone()).collect()
+    }
+    /// A place in the room, unless it is full.
+    fn enter(&self, name: &str, conn: &Connection) -> Option<u64> {
+        let mut guests = self.guests.lock().unwrap_or_else(|e| e.into_inner());
+        if guests.len() >= MAX_GUESTS {
+            return None;
+        }
+        let mut next = self.next_no.lock().unwrap_or_else(|e| e.into_inner());
+        *next += 1;
+        guests.push(Guest { no: *next, name: name.into(), conn: conn.clone() });
+        Some(*next)
+    }
+    fn leave(&self, no: u64) {
+        self.guests.lock().unwrap_or_else(|e| e.into_inner()).retain(|g| g.no != no)
+    }
+    fn tell_members(&self) {
+        let _ = self.all.send(line(&Msg::Members { names: self.names() }));
+    }
+    fn share(&self, now: &Now) {
+        let l = line(&Msg::Now(now.clone()));
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(l.clone());
+        let _ = self.all.send(l);
+    }
+    fn close_all(&self) {
+        for g in self.guests.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            g.conn.close(VarInt::from_u32(ENDED), b"ended");
+        }
+    }
+}
+
+async fn host(playing: impl Fn() -> Arc<PlayerState>, name: String, mut cmds: mpsc::UnboundedReceiver<Cmd>, out: Out) {
+    let Ok(ep) = Endpoint::builder(presets::N0).alpns(vec![ALPN.to_vec()]).bind().await else {
+        return out.send(Event::Ended(End::Offline));
+    };
+    // The code is found through the relay, so it is no use before there is one.
+    let online = tokio::select! {
+        r = tokio::time::timeout(Duration::from_secs(15), ep.online()) => r.is_ok(),
+        _ = stopped(&mut cmds) => {
+            ep.close().await;
+            return;
+        }
+    };
+    if !online {
+        let _ = tokio::time::timeout(Duration::from_secs(3), ep.close()).await;
+        return out.send(Event::Ended(End::Offline));
+    }
+    out.send(Event::Hosting { code: code(ep.id()) });
+    let room = Arc::new(Room { name, guests: Mutex::new(Vec::new()), next_no: Mutex::new(0), all: broadcast::channel(64).0, last: Mutex::new(None) });
+    // Connections still saying who they are.
+    let greeting = Arc::new(Semaphore::new(16));
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last: Option<(Now, Instant)> = None;
+    let lost = loop {
+        tokio::select! {
+            inc = ep.accept() => {
+                let Some(inc) = inc else { break true };
+                match greeting.clone().try_acquire_owned() {
+                    Ok(permit) => {
+                        tokio::spawn(serve(inc, room.clone(), out.clone(), permit));
+                    }
+                    Err(_) => inc.refuse(),
+                }
+            }
+            _ = tick.tick() => {
+                let now = Now::of(&playing(), wall_ms());
+                let due = last.as_ref().is_none_or(|(before, at)| {
+                    at.elapsed() >= SYNC_EVERY || differs(before, &now, at.elapsed().as_millis() as u64)
+                });
+                if due {
+                    room.share(&now);
+                    last = Some((now, Instant::now()));
+                }
+            }
+            cmd = cmds.recv() => match cmd {
+                Some(Cmd::Ask(..)) => {}
+                Some(Cmd::Stop) | None => break false,
+            },
+        }
+    };
+    room.close_all();
+    let _ = tokio::time::timeout(Duration::from_secs(3), ep.close()).await;
+    if lost {
+        out.send(Event::Ended(End::Lost))
+    }
+}
+
+/// Waits for the window to end the Jam.
+async fn stopped(cmds: &mut mpsc::UnboundedReceiver<Cmd>) {
+    while let Some(Cmd::Ask(..)) = cmds.recv().await {}
+}
+
+async fn serve(inc: Incoming, room: Arc<Room>, out: Out, greeting: OwnedSemaphorePermit) {
+    let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(20), inc).await else { return };
+    let Ok(Ok((send, recv))) = tokio::time::timeout(Duration::from_secs(10), conn.accept_bi()).await else {
+        return conn.close(VarInt::from_u32(BYE), b"");
+    };
+    let (tx, mut msgs) = mpsc::unbounded_channel();
+    let reader = tokio::spawn(read_msgs(recv, tx));
+    let name = match tokio::time::timeout(Duration::from_secs(10), msgs.recv()).await {
+        Ok(Some(Msg::Hello { name })) => clean_name(&name),
+        _ => {
+            reader.abort();
+            return conn.close(VarInt::from_u32(BYE), b"");
+        }
+    };
+    drop(greeting);
+    let Some(no) = room.enter(&name, &conn) else {
+        reader.abort();
+        return conn.close(VarInt::from_u32(FULL), b"full");
+    };
+    let (direct, rx) = mpsc::unbounded_channel();
+    let all = room.all.subscribe();
+    let _ = direct.send(line(&Msg::Welcome { host: room.name.clone() }));
+    let last = room.last.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(l) = last {
+        let _ = direct.send(l);
+    }
+    let writer = tokio::spawn(write_lines(send, rx, Some(all)));
+    room.tell_members();
+    out.send(Event::Arrived(name.clone()));
+    out.send(Event::Members(room.names()));
+    let mut asked: Option<Instant> = None;
+    while let Some(msg) = msgs.recv().await {
+        match msg {
+            Msg::Ping { id, t0_us } => {
+                let _ = direct.send(line(&Msg::Pong { id, t0_us, t1_us: wall_us() }));
+            }
+            Msg::QueueAdd { track, next } => {
+                // One song in a while from each.
+                if asked.is_some_and(|t| t.elapsed() < Duration::from_millis(800)) {
+                    continue;
+                }
+                if let Some(track) = clean(track) {
+                    asked = Some(Instant::now());
+                    out.send(Event::Asked { name: name.clone(), track, next });
+                }
+            }
+            _ => {}
+        }
+    }
+    reader.abort();
+    writer.abort();
+    room.leave(no);
+    room.tell_members();
+    out.send(Event::Left(name));
+    out.send(Event::Members(room.names()));
+}
+
+// ---------------------------------------------------------------- a guest
+
+async fn guest(id: EndpointId, name: String, mut cmds: mpsc::UnboundedReceiver<Cmd>, out: Out) {
+    let Ok(ep) = Endpoint::builder(presets::N0).bind().await else {
+        return out.send(Event::Ended(End::Offline));
+    };
+    let end = visit(&ep, id, name, &mut cmds, &out).await;
+    let _ = tokio::time::timeout(Duration::from_secs(3), ep.close()).await;
+    if let Some(end) = end {
+        out.send(Event::Ended(end))
+    }
+}
+
+/// Why the host is gone.
+async fn why(conn: &Connection) -> Option<End> {
+    let reason = match conn.close_reason() {
+        Some(r) => r,
+        None => tokio::time::timeout(Duration::from_secs(2), conn.closed()).await.unwrap_or(ConnectionError::TimedOut),
+    };
+    match reason {
+        ConnectionError::ApplicationClosed(c) if c.error_code == VarInt::from_u32(FULL) => Some(End::Full),
+        ConnectionError::ApplicationClosed(c) if c.error_code == VarInt::from_u32(ENDED) => Some(End::HostEnded),
+        ConnectionError::LocallyClosed => None,
+        _ => Some(End::Lost),
+    }
+}
+
+async fn visit(ep: &Endpoint, id: EndpointId, name: String, cmds: &mut mpsc::UnboundedReceiver<Cmd>, out: &Out) -> Option<End> {
+    let connecting = tokio::time::timeout(Duration::from_secs(30), ep.connect(id, ALPN));
+    let conn = tokio::select! {
+        c = connecting => match c {
+            Ok(Ok(c)) => c,
+            _ => return Some(End::Unreachable),
+        },
+        _ = stopped(cmds) => return None,
+    };
+    let Ok((send, recv)) = conn.open_bi().await else { return why(&conn).await };
+    let (direct, rx) = mpsc::unbounded_channel();
+    let writer = tokio::spawn(write_lines(send, rx, None));
+    let _ = direct.send(line(&Msg::Hello { name }));
+    let (tx, mut msgs) = mpsc::unbounded_channel();
+    let reader = tokio::spawn(read_msgs(recv, tx));
+    let mut clock = Clock::default();
+    let mut pings: HashMap<u64, Instant> = HashMap::new();
+    let mut ping_no = 0u64;
+    let mut next_ping = tokio::time::Instant::now();
+    let welcome_by = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut welcomed = false;
+    let mut path = selected_path(&conn);
+    let mut reset_at = Instant::now();
+    // Until the clock can place it.
+    let mut held: Option<Now> = None;
+    let end = loop {
+        tokio::select! {
+            msg = msgs.recv() => {
+                let Some(msg) = msg else { break why(&conn).await };
+                let at = Instant::now();
+                // Over another way the replies take another time.
+                let p = selected_path(&conn);
+                if p != path {
+                    path = p;
+                    clock.reset();
+                    reset_at = at;
+                }
+                match msg {
+                    Msg::Welcome { host } => {
+                        welcomed = true;
+                        out.send(Event::Joined { host: clean_name(&host) });
+                    }
+                    Msg::Members { names } => out.send(Event::Members(names.iter().take(MAX_GUESTS).map(|n| clean_name(n)).collect())),
+                    Msg::Pong { id, t0_us, t1_us } => {
+                        if let Some(sent) = pings.remove(&id).filter(|sent| *sent >= reset_at) {
+                            clock.add(at.duration_since(sent).as_secs_f64() * 1000., offset_ms(t0_us, t1_us, wall_us()));
+                        }
+                    }
+                    Msg::Now(mut now) => {
+                        now.track = now.track.and_then(clean);
+                        held = Some(now);
+                    }
+                    _ => {}
+                }
+                if clock.ready() {
+                    if let Some(now) = held.take() {
+                        out.send(Event::Host(Shared::of(now, clock.offset(), wall_us() as f64 / 1000., Instant::now())));
+                    }
+                }
+            }
+            cmd = cmds.recv() => match cmd {
+                Some(Cmd::Ask(track, next)) => {
+                    if let Some(track) = clean(track) {
+                        let _ = direct.send(line(&Msg::QueueAdd { track, next }));
+                    }
+                }
+                Some(Cmd::Stop) | None => {
+                    conn.close(VarInt::from_u32(BYE), b"bye");
+                    break None;
+                }
+            },
+            _ = tokio::time::sleep_until(next_ping) => {
+                pings.retain(|_, t| t.elapsed() < Duration::from_secs(10));
+                pings.insert(ping_no, Instant::now());
+                let _ = direct.send(line(&Msg::Ping { id: ping_no, t0_us: wall_us() }));
+                // A few quick ones first, so that the first song starts at the right place.
+                next_ping += Duration::from_millis(if ping_no < 5 { 200 } else { 1000 });
+                ping_no += 1;
+            }
+            _ = tokio::time::sleep_until(welcome_by), if !welcomed => {
+                conn.close(VarInt::from_u32(BYE), b"");
+                break Some(End::Unreachable);
+            }
+        }
+    };
+    reader.abort();
+    writer.abort();
+    end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustify_core::catalog::{ImageSource, ArtistRef};
+
+    fn song(uri: &str, duration_ms: u64) -> Track {
+        Track { uri: uri.into(), title: "Song".into(), duration_ms, playable: true, ..Default::default() }
+    }
+
+    fn host_at(t0: Instant, uri: &str, position_ms: u64, paused: bool) -> Shared {
+        Shared { track: Some(song(uri, 200_000)), elsewhere: false, position_ms, at: t0, paused, loading: false, advancing: !paused }
+    }
+
+    fn local(uri: &str, position_ms: u64) -> Local {
+        Local { uri: Some(uri.into()), playing: true, position_ms, ..Default::default() }
+    }
+
+    const A: &str = "spotify:track:4uLU6hMCjMI75M1A2tKUQC";
+    const B: &str = "ytm:dQw4w9WgXcQ";
+
+    #[test]
+    fn invites_come_back_as_they_went() {
+        let id = iroh::SecretKey::generate().public();
+        let c = code(id);
+        assert_eq!(c.len(), 52);
+        assert!(c.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()));
+        assert_eq!(parse_invite(&c), Some(id));
+        assert_eq!(parse_invite(&format!("  FOURIFY://JAM/{}/ ", c.to_uppercase())), Some(id));
+        assert_eq!(parse_invite(&format!("{}\n{}", &c[..20], &c[20..])), Some(id), "a line break from a message");
+        assert_eq!(parse_invite(&id.to_string()), Some(id), "the long form");
+        assert_eq!(parse_invite("hello"), None);
+        assert_eq!(parse_invite(&c[..51]), None);
+    }
+
+    #[test]
+    fn messages_are_one_line_each() {
+        let now = Now { track: Some(song(A, 1000)), position_ms: 5, sent_at_ms: 7, playing: true, ..Default::default() };
+        let l = line(&Msg::Now(now));
+        assert!(l.ends_with('\n') && l.matches('\n').count() == 1);
+        assert!(l.starts_with(r#"{"type":"now""#), "{l}");
+        let Ok(Msg::Now(back)) = serde_json::from_str::<Msg>(&l) else { panic!("{l}") };
+        assert_eq!((back.uri(), back.position_ms, back.sent_at_ms), (Some(A), 5, 7));
+        let hello = line(&Msg::Hello { name: "Ada".into() });
+        assert_eq!(&*hello, "{\"type\":\"hello\",\"name\":\"Ada\"}\n");
+        assert!(serde_json::from_str::<Msg>(r#"{"type":"chat","text":"hi"}"#).is_err(), "a later kind is skipped");
+    }
+
+    #[test]
+    fn only_songs_of_spotify_and_youtube_cross() {
+        assert!(shareable(A) && shareable(B) && shareable("spotify:episode:0Q86acNRm6V9GYx55SXKwf"));
+        for uri in ["spotify:local:Me:Album:Song:180", "ytm:album:MPREb_1", "spotify:album:1", "file:///C:/x.mp3", "spotify:track:", "ytm:a b"] {
+            assert!(!shareable(uri), "{uri}");
+        }
+        assert!(playable_here(B, true) && !playable_here(B, false) && playable_here(A, false));
+    }
+
+    #[test]
+    fn songs_from_the_other_side_are_cleaned() {
+        let mut t = song(A, 1000);
+        t.title = format!("Title\u{0}{}", "x".repeat(400));
+        t.artists = vec![ArtistRef { uri: "javascript:alert(1)".into(), name: "Ada".into() }, ArtistRef { uri: "spotify:artist:1".into(), name: "Bo".into() }];
+        let image = |url: &str| ImageSource { url: url.into(), width: None, height: None };
+        t.art.sources = vec![
+            image("https://i.scdn.co/image/ab67616d0000b273"),
+            image("https://lh3.googleusercontent.com/abc=w544"),
+            image("https://evil.example/pixel.png"),
+            image("https://i.scdn.co.evil.example/x"),
+            image("https://user@i.scdn.co/x"),
+            image("http://i.scdn.co/image/x"),
+            image("https://notscdn.co/x"),
+        ];
+        let t = clean(t).expect("a song of Spotify");
+        assert_eq!(t.title.chars().count(), 300);
+        assert!(!t.title.contains('\u{0}'));
+        assert_eq!(t.artists[0].uri, "");
+        assert_eq!(t.artists[1].uri, "spotify:artist:1");
+        let urls: Vec<&str> = t.art.sources.iter().map(|s| s.url.as_str()).collect();
+        assert_eq!(urls, ["https://i.scdn.co/image/ab67616d0000b273", "https://lh3.googleusercontent.com/abc=w544"]);
+        assert!(clean(song("spotify:local:a:b:c:1", 1)).is_none());
+        assert_eq!(clean_name("  \u{7}\n "), "Fourify");
+        assert_eq!(clean_name(&"é".repeat(60)).chars().count(), NAME_LEN);
+    }
+
+    #[test]
+    fn the_fastest_reply_sets_the_clock() {
+        // The host's clock is 5 s ahead. A reply that took 40 ms says it exactly; one that waited
+        // 300 ms on the way back says it 150 ms wrong.
+        let skew = 5_000_000;
+        let exact = offset_ms(1_000_000, 1_020_000 + skew, 1_040_000);
+        let slow = offset_ms(2_000_000, 2_010_000 + skew, 2_310_000);
+        assert_eq!(exact, 5000.);
+        assert_eq!(slow, 4855.);
+        let mut c = Clock::default();
+        c.add(300., slow);
+        assert!(!c.ready());
+        c.add(40., exact);
+        c.add(120., 4990.);
+        assert!(c.ready());
+        assert_eq!(c.offset(), 5000.);
+        c.reset();
+        assert!(!c.ready());
+    }
+
+    #[test]
+    fn the_host_is_placed_by_its_own_clock() {
+        let at = Instant::now();
+        let now = Now { track: Some(song(A, 200_000)), position_ms: 10_000, sent_at_ms: 1_000_000, playing: true, ..Default::default() };
+        // Here it is 999_200, which is 1_000_200 there: 200 ms since it was sent.
+        let s = Shared::of(now.clone(), 1000., 999_200., at);
+        assert_eq!(s.position_ms, 10_200);
+        assert_eq!(s.position(at + Duration::from_millis(500)), 10_700);
+        assert_eq!(s.position(at + Duration::from_secs(600)), 200_000, "not past the end");
+        let paused = Shared::of(Now { paused: true, ..now }, 1000., 999_200., at);
+        assert_eq!(paused.position(at + Duration::from_secs(5)), 10_000);
+    }
+
+    #[test]
+    fn the_host_says_at_once_what_changed() {
+        let a = Now { track: Some(song(A, 200_000)), position_ms: 10_000, playing: true, ..Default::default() };
+        assert!(!differs(&a, &Now { position_ms: 10_250, ..a.clone() }, 250));
+        assert!(differs(&a, &Now { position_ms: 60_000, ..a.clone() }, 250), "a seek");
+        assert!(differs(&a, &Now { paused: true, ..a.clone() }, 250));
+        assert!(differs(&a, &Now { track: Some(song(B, 1)), ..a.clone() }, 250));
+        assert!(differs(&a, &Now { generation: 1, ..a.clone() }, 250), "the same song again");
+        let paused = Now { paused: true, ..a.clone() };
+        assert!(!differs(&paused, &paused.clone(), 900), "a paused song stays where it is");
+    }
+
+    #[test]
+    fn a_guest_starts_where_the_host_is_and_keeps_close() {
+        let t0 = Instant::now();
+        let mut f = Follower::default();
+        let host = host_at(t0, A, 30_000, false);
+        let Some(Action::Load { track, position_ms, paused }) = f.step(&host, &Local::default(), false, t0) else { panic!() };
+        assert_eq!((track.uri.as_str(), position_ms, paused), (A, 30_000, false));
+        // Loading: nothing more until it plays.
+        let loading = Local { uri: Some(A.into()), loading: true, ..Default::default() };
+        assert_eq!(f.step(&host, &loading, false, t0 + Duration::from_secs(1)), None);
+        // 100 ms off is close enough.
+        let t = t0 + Duration::from_secs(4);
+        assert_eq!(f.step(&host, &local(A, 34_100), false, t), None);
+        // 800 ms behind: a seek, then a rest.
+        let t = t0 + Duration::from_secs(5);
+        assert_eq!(f.step(&host, &local(A, 34_200), false, t), Some(Action::Seek(35_000)));
+        assert_eq!(f.step(&host, &local(A, 34_300), false, t + Duration::from_secs(1)), None);
+        // It landed 400 ms behind, so the next one goes that much further.
+        let t = t0 + Duration::from_secs(9);
+        assert_eq!(f.step(&host, &local(A, 38_600), false, t), Some(Action::Seek(39_400)));
+    }
+
+    #[test]
+    fn a_guest_pauses_with_the_host_but_may_pause_alone() {
+        let t0 = Instant::now();
+        let mut f = Follower::default();
+        assert!(f.step(&host_at(t0, A, 0, false), &Local::default(), false, t0).is_some());
+        let t = t0 + Duration::from_secs(10);
+        // The listener paused here: that stays.
+        let paused_here = Local { playing: false, paused: true, ..local(A, 9_000) };
+        assert_eq!(f.step(&host_at(t0, A, 0, false), &paused_here, false, t), None);
+        // The host pauses: so does the guest, once.
+        let t = t0 + Duration::from_secs(20);
+        assert_eq!(f.step(&host_at(t, A, 20_000, true), &local(A, 20_000), false, t), Some(Action::Pause(true)));
+        assert_eq!(f.step(&host_at(t, A, 20_000, true), &local(A, 20_000), false, t + Duration::from_secs(5)), None);
+        // And plays on with it.
+        let t = t0 + Duration::from_secs(40);
+        assert_eq!(f.step(&host_at(t, A, 20_000, false), &paused_here, false, t), Some(Action::Pause(false)));
+    }
+
+    #[test]
+    fn a_guest_follows_to_the_next_song_but_not_into_its_own() {
+        let t0 = Instant::now();
+        let mut f = Follower::default();
+        f.step(&host_at(t0, A, 0, false), &Local::default(), false, t0);
+        let t = t0 + Duration::from_secs(60);
+        f.step(&host_at(t, A, 60_000, false), &local(A, 60_000), false, t);
+        // The song ended here a little early and another one started: wait for the host.
+        let end = t0 + Duration::from_secs(197);
+        assert_eq!(f.step(&host_at(end, A, 197_000, false), &local("spotify:track:other", 100), false, end), None);
+        assert!(!f.alone);
+        // The host moves on.
+        let next = f.step(&host_at(end, B, 0, false), &local("spotify:track:other", 600), true, end + Duration::from_secs(1));
+        assert!(matches!(next, Some(Action::Load { track, .. }) if track.uri == B));
+        let t = end + Duration::from_secs(30);
+        f.step(&host_at(t, B, 30_000, false), &local(B, 30_000), true, t);
+        // In the middle of it the listener chose something else.
+        let t = end + Duration::from_secs(60);
+        assert_eq!(f.step(&host_at(t, B, 60_000, false), &local("spotify:track:mine", 1_000), true, t), None);
+        assert!(f.alone);
+        assert_eq!(f.note(Some(&host_at(t, B, 60_000, false)), true), Some(Note::Alone));
+        assert_eq!(f.step(&host_at(t, B, 61_000, false), &local("spotify:track:mine", 2_000), true, t + Duration::from_secs(1)), None);
+        f.rejoin();
+        assert!(matches!(f.step(&host_at(t, B, 62_000, false), &local("spotify:track:mine", 3_000), true, t), Some(Action::Load { .. })));
+    }
+
+    #[test]
+    fn a_song_that_does_not_play_here_is_left() {
+        let t0 = Instant::now();
+        let mut f = Follower::default();
+        let host = host_at(t0, A, 0, false);
+        assert!(f.step(&host, &Local::default(), false, t0).is_some());
+        // The player gave up on it.
+        let gave_up = Local { uri: Some("spotify:track:next".into()), playing: true, error_serial: 1, ..Default::default() };
+        assert_eq!(f.step(&host, &gave_up, false, t0 + Duration::from_secs(2)), None);
+        assert_eq!(f.note(Some(&host), false), Some(Note::Failed));
+        assert_eq!(f.step(&host, &gave_up, false, t0 + Duration::from_secs(3)), None, "and not asked for again");
+        // A song of YouTube Music waits for it to be turned on.
+        let yt = host_at(t0, B, 0, false);
+        assert_eq!(f.step(&yt, &gave_up, false, t0), None);
+        assert_eq!(f.note(Some(&yt), false), Some(Note::NeedsYoutube));
+        assert!(f.step(&yt, &gave_up, true, t0).is_some());
+        let file = Shared { track: None, elsewhere: true, ..host.clone() };
+        assert_eq!(f.note(Some(&file), true), Some(Note::Elsewhere));
+        assert_eq!(f.note(None, true), Some(Note::Waiting));
+    }
+
+    async fn wait_for<T>(jam: &Jam, what: &str, mut pick: impl FnMut(Event) -> Option<T>) -> T {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            while let Some(e) = jam.next() {
+                if let Some(t) = pick(e) {
+                    return t;
+                }
+            }
+            assert!(Instant::now() < until, "no {what}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Two Jams on this computer, over iroh and the relays of n0:
+    /// `cargo test -p rustify --bin Fourify jam -- --ignored --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs the internet"]
+    async fn a_guest_hears_the_host_over_iroh() {
+        let t0 = Instant::now();
+        let state = Arc::new(Mutex::new(Arc::new(PlayerState { now_playing: Some(song(A, 200_000)), playing: true, position_ms: 42_000, ..Default::default() })));
+        let source = state.clone();
+        let host = Jam::start_with(move || source.lock().unwrap().clone(), "Ada", None);
+        let invite = wait_for(&host, "invite code", |e| match e {
+            Event::Hosting { code } => Some(code),
+            _ => None,
+        })
+        .await;
+        eprintln!("hosting after {:?}: {invite}", t0.elapsed());
+        let guest = Jam::join(&format!("{LINK}{invite}"), "Bo", None).expect("an invite");
+        let name = wait_for(&guest, "welcome", |e| match e {
+            Event::Joined { host } => Some(host),
+            _ => None,
+        })
+        .await;
+        assert_eq!(name, "Ada");
+        eprintln!("joined after {:?}", t0.elapsed());
+        let shared = wait_for(&guest, "the host's song", |e| match e {
+            Event::Host(s) => Some(s),
+            _ => None,
+        })
+        .await;
+        let at = shared.position(Instant::now());
+        eprintln!("first song after {:?}, at {at} ms", t0.elapsed());
+        assert_eq!(shared.track.as_ref().map(|t| t.uri.as_str()), Some(A));
+        assert!((42_000..43_500).contains(&at), "{at}");
+        let arrived = wait_for(&host, "the guest", |e| match e {
+            Event::Arrived(n) => Some(n),
+            _ => None,
+        })
+        .await;
+        assert_eq!(arrived, "Bo");
+        guest.ask(song(B, 1000), true);
+        let (who, uri, next) = wait_for(&host, "the asked song", |e| match e {
+            Event::Asked { name, track, next } => Some((name, track.uri, next)),
+            _ => None,
+        })
+        .await;
+        assert_eq!((who.as_str(), uri.as_str(), next), ("Bo", B, true));
+        // The host pauses, and the guest hears of it at once.
+        let paused_at = Instant::now();
+        *state.lock().unwrap() = Arc::new(PlayerState { now_playing: Some(song(A, 200_000)), paused: true, position_ms: 43_000, ..Default::default() });
+        wait_for(&guest, "the pause", |e| matches!(e, Event::Host(s) if s.paused).then_some(())).await;
+        eprintln!("pause heard after {:?}", paused_at.elapsed());
+        assert!(paused_at.elapsed() < Duration::from_secs(2));
+        drop(guest);
+        let left = wait_for(&host, "the guest leaving", |e| match e {
+            Event::Left(n) => Some(n),
+            _ => None,
+        })
+        .await;
+        assert_eq!(left, "Bo");
+        // Another guest, and the host ends the Jam.
+        let other = Jam::join(&invite, "Cy", None).expect("an invite");
+        wait_for(&other, "welcome", |e| matches!(e, Event::Joined { .. }).then_some(())).await;
+        drop(host);
+        let end = wait_for(&other, "the end", |e| match e {
+            Event::Ended(end) => Some(end),
+            _ => None,
+        })
+        .await;
+        assert_eq!(end, End::HostEnded);
+        // A code no one has.
+        let nobody = Jam::join(&code(iroh::SecretKey::generate().public()), "Di", None).expect("an invite");
+        let end = wait_for(&nobody, "giving up", |e| match e {
+            Event::Ended(end) => Some(end),
+            _ => None,
+        })
+        .await;
+        assert_eq!(end, End::Unreachable);
+        eprintln!("done after {:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn a_song_the_host_plays_again_starts_again() {
+        let t0 = Instant::now();
+        let mut f = Follower::default();
+        f.step(&host_at(t0, A, 0, false), &Local::default(), false, t0);
+        let t = t0 + Duration::from_secs(200);
+        f.step(&host_at(t, A, 199_000, false), &local(A, 199_000), false, t);
+        // It ended here and stopped, and the host has it on repeat.
+        let t = t0 + Duration::from_secs(210);
+        let stopped = Local { uri: Some(A.into()), position_ms: 200_000, ..Default::default() };
+        let again = f.step(&host_at(t, A, 8_000, false), &stopped, false, t);
+        assert!(matches!(again, Some(Action::Load { position_ms: 8_000, .. })), "{again:?}");
+    }
+}

@@ -867,8 +867,8 @@ impl Desk {
         }
         let queue = button_width(ui, tr("Add to queue"), 14., 51., 134.).min(c.width() - 142.);
         if pill(ui, "queue", sub(c, 58., 4., queue, 36.), tr("Add to queue"), Some(Icon::Queue), false) {
-            self.queue_track_active(&t, false);
-            ui.ctx.toast(Some(Icon::Check), tr("Added to queue"))
+            let said = self.queue_track_active(&t, false);
+            ui.ctx.toast(Some(Icon::Check), tr(said))
         }
         self.heart(ui, "like", sub(c, queue + 64., 4., 36., 36.), &t, 1.);
         if icon(ui, "more", sub(c, queue + 102., 2., 40., 40.), Icon::Ellipsis, tr("More options"), false) {

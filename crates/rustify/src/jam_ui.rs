@@ -1,0 +1,258 @@
+//! The Jam card over the devices, and what the window does with what the Jam says.
+use super::*;
+use jam::{Action, End, Event, Jam, Local, Note};
+
+/// Height of a listener in the list.
+const MEMBER: f32 = 26.;
+
+impl Desk {
+    /// The name the others see.
+    fn jam_name(&self) -> String {
+        if let Some(Page::Profile(u)) = self.pages.get(&Route::Profile).map(|p| p.as_ref()) {
+            if let Some(n) = [&u.display_name, &u.username].into_iter().find(|n| !n.trim().is_empty()) {
+                return n.clone();
+            }
+        }
+        self.jobs.user.clone()
+    }
+
+    /// Whether songs asked for go to the host of a Jam instead.
+    pub fn jam_guest(&self) -> Option<&Jam> {
+        self.jam.as_ref().filter(|j| !j.is_host())
+    }
+
+    /// Takes in what the Jam says, and keeps a guest at the song of the host.
+    pub fn pump_jam(&mut self, ctx: &mut Context) {
+        let Some(jam) = self.jam.as_mut() else { return };
+        let mut asks = Vec::new();
+        let mut end = None;
+        while let Some(e) = jam.next() {
+            match e {
+                Event::Hosting { code } => jam.code = Some(code),
+                Event::Joined { host } => {
+                    ctx.toast(Some(Icon::Connect), tf("You joined {name}’s Jam", &[("name", &host)]));
+                    jam.host = Some(host);
+                }
+                Event::Members(m) => jam.members = m,
+                Event::Arrived(name) => ctx.toast(Some(Icon::User), tf("{name} joined the Jam", &[("name", &name)])),
+                Event::Left(name) => ctx.toast(Some(Icon::User), tf("{name} left the Jam", &[("name", &name)])),
+                Event::Host(s) => jam.shared = Some(s),
+                Event::Asked { name, track, next } => asks.push((name, track, next)),
+                Event::Ended(e) => end = Some(e),
+            }
+        }
+        let guest = !jam.is_host();
+        let action = match &jam.shared {
+            Some(s) if guest => jam.follower.step(s, &Local::of(&self.player.snapshot()), youtube::enabled(), Instant::now()),
+            _ => None,
+        };
+        for (name, track, next) in asks {
+            if track.uri.starts_with("ytm:") && !youtube::enabled() {
+                ctx.toast(Some(Icon::Warning), tf("Couldn’t add {name}’s song: YouTube Music is off", &[("name", &name)]));
+            } else if self.track_blocked(&track) {
+                ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
+            } else {
+                // A Jam shares what plays on this computer, whatever Connect plays elsewhere.
+                if next {
+                    self.player.play_next(track.clone())
+                } else {
+                    self.player.add_to_queue(track.clone())
+                }
+                ctx.toast(Some(Icon::Queue), tf("{name} added {title}", &[("name", &name), ("title", &track.title)]));
+            }
+        }
+        match action {
+            Some(Action::Load { track, position_ms, paused }) => self.jam_play(track, position_ms, paused),
+            Some(Action::Seek(ms)) => self.player.seek_ms(ms),
+            Some(Action::Pause(paused)) => self.player.send(PlayerCommand::SetPaused(paused)),
+            None => {}
+        }
+        if let Some(end) = end {
+            self.jam = None;
+            let said = match end {
+                End::Offline => "Couldn’t reach the Jam servers. Check your connection.",
+                End::Unreachable => "Couldn’t reach that Jam. Check the invite code.",
+                End::Full => "That Jam is full",
+                End::HostEnded => "The Jam ended",
+                End::Lost => "Lost the connection to the Jam",
+            };
+            ctx.toast(Some(Icon::Warning), tr(said));
+        } else if guest {
+            // A song that is loading gets its place soon after it starts.
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    /// Plays the song of the host where the host is.
+    fn jam_play(&mut self, track: Track, position_ms: u64, paused: bool) {
+        if self.track_blocked(&track) {
+            return;
+        }
+        self.dj.cancel();
+        self.v.radio_seq = self.v.radio_seq.wrapping_add(1);
+        self.v.remote_ab.clear();
+        self.v.started = true;
+        self.v.pending_play = None;
+        self.v.restore = None;
+        self.player.send(PlayerCommand::Transfer {
+            label: tr("Jam").into(),
+            uri: track.uri.clone(),
+            tracks: vec![track],
+            index: 0,
+            position_ms,
+            paused,
+        });
+    }
+
+    /// On top of the devices: start a Jam, join one, or the one this app is in.
+    pub fn jam_card(&mut self, ui: &mut Ui) {
+        match self.jam.as_ref().map(Jam::is_host) {
+            None => self.jam_idle(ui),
+            Some(true) => self.jam_hosting(ui),
+            Some(false) => self.jam_visiting(ui),
+        }
+        ui.space(10.);
+    }
+
+    fn jam_head(ui: &mut Ui, card: Rect, title: &str, detail: &str) {
+        surface(ui, card, 20., 0.18);
+        let w = card.width() - 28.;
+        ui.painter().icon(vec2(card.left() + 23., card.top() + 25.), 18., Icon::Connect, accent_color());
+        text(ui, sub(card, 42., 13., w - 28., 24.), title, 16., Weight::Bold, WHITE);
+        text(ui, sub(card, 14., 38., w, 18.), detail, 12.5, Weight::Medium, MUTED);
+    }
+
+    fn jam_members(ui: &mut Ui, card: Rect, y: f32, names: &[(String, Icon)]) {
+        let w = card.width() - 28.;
+        text(ui, sub(card, 14., y, w, 18.), tr("LISTENING"), 11.5, Weight::Bold, FAINT);
+        if names.is_empty() {
+            text(ui, sub(card, 14., y + 20., w, MEMBER), tr("No one has joined yet"), 13., Weight::Medium, MUTED);
+        }
+        for (i, (name, icon)) in names.iter().enumerate() {
+            let a = sub(card, 14., y + 20. + i as f32 * MEMBER, w, MEMBER);
+            ui.painter().icon(vec2(a.left() + 9., a.center().y), 15., *icon, muted_color());
+            text(ui, sub(a, 26., 0., a.width() - 26., MEMBER), name, 13.5, Weight::Medium, WHITE);
+        }
+    }
+
+    /// How tall the list of `n` listeners is, with its heading.
+    fn members_height(n: usize) -> f32 {
+        20. + n.max(1) as f32 * MEMBER
+    }
+
+    /// A button that cannot be taken back, as wide as `a`.
+    fn jam_end(ui: &mut Ui, key: &str, a: Rect, label: &str) -> bool {
+        button(ui, key, a, label, Some(Icon::Close), 14., Tone::Danger, false)
+    }
+
+    fn jam_waiting(ui: &mut Ui, card: Rect, label: &str) {
+        let a = sub(card, 14., 64., card.width() - 28., 36.);
+        spinner(ui, vec2(a.left() + 12., a.center().y), 0.9);
+        text(ui, sub(a, 32., 0., a.width() - 32., 36.), label, 13., Weight::Medium, MUTED);
+    }
+
+    fn jam_idle(&mut self, ui: &mut Ui) {
+        let card = row(ui, 158.);
+        Self::jam_head(ui, card, tr("Jam"), tr("Listen together with other Fourify users"));
+        let w = card.width() - 28.;
+        if pill(ui, "jam-start", sub(card, 14., 64., w, 36.), tr("Start a Jam"), Some(Icon::Plus), false) {
+            let name = self.jam_name();
+            self.jam = Some(Jam::start(self.player.clone(), &name, ui.ctx.waker()));
+        }
+        let join = button_width(ui, tr("Join"), 14., 32., 76.).min(w * 0.4);
+        let field = sub(card, 14., 108., w - join - 8., 36.);
+        let theme = &mut ui.ctx.theme;
+        let usual = (std::mem::replace(&mut theme.control_height, 36.), std::mem::replace(&mut theme.body_size, 13.5));
+        let r = ui.in_rect("jam-invite", field, |ui| ui.add(TextEdit::new(&mut self.v.jam_invite).hint(tr("Invite code")).width(field.width())));
+        (ui.ctx.theme.control_height, ui.ctx.theme.body_size) = usual;
+        ui.ctx.access_label(r.id, tr("Invite code"));
+        self.v.editing |= r.focused;
+        let typed = !self.v.jam_invite.trim().is_empty();
+        if pill(ui, "jam-join", sub(card, 14. + w - join, 108., join, 36.), tr("Join"), None, false) && typed {
+            let name = self.jam_name();
+            match Jam::join(&self.v.jam_invite, &name, ui.ctx.waker()) {
+                Some(j) => {
+                    self.jam = Some(j);
+                    self.v.jam_invite.clear()
+                }
+                None => ui.ctx.toast(Some(Icon::Warning), tr("That isn’t an invite code")),
+            }
+        }
+    }
+
+    fn jam_hosting(&mut self, ui: &mut Ui) {
+        let Some(jam) = &self.jam else { return };
+        let code = jam.code.clone();
+        let names: Vec<(String, Icon)> = jam.members.iter().map(|n| (n.clone(), Icon::User)).collect();
+        let remote = self.remote_target().is_some();
+        let Some(code) = code else {
+            let card = row(ui, 158.);
+            Self::jam_head(ui, card, tr("Your Jam"), tr("Starting the Jam…"));
+            Self::jam_waiting(ui, card, tr("Starting the Jam…"));
+            if Self::jam_end(ui, "jam-end", sub(card, 14., 108., card.width() - 28., 36.), tr("End Jam")) {
+                self.jam = None
+            }
+            return;
+        };
+        let list = Self::members_height(names.len());
+        let card = row(ui, 152. + list + if remote { 26. } else { 4. } + 10.);
+        Self::jam_head(ui, card, tr("Your Jam"), tr("Others join with this code"));
+        let w = card.width() - 28.;
+        let field = sub(card, 14., 64., w, 36.);
+        ui.painter().fill(field, 12., Color::white(0.06));
+        text(ui, sub(field, 12., 0., w - 24., 36.), &code, 13., Weight::Medium, WHITE);
+        let half = (w - 8.) * 0.5;
+        if pill(ui, "jam-copy", sub(card, 14., 108., half, 36.), tr("Copy code"), Some(Icon::Copy), false) {
+            ui.ctx.copy_text(code.clone());
+            ui.ctx.toast(Some(Icon::Copy), tr("Invite code copied"));
+        }
+        let end = Self::jam_end(ui, "jam-end", sub(card, 22. + half, 108., half, 36.), tr("End Jam"));
+        Self::jam_members(ui, card, 152., &names);
+        if remote {
+            text(ui, sub(card, 14., 152. + list + 4., w, 20.), tr("The Jam shares what plays on this computer"), 12., Weight::Medium, MUTED);
+        }
+        if end {
+            self.jam = None
+        }
+    }
+
+    fn jam_visiting(&mut self, ui: &mut Ui) {
+        let Some(jam) = &self.jam else { return };
+        let Some(host) = jam.host.clone() else {
+            let card = row(ui, 158.);
+            Self::jam_head(ui, card, tr("Jam"), tr("Joining the Jam…"));
+            Self::jam_waiting(ui, card, tr("Joining the Jam…"));
+            if Self::jam_end(ui, "jam-leave", sub(card, 14., 108., card.width() - 28., 36.), tr("Leave")) {
+                self.jam = None
+            }
+            return;
+        };
+        let note = jam.follower.note(jam.shared.as_ref(), youtube::enabled());
+        let alone = note == Some(Note::Alone);
+        let mut names = vec![(host.clone(), Icon::Connect)];
+        names.extend(jam.members.iter().map(|n| (n.clone(), Icon::User)));
+        let detail = match note {
+            None => tr("Listening along").to_owned(),
+            Some(Note::Waiting) => tr("Waiting for the host…").to_owned(),
+            Some(Note::Silent) => tf("{name} isn’t playing anything", &[("name", &host)]),
+            Some(Note::Elsewhere) => tf("{name} is playing a file from their computer", &[("name", &host)]),
+            Some(Note::NeedsYoutube) => tr("Turn on YouTube Music in Settings to hear this song").to_owned(),
+            Some(Note::Failed) => tr("This song couldn’t be played here").to_owned(),
+            Some(Note::Alone) => tr("You’re listening on your own").to_owned(),
+        };
+        let top = if alone { 108. } else { 64. };
+        let list = Self::members_height(names.len());
+        let card = row(ui, top + list + 8. + 36. + 14.);
+        Self::jam_head(ui, card, &tf("{name}’s Jam", &[("name", &host)]), &detail);
+        let w = card.width() - 28.;
+        if alone && pill(ui, "jam-rejoin", sub(card, 14., 64., w, 36.), tr("Listen along"), Some(Icon::Connect), false) {
+            if let Some(j) = &mut self.jam {
+                j.follower.rejoin()
+            }
+        }
+        Self::jam_members(ui, card, top, &names);
+        if Self::jam_end(ui, "jam-leave", sub(card, 14., top + list + 8., w, 36.), tr("Leave")) {
+            self.jam = None
+        }
+    }
+}

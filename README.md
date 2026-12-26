@@ -34,6 +34,7 @@ Fourify yalnızca kurulduğu yerden çalışır; kurulumsuz (portable) kullanım
 - Medya tuşları, kulaklık kontrolleri ve sistem tepsisi
 - Spotify Connect (beta) ile telefondan kontrol ve cihaz değiştirme
 - İsteğe bağlı YouTube Music: hesapsız arama, listeler, albümler ve çalma ([yt-dlp](https://github.com/yt-dlp/yt-dlp) ile; Ayarlar'da Spotify Connect'in altında)
+- Jam: diğer Fourify kullanıcılarıyla aynı şarkıyı aynı anda dinleme, davet koduyla ve sunucusuz ([iroh](https://github.com/n0-computer/iroh) ile; cihazlar panelinde)
 - Tek kopya: Fourify'ı yeniden açmak, açık pencereyi öne getirir
 
 ## Discord
@@ -67,11 +68,14 @@ Giriş bilgileri ve ayarlar yalnızca bu bilgisayarda, `%LOCALAPPDATA%\fourify` 
 
 YouTube Music açılırsa Fourify, yt-dlp'yi GitHub'dan indirip `%LOCALAPPDATA%\fourify\yt-dlp` klasörüne koyar. YouTube'a hesap bilgisi gönderilmez. YouTube Music resmî bir API sunmadığı için bu özellik her an çalışmaz hâle gelebilir.
 
+Jam sürerken Fourify'lar birbirine doğrudan ya da n0'ın genel relay sunucuları üzerinden, uçtan uca şifreli bağlanır. Karşıya yalnızca adınız (Spotify profil adı), çalan şarkı ve konumu, sıraya eklemek istediğiniz şarkılar gider. Doğrudan bağlantıda Jam'dekiler birbirinin IP adresini görebilir; kodu yalnızca tanıdıklarınızla paylaşın.
+
 ## Sınırlamalar
 
 - Widevine / MP4 video içerikleri (müzik videoları, video podcast'ler) desteklenmez.
 - Ücretsiz hesapta sesli kitaplar Premium isteyebilir.
-- Connect deneyseldir; uzaktan sıra düzenleme ve Jam yoktur.
+- Connect deneyseldir; uzaktan sıra düzenleme ve Spotify'ın kendi Jam'i yoktur. Fourify'ın Jam'i yalnızca Fourify'lar arasında çalışır.
+- Jam, bu bilgisayarda çalanı paylaşır; Connect ile başka bir cihazda çalan paylaşılmaz.
 
 ## Lisans ve teşekkür
 

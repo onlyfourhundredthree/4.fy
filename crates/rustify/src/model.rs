@@ -798,6 +798,8 @@ pub struct View {
     pub focus_search: bool,
     /// Some text field has the keyboard, so letters are not shortcuts.
     pub editing: bool,
+    /// What is typed into the invite field of the Jam.
+    pub jam_invite: String,
     /// The search field has it.
     pub searching: bool,
     /// Library filter, an index into `library::KINDS`. `None` shows everything.

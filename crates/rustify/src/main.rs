@@ -14,6 +14,8 @@ mod glass;
 mod hotkeys;
 mod i18n;
 mod instance;
+mod jam;
+mod jam_ui;
 #[cfg(feature = "lab")]
 mod lab;
 mod media;
@@ -168,7 +170,8 @@ impl Fourify {
             }
         }
         if let Some(d) = self.desk.as_mut() {
-            d.pump_hotkeys(ctx)
+            d.pump_hotkeys(ctx);
+            d.pump_jam(ctx)
         }
         if quit {
             ctx.host_commands.push(HostCommand::Close);
@@ -527,8 +530,12 @@ impl App for Fourify {
         }
     }
     fn closed(&mut self) {
-        if let Some(d) = &self.desk {
-            d.connect.close()
+        if let Some(d) = &mut self.desk {
+            d.connect.close();
+            // The others hear that it ended, rather than that it was lost.
+            if d.jam.take().is_some() {
+                std::thread::sleep(Duration::from_millis(300))
+            }
         }
     }
 
@@ -574,6 +581,7 @@ impl App for Fourify {
         self.poll_auth();
         if let Some(d) = self.desk.as_mut() {
             d.pump_hotkeys(ctx);
+            d.pump_jam(ctx);
         }
         self.css
             .set_enabled(self.desk.as_ref().is_some_and(|d| d.extra.custom_css));
@@ -852,6 +860,8 @@ struct Desk {
     connect: connect::Receiver,
     media: Option<media::Media>,
     hotkeys: Option<hotkeys::Hotkeys>,
+    /// The Jam this app takes part in.
+    jam: Option<jam::Jam>,
     jobs: Jobs,
     rx: mpsc::Receiver<Event>,
     player: Player,
