@@ -573,6 +573,24 @@ impl QueueModel {
         added
     }
 
+    /// Plays on after the context with these tracks, each once. Returns the number added.
+    pub fn extend_context(&mut self, tracks: Vec<Track>) -> usize {
+        let before = self.context_tracks.len();
+        for t in tracks {
+            if t.uri.is_empty() || self.is_blocked(&t) || !self.seen_uris.insert(t.uri.clone()) {
+                continue;
+            }
+            self.context_tracks.push(t);
+        }
+        let added = self.context_tracks.len() - before;
+        if added > 0 {
+            self.revision = self.revision.wrapping_add(1);
+            // Shuffled, the new ones come in any order after the song that plays.
+            self.reset_shuffle(self.context_index);
+        }
+        added
+    }
+
     fn reset_shuffle(&mut self, first: usize) {
         if self.shuffle && !self.context_tracks.is_empty() {
             self.shuffle_order =
@@ -1044,6 +1062,12 @@ struct AutoplayJob {
     rx: Receiver<Result<Vec<Track>, String>>,
 }
 
+/// The radio of a YouTube Music song that plays by itself, for the context of that revision.
+struct RadioJob {
+    key: (u64, String),
+    rx: Receiver<Result<Vec<Track>, String>>,
+}
+
 /// The song that is to be mixed into the end of the current one.
 struct ComingSong {
     track: Track,
@@ -1080,6 +1104,10 @@ struct Engine {
     stop_requested: bool,
     autoplay: Option<AutoplayJob>,
     autoplay_suppress: Option<(String, String)>,
+    radio: Option<RadioJob>,
+    /// The context and song a radio was last asked for, so that one that does not come is not
+    /// asked for again and again.
+    radio_asked: Option<(u64, String)>,
     eq: Arc<EqShared>,
     /// The pending track was chosen by playback finishing, not by a user action.
     pending_auto: bool,
@@ -1122,6 +1150,8 @@ impl Engine {
             stop_requested: false,
             autoplay: None,
             autoplay_suppress: None,
+            radio: None,
+            radio_asked: None,
             eq,
             pending_auto: false,
             auto_skips: 0,
@@ -1215,6 +1245,64 @@ impl Engine {
                 self.autoplay_suppress = Some(key);
             }
             Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    /// A YouTube Music song that plays by itself, from a link or a search, goes on with its radio,
+    /// as on the site. The radio joins the context, so that repeat plays all of it again and only
+    /// repeat one plays the song again.
+    fn radio_seed(&self) -> Option<(u64, String)> {
+        let q = &self.queue;
+        let seed = self.state.now_playing.as_ref()?;
+        let lone = q.before_dj.is_none()
+            && q.autoplay_current.is_none()
+            && q.context_tracks.len() == 1
+            && q.context_tracks[0].uri == seed.uri
+            && rustify_core::youtube::container(&q.context_uri).is_none();
+        (lone && rustify_core::youtube::is_track(&seed.uri)).then(|| (q.revision, seed.uri.clone()))
+    }
+
+    fn maybe_fetch_radio(&mut self) {
+        let Some(key) = self.radio_seed() else {
+            return;
+        };
+        if self.radio_asked.as_ref() == Some(&key) {
+            return;
+        }
+        self.radio_asked = Some(key.clone());
+        let (tx, rx) = mpsc::channel();
+        let uri = key.1.clone();
+        self.loader.spawn(async move {
+            let res = rustify_core::youtube::innertube::radio(&uri).await.map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        });
+        self.radio = Some(RadioJob { key, rx });
+    }
+
+    fn absorb_radio(&mut self) {
+        let Some(job) = self.radio.as_ref() else {
+            return;
+        };
+        let tracks = match job.rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(Ok(tracks)) => Some(tracks),
+            Ok(Err(_)) | Err(TryRecvError::Disconnected) => None,
+        };
+        let Some(RadioJob { key: (revision, uri), .. }) = self.radio.take() else {
+            return;
+        };
+        // Another context may have begun meanwhile.
+        let q = &self.queue;
+        let same = q.revision == revision && q.context_tracks.len() == 1 && q.context_tracks[0].uri == uri;
+        let Some(tracks) = tracks.filter(|_| same) else {
+            return;
+        };
+        if self.queue.extend_context(tracks) > 0 {
+            self.sync_queue_state();
+            self.publish();
+            if self.state.playing && self.queue.auto_advance {
+                self.prefetch_next();
+            }
         }
     }
 
@@ -2471,6 +2559,8 @@ impl Engine {
             }
             self.absorb_autoplay();
             self.maybe_prefetch_autoplay();
+            self.absorb_radio();
+            self.maybe_fetch_radio();
             let Some(player) = self.player.as_ref() else {
                 return;
             };
@@ -2847,6 +2937,35 @@ mod tests {
         q.set_blocked_artists(vec![]);
         q.set_context("Mix".into(), "spotify:playlist:1".into(), vec![artist_track("1", "a"), artist_track("2", "b")], 0);
         assert_eq!(q.next_track(true).unwrap().title, "2");
+    }
+
+    #[test]
+    fn a_lone_song_goes_on_with_its_radio() {
+        let titles = |q: &QueueModel| q.upcoming(10).into_iter().map(|u| u.track.title).collect::<Vec<_>>();
+        let mut q = QueueModel::new();
+        q.set_blocked_artists(vec!["spotify:artist:a".into()]);
+        q.repeat = RepeatMode::Context;
+        q.set_single(track("song"));
+        // Repeat by itself plays the one song again.
+        assert_eq!(titles(&q), ["song"]);
+        let revision = q.revision;
+        let radio = vec![track("song"), track("r1"), artist_track("r2", "a"), track("r1"), track("r3")];
+        assert_eq!(q.extend_context(radio), 2);
+        assert_ne!(q.revision, revision);
+        assert_eq!(titles(&q), ["r1", "r3", "song"]);
+        assert_eq!(q.next_track(true).unwrap().title, "r1");
+        assert_eq!(q.next_track(true).unwrap().title, "r3");
+        assert_eq!(q.next_track(true).unwrap().title, "song", "repeat plays the radio again");
+        q.repeat = RepeatMode::Off;
+        assert_eq!(q.next_track(true).unwrap().title, "r1");
+        assert_eq!(q.extend_context(vec![track("r3")]), 0);
+        q.set_shuffle(true);
+        q.set_single(track("other"));
+        assert_eq!(q.extend_context(vec![track("s1"), track("s2"), track("s3")]), 3);
+        let mut shuffled = titles(&q);
+        shuffled.sort();
+        assert_eq!(shuffled, ["s1", "s2", "s3"]);
+        assert_eq!(q.current_track().unwrap().title, "other");
     }
 
     #[test]

@@ -19,6 +19,8 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 const SONGS: &str = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ==";
 /// Search results of videos only. What people upload is not among the songs, however it sounds.
 const VIDEOS: &str = "EgWKAQIQAWoQEAMQBBAJEAoQBRAREBAQFQ==";
+/// What the site asks `next` for when a song starts its radio.
+const RADIO: &str = "wAEB";
 /// Pages of a playlist after the first, a hundred tracks each.
 const MAX_PAGES: usize = 20;
 /// The size Google's image server is asked for. It scales any picture to it.
@@ -327,11 +329,19 @@ impl Byline {
     }
 }
 
-/// The song the site's player queue starts with: what Fourify knows of a track that no page
-/// showed it.
-fn watch_track(answer: &Value, id: &str) -> Option<Track> {
+/// The songs of the site's player queue, as `next` sends them.
+fn queue_songs(answer: &Value) -> impl Iterator<Item = &Value> {
     let queue = &answer["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["musicQueueRenderer"]["content"]["playlistPanelRenderer"]["contents"];
-    let song = list(queue).iter().map(|item| &item["playlistPanelVideoRenderer"]).find(|song| song["videoId"].as_str() == Some(id))?;
+    // A song that also has a video comes wrapped, the song first.
+    list(queue).iter().map(|item| match &item["playlistPanelVideoRenderer"] {
+        Value::Null => &item["playlistPanelVideoWrapperRenderer"]["primaryRenderer"]["playlistPanelVideoRenderer"],
+        song => song,
+    })
+}
+
+/// A song of the site's player queue.
+fn queue_track(song: &Value) -> Option<Track> {
+    let id = song["videoId"].as_str().filter(|id| valid_video_id(id))?;
     let title = text(&song["title"]);
     if title.is_empty() {
         return None;
@@ -347,10 +357,35 @@ fn watch_track(answer: &Value, id: &str) -> Option<Track> {
         album: by.album,
         duration_ms: duration.unwrap_or(0),
         art: art(&song["thumbnail"]),
-        playable: true,
+        playable: song["unplayableText"].is_null(),
         explicit: explicit(song),
         ..Default::default()
     })
+}
+
+/// The song the site's player queue starts with: what Fourify knows of a track that no page
+/// showed it.
+fn watch_track(answer: &Value, id: &str) -> Option<Track> {
+    queue_songs(answer).find(|song| song["videoId"].as_str() == Some(id)).and_then(queue_track)
+}
+
+/// What the site plays after a song that was opened by itself, from a link or a search: its radio,
+/// "Up next" on the site. About fifty songs, without that one.
+pub async fn radio(uri: &str) -> Result<Vec<Track>, SpotifyError> {
+    let id = super::video_id(uri).ok_or_else(|| SpotifyError::Status { status: 400, body: format!("not a YouTube Music track: {uri}") })?;
+    let answer = call("next", json!({ "videoId": id, "playlistId": format!("RDAMVM{id}"), "params": RADIO, "isAudioOnly": true })).await?;
+    let tracks = radio_tracks(&answer, id);
+    if tracks.is_empty() {
+        return Err(unknown("radio"));
+    }
+    super::remember(&tracks);
+    Ok(tracks)
+}
+
+/// The songs of a radio after the one it started from, each once.
+fn radio_tracks(answer: &Value, seed: &str) -> Vec<Track> {
+    let mut seen = std::collections::HashSet::from([track_uri(seed)]);
+    queue_songs(answer).filter_map(queue_track).filter(|t| seen.insert(t.uri.clone())).collect()
 }
 
 /// A song in a list: search results, albums, playlists and the shelves of the home page.
@@ -697,6 +732,40 @@ mod tests {
         assert_eq!(t.album.unwrap().name, "Sezen Aksu Söylüyor");
         assert_eq!(t.art.sources.len(), 1);
         assert!(watch_track(&answer, "bbbbbbbbbbb").is_none());
+    }
+
+    #[test]
+    fn a_radio_goes_on_from_its_song() {
+        let song = |id: &str, title: &str| json!({ "videoId": id, "title": { "runs": [run(title)] },
+            "longBylineText": { "runs": [link("Sezen Aksu", "UCNaGLJRPE3ohleIDM7RFtlQ", "MUSIC_PAGE_TYPE_ARTIST")] }, "lengthText": { "runs": [run("4:50")] } });
+        let mut gone = song("ccccccccccc", "Gone");
+        gone["unplayableText"] = json!({ "runs": [run("Video unavailable")] });
+        let answer = json!({ "contents": { "singleColumnMusicWatchNextResultsRenderer": { "tabbedRenderer": { "watchNextTabbedResultsRenderer": { "tabs": [{ "tabRenderer": { "content": {
+            "musicQueueRenderer": { "content": { "playlistPanelRenderer": { "contents": [
+                { "playlistPanelVideoRenderer": song("5cLimFRY88U", "Gidiyorum") },
+                { "playlistPanelVideoRenderer": song("aaaaaaaaaaa", "Son Bakış") },
+                { "playlistPanelVideoWrapperRenderer": { "primaryRenderer": { "playlistPanelVideoRenderer": song("bbbbbbbbbbb", "Hatıran Yeter") } } },
+                { "playlistPanelVideoRenderer": song("aaaaaaaaaaa", "Son Bakış") },
+                { "playlistPanelVideoRenderer": gone },
+                { "playlistPanelVideoRenderer": song("short", "Not a song") },
+                { "automixPreviewVideoRenderer": {} },
+            ] } } } } } }] } } } } });
+        let radio = radio_tracks(&answer, "5cLimFRY88U");
+        let ids: Vec<&str> = radio.iter().map(|t| t.uri.as_str()).collect();
+        assert_eq!(ids, ["ytm:aaaaaaaaaaa", "ytm:bbbbbbbbbbb", "ytm:ccccccccccc"]);
+        assert_eq!((radio[0].artist_names.as_str(), radio[0].duration_ms), ("Sezen Aksu", 290_000));
+        assert!(radio[0].playable && radio[1].playable && !radio[2].playable);
+        assert_eq!(watch_track(&answer, "bbbbbbbbbbb").map(|t| t.title), Some("Hatıran Yeter".into()));
+        assert!(radio_tracks(&json!({}), "5cLimFRY88U").is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "asks music.youtube.com"]
+    async fn a_radio_of_youtube_music() {
+        let radio = radio("ytm:5cLimFRY88U").await.unwrap();
+        assert!(radio.len() >= 20, "{}", radio.len());
+        assert!(radio.iter().all(|t| t.uri != "ytm:5cLimFRY88U" && !t.title.is_empty()));
+        assert!(radio.iter().filter(|t| t.duration_ms > 0 && !t.artist_names.is_empty()).count() >= radio.len() / 2);
     }
 
     fn header(title: &str) -> Value {

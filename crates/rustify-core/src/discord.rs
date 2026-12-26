@@ -85,6 +85,11 @@ impl DiscordActivity {
         self.button = button_label(label);
         self
     }
+
+    /// The same without the cover, the links and the album: what Discord takes of any activity.
+    fn plain(&self) -> Self {
+        Self { cover: None, link: None, album: None, button: None, ..self.clone() }
+    }
 }
 
 /// Discord takes a button label of 1 to 32 units of UTF-16.
@@ -284,6 +289,12 @@ fn set_activity_json(
 /// Discord lets an application connect twice a minute, and the next one waits for its turn. Who
 /// hangs up before that has to wait again.
 const TURN: Duration = Duration::from_secs(70);
+/// How long Discord may take to answer an activity. A slower answer is no reason to hang up: that
+/// clears the card, and connecting again may take a minute.
+const ANSWER: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(5) };
+/// Discord shows five activities in 20 seconds. Of a quick row of them, such as songs skipped
+/// through or a seek bar dragged about, it gets the last.
+const SPACING: Duration = Duration::from_secs(4);
 
 fn connect(client_id: &str, stop: &mut dyn FnMut() -> bool) -> Option<imp::Pipe> {
     handshake(imp::pipes(), client_id, stop)
@@ -332,6 +343,7 @@ fn run_loop(
     let mut pending: Option<Option<DiscordActivity>> = None;
     let mut nonce = 1u64;
     let mut last = None;
+    let mut sent_at: Option<Instant> = None;
     loop {
         status.store(conn.is_some(), Ordering::Relaxed);
         if conn.is_none() {
@@ -383,13 +395,8 @@ fn run_loop(
             continue;
         }
         if let Some(m) = pending.take() {
-            if lost(send_activity(
-                conn.as_mut().unwrap(),
-                pid(),
-                m.as_ref(),
-                asset.as_deref(),
-                &mut nonce,
-            )) {
+            sent_at = Some(Instant::now());
+            if lost(show(conn.as_mut().unwrap(), m.as_ref(), asset.as_deref(), &mut nonce)) {
                 conn = None;
                 pending = Some(m);
                 thread::sleep(Duration::from_millis(1000));
@@ -399,21 +406,35 @@ fn run_loop(
         let pipe = conn.as_mut().unwrap();
         match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(mut m) => {
+                let until = sent_at.map_or_else(Instant::now, |at| at + SPACING);
+                loop {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    match rx.recv_timeout(left) {
+                        Ok(latest) => m = latest,
+                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            let _ = send_activity(pipe, pid(), None, asset.as_deref(), &mut nonce);
+                            return;
+                        }
+                    }
+                }
                 while let Ok(latest) = rx.try_recv() {
                     m = latest;
                 }
                 last = m.clone();
-                if lost(send_activity(pipe, pid(), m.as_ref(), asset.as_deref(), &mut nonce)) {
+                sent_at = Some(Instant::now());
+                if lost(show(pipe, m.as_ref(), asset.as_deref(), &mut nonce)) {
                     conn = None;
                     pending = Some(m);
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if !pipe.is_connected() {
+                if pump(pipe).is_err() {
                     conn = None;
                     pending = Some(last.clone());
-                } else {
-                    pipe.drain_available();
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -445,6 +466,35 @@ fn lost(sent: Result<Value, Failure>) -> bool {
     matches!(sent, Err(Failure::Lost))
 }
 
+/// Sends the activity, or where Discord refuses it, the same without pictures and links, so that
+/// the card still shows what plays rather than what played before.
+fn show(
+    pipe: &mut imp::Pipe,
+    activity: Option<&DiscordActivity>,
+    asset: Option<&str>,
+    nonce: &mut u64,
+) -> Result<Value, Failure> {
+    match (send_activity(pipe, pid(), activity, asset, nonce), activity) {
+        (Err(Failure::Refused), Some(a)) => send_activity(pipe, pid(), Some(&a.plain()), asset, nonce),
+        (sent, _) => sent,
+    }
+}
+
+/// Answers what Discord sent meanwhile: a ping wants its pong. `Err` when the connection is gone
+/// or Discord closes it.
+fn pump(pipe: &mut imp::Pipe) -> Result<(), ()> {
+    while let Some((op, bytes)) = pipe.read_frame(Duration::ZERO)? {
+        match op {
+            2 => return Err(()),
+            3 => pipe.write_frame(4, &bytes)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// `Null` when Discord did not answer in time. It most likely shows the activity anyway, and its
+/// late answer is passed over like any other with another nonce.
 fn send_activity(
     pipe: &mut imp::Pipe,
     pid: u32,
@@ -457,20 +507,26 @@ fn send_activity(
     let data = serde_json::to_vec(&msg).map_err(|_| Failure::Refused)?;
     pipe.write_frame(1, &data)?;
     // A successful pipe write does not mean Discord accepted the activity.
-    for _ in 0..5 {
-        let (op, bytes) = pipe.read_frame(Duration::from_secs(2))?.ok_or(())?;
+    let until = Instant::now() + ANSWER;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let Some((op, bytes)) = pipe.read_frame(left)? else {
+            return Ok(Value::Null);
+        };
         match op {
-            3 => pipe.write_frame(4, &bytes)?,
             1 => {
-                let v: Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
+                let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+                    continue;
+                };
                 if let Some(ok) = accepted(&v, &msg) {
                     return if ok { Ok(v) } else { Err(Failure::Refused) };
                 }
             }
-            _ => return Err(Failure::Lost),
+            2 => return Err(Failure::Lost),
+            3 => pipe.write_frame(4, &bytes)?,
+            _ => {}
         }
     }
-    Err(Failure::Lost)
 }
 
 fn ready(payload: &[u8]) -> bool {
@@ -503,7 +559,8 @@ impl imp::Pipe {
             return Err(());
         }
         let mut payload = vec![0u8; len as usize];
-        if !self.fill(&mut payload, timeout)? {
+        // The rest of a frame that has begun is on its way.
+        if !self.fill(&mut payload, timeout.max(Duration::from_secs(2)))? {
             return Err(());
         }
         Ok(Some((op, payload)))
@@ -641,54 +698,51 @@ mod imp {
             }
             Ok(true)
         }
+    }
 
-        pub fn is_connected(&mut self) -> bool {
-            let mut avail = 0u32;
-            let ok = unsafe {
-                PeekNamedPipe(
-                    self.handle,
-                    ptr::null_mut(),
-                    0,
-                    ptr::null_mut(),
-                    &mut avail,
-                    ptr::null_mut(),
-                )
-            };
-            ok != 0
+    /// Both ends of a pipe, the first one as Fourify has it.
+    #[cfg(test)]
+    pub fn pair() -> (Pipe, Pipe) {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateNamedPipeW(
+                name: *const u16,
+                open: u32,
+                mode: u32,
+                instances: u32,
+                out: u32,
+                inn: u32,
+                timeout: u32,
+                sa: *mut c_void,
+            ) -> Handle;
+            fn ConnectNamedPipe(handle: Handle, overlapped: *mut c_void) -> i32;
         }
-
-        pub fn drain_available(&mut self) {
-            while self.is_connected() {
-                let mut avail = 0u32;
-                let ok = unsafe {
-                    PeekNamedPipe(
-                        self.handle,
-                        ptr::null_mut(),
-                        0,
-                        ptr::null_mut(),
-                        &mut avail,
-                        ptr::null_mut(),
-                    )
-                };
-                if ok == 0 || avail == 0 {
-                    return;
-                }
-                let mut buf = [0u8; 2048];
-                let mut read = 0u32;
-                let ok = unsafe {
-                    ReadFile(
-                        self.handle,
-                        buf.as_mut_ptr(),
-                        buf.len() as u32,
-                        &mut read,
-                        ptr::null_mut(),
-                    )
-                };
-                if ok == 0 || read == 0 {
-                    return;
-                }
-            }
-        }
+        const PIPE_ACCESS_DUPLEX: u32 = 3;
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name: Vec<u16> = format!("\\\\.\\pipe\\fourify-test-{}-{n}", std::process::id())
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let server = unsafe {
+            CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX, 0, 1, 65536, 65536, 0, ptr::null_mut())
+        };
+        assert!(server != INVALID_HANDLE_VALUE);
+        let client = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                ptr::null_mut(),
+                OPEN_EXISTING,
+                0,
+                ptr::null_mut(),
+            )
+        };
+        assert!(client != INVALID_HANDLE_VALUE);
+        // The client is there already.
+        unsafe { ConnectNamedPipe(server, ptr::null_mut()) };
+        (Pipe { handle: client }, Pipe { handle: server })
     }
 
     fn open_pipe(index: usize) -> Option<Pipe> {
@@ -758,36 +812,13 @@ mod imp {
             }
             Ok(true)
         }
+    }
 
-        pub fn is_connected(&mut self) -> bool {
-            if self.stream.set_nonblocking(true).is_err() {
-                return false;
-            }
-            let mut probe = [0u8; 1];
-            let alive = match self.stream.read(&mut probe) {
-                Ok(0) => false,
-                Ok(_) => true,
-                Err(e) if e.kind() == ErrorKind::WouldBlock => true,
-                Err(_) => false,
-            };
-            let _ = self.stream.set_nonblocking(false);
-            alive
-        }
-
-        pub fn drain_available(&mut self) {
-            if self.stream.set_nonblocking(true).is_err() {
-                return;
-            }
-            let mut buf = [0u8; 2048];
-            loop {
-                match self.stream.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(_) => continue,
-                    Err(_) => break,
-                }
-            }
-            let _ = self.stream.set_nonblocking(false);
-        }
+    /// Both ends of a pipe, the first one as Fourify has it.
+    #[cfg(test)]
+    pub fn pair() -> (Pipe, Pipe) {
+        let (fourify, discord) = UnixStream::pair().unwrap();
+        (Pipe { stream: fourify }, Pipe { stream: discord })
     }
 
     fn socket_paths(index: usize) -> Vec<PathBuf> {
@@ -836,13 +867,9 @@ mod imp {
         pub fn write_frame(&mut self, _op: u32, _payload: &[u8]) -> Result<(), ()> {
             Err(())
         }
-        pub fn is_connected(&mut self) -> bool {
-            false
-        }
         pub fn fill(&mut self, _buf: &mut [u8], _timeout: Duration) -> Result<bool, ()> {
             Err(())
         }
-        pub fn drain_available(&mut self) {}
     }
 
     pub fn pipes() -> impl Iterator<Item = Pipe> {
@@ -1041,6 +1068,61 @@ mod tests {
         assert_eq!(text_field(" "), None);
         let json = activity_json(&DiscordActivity::now("", "X"), None);
         assert!(json.get("details").is_none());
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn a_slow_or_busy_discord_keeps_the_connection() {
+        let (mut fourify, mut discord) = imp::pair();
+        let read = |pipe: &mut imp::Pipe| pipe.read_frame(Duration::from_secs(5)).unwrap().unwrap();
+        let discord = thread::spawn(move || {
+            // Too busy to answer in time: the answer comes after the next activity.
+            let first: Value = serde_json::from_slice(&read(&mut discord).1).unwrap();
+            let second: Value = serde_json::from_slice(&read(&mut discord).1).unwrap();
+            let answer = |request: &Value, evt: Option<&str>| {
+                json!({ "cmd": "SET_ACTIVITY", "evt": evt, "nonce": request["nonce"], "data": {} }).to_string()
+            };
+            discord.write_frame(1, answer(&first, None).as_bytes()).unwrap();
+            discord.write_frame(3, b"ping").unwrap();
+            assert_eq!(read(&mut discord), (4, b"ping".to_vec()));
+            discord.write_frame(1, answer(&second, None).as_bytes()).unwrap();
+            // A refused activity goes again without pictures and links.
+            let full: Value = serde_json::from_slice(&read(&mut discord).1).unwrap();
+            assert!(full["args"]["activity"]["assets"]["large_image"].as_str().unwrap().starts_with("https://i.scdn.co/"));
+            discord.write_frame(1, answer(&full, Some("ERROR")).as_bytes()).unwrap();
+            let plain: Value = serde_json::from_slice(&read(&mut discord).1).unwrap();
+            assert_eq!(plain["args"]["activity"]["details"], "Song");
+            assert_eq!(plain["args"]["activity"]["assets"]["large_image"], FOURIFY_LOGO);
+            assert!(plain["args"]["activity"].get("buttons").is_none());
+            discord.write_frame(1, answer(&plain, None).as_bytes()).unwrap();
+            // While nothing plays, a ping, then a close.
+            discord.write_frame(3, b"idle").unwrap();
+            assert_eq!(read(&mut discord), (4, b"idle".to_vec()));
+            discord.write_frame(2, br#"{"code":1000,"message":"bye"}"#).unwrap();
+            discord
+        });
+        let mut nonce = 1;
+        let started = Instant::now();
+        assert_eq!(send_activity(&mut fourify, 1, None, None, &mut nonce), Ok(Value::Null), "no answer is no loss");
+        assert!(started.elapsed() >= ANSWER);
+        assert_eq!(send_activity(&mut fourify, 1, None, None, &mut nonce).unwrap()["nonce"], "fourify-2");
+        let track = Track {
+            uri: "spotify:track:0123456789abcdefghijkL".into(),
+            title: "Song".into(),
+            artist_names: "Artist".into(),
+            art: crate::catalog::ImageSet {
+                sources: vec![crate::catalog::ImageSource { url: "https://i.scdn.co/image/abc123".into(), ..Default::default() }],
+            },
+            ..Default::default()
+        };
+        let activity = DiscordActivity::for_track(&track, 0, 180_000).with_button("Play on Spotify");
+        assert!(show(&mut fourify, Some(&activity), None, &mut nonce).is_ok());
+        let until = Instant::now() + Duration::from_secs(5);
+        while pump(&mut fourify).is_ok() {
+            assert!(Instant::now() < until, "Discord closed the connection");
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(discord.join().unwrap());
     }
 
     #[cfg(unix)]
