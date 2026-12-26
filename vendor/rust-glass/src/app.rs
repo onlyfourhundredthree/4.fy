@@ -172,6 +172,11 @@ pub struct Options {
     /// Show the window once the first frame is ready. With `false` the app
     /// starts hidden and shows it with [`Context::show_window`].
     pub visible: bool,
+    /// With [`Self::visible`] `false`: how long after the start the GPU is set up, on a thread of
+    /// its own at a low priority, so that an app that starts with the system leaves the system
+    /// to start first. The window is there meanwhile, and showing it sets the GPU up at once.
+    /// With `None`, and on systems other than Windows, it is set up before the window is there.
+    pub gpu_delay: Option<Duration>,
     /// Icon of the window and the task bar. Windows and X11 only.
     pub icon: Option<WindowIcon>,
     /// The title bar follows [`Theme::dark`](crate::Theme::dark): a dark
@@ -192,6 +197,7 @@ impl Default for Options {
             vsync: true,
             low_power: !cfg!(windows),
             visible: true,
+            gpu_delay: None,
             icon: None,
             title_bar_follows_theme: true,
             title_bar_colors: None,
@@ -272,6 +278,128 @@ struct Live {
     ime: Option<Rect>,
 }
 
+/// A window whose GPU is set up on another thread meanwhile, see [`Options::gpu_delay`].
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Bare {
+    window: Arc<Window>,
+    access: accesskit_winit::Adapter,
+    /// Tells the thread to set it up now rather than after the delay.
+    now: std::sync::mpsc::Sender<()>,
+    ready: std::sync::mpsc::Receiver<Result<Prepared, String>>,
+}
+
+/// What a window draws with, but the window itself. It is made on any thread: nothing in it
+/// waits for the thread of the window, which may be waiting for it.
+struct Prepared {
+    gpu: Gpu,
+    surface: wgpu::Surface<'static>,
+    caps: wgpu::SurfaceCapabilities,
+    format: wgpu::TextureFormat,
+    software: bool,
+    renderer: Option<Renderer>,
+}
+
+/// The window to make a surface for on another thread. winit gives its handle out only on the
+/// thread of the window, but a surface made with it needs that thread only when it is configured,
+/// which [`Host::assemble`] does there. Holds the window, so that it outlives the surface.
+#[cfg(windows)]
+#[derive(Clone)]
+struct Handles {
+    _window: Arc<Window>,
+    hwnd: winit::raw_window_handle::Win32WindowHandle,
+}
+
+#[cfg(windows)]
+impl Handles {
+    /// On the thread of the window.
+    fn of(window: Arc<Window>) -> Result<Self, String> {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match window.window_handle().map_err(|e| e.to_string())?.as_raw() {
+            RawWindowHandle::Win32(hwnd) => Ok(Self { _window: window, hwnd }),
+            _ => Err("the window has no Win32 handle".into()),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl winit::raw_window_handle::HasWindowHandle for Handles {
+    fn window_handle(
+        &self,
+    ) -> Result<winit::raw_window_handle::WindowHandle<'_>, winit::raw_window_handle::HandleError> {
+        let raw = winit::raw_window_handle::RawWindowHandle::Win32(self.hwnd);
+        // SAFETY: the window is there as long as `self` is.
+        Ok(unsafe { winit::raw_window_handle::WindowHandle::borrow_raw(raw) })
+    }
+}
+
+#[cfg(windows)]
+impl winit::raw_window_handle::HasDisplayHandle for Handles {
+    fn display_handle(
+        &self,
+    ) -> Result<winit::raw_window_handle::DisplayHandle<'_>, winit::raw_window_handle::HandleError> {
+        Ok(winit::raw_window_handle::DisplayHandle::windows())
+    }
+}
+
+fn prepare<W: wgpu::DisplayAndWindowHandle + Clone + 'static>(window: W, low_power: bool) -> Result<Prepared, String> {
+    let open = |instance: wgpu::Instance, software: bool| {
+        let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+        let gpu = if software {
+            Gpu::new_software(instance, Some(&surface), low_power)?
+        } else {
+            Gpu::new(instance, Some(&surface), low_power)?
+        };
+        Ok::<_, String>((gpu, surface))
+    };
+    // Prefer the native DX12 stack on Windows, then Vulkan, then WARP.
+    // Some third-party Vulkan drivers crash while creating the device even
+    // though DX12 works, so DX12 is the safer default.
+    let (gpu, surface) = if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+        let dx = open(Gpu::instance_for(wgpu::Backends::DX12), false);
+        match dx {
+            Ok((gpu, surface)) if gpu.adapter.get_info().device_type != wgpu::DeviceType::Cpu => {
+                (gpu, surface)
+            }
+            dx_soft => {
+                let vk = open(Gpu::instance_for(wgpu::Backends::VULKAN), false);
+                match vk {
+                    Ok((gpu, surface))
+                        if gpu.adapter.get_info().device_type != wgpu::DeviceType::Cpu =>
+                    {
+                        (gpu, surface)
+                    }
+                    vk_soft => dx_soft
+                        .ok()
+                        .or(vk_soft.ok())
+                        .or_else(|| open(Gpu::instance_for(wgpu::Backends::DX12), true).ok())
+                        .or_else(|| open(Gpu::instance_for(wgpu::Backends::VULKAN), true).ok())
+                        .ok_or_else(|| {
+                            "no usable Windows graphics adapter (DX12/Vulkan/WARP failed)"
+                                .to_string()
+                        })?,
+                }
+            }
+        }
+    } else {
+        match open(Gpu::instance(), false) {
+            Ok(gpu) => gpu,
+            Err(_) => open(Gpu::instance(), true)?,
+        }
+    };
+    let info = gpu.adapter.get_info();
+    let software = info.device_type == wgpu::DeviceType::Cpu || info.name.contains("Microsoft Basic Render");
+    let caps = surface.get_capabilities(&gpu.adapter);
+    let format = caps
+        .formats
+        .iter()
+        .copied()
+        .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+        .unwrap_or(caps.formats[0]);
+    let cpu = cfg!(windows) && software;
+    let renderer = (!cpu).then(|| Renderer::new(&gpu, format));
+    Ok(Prepared { gpu, surface, caps, format, software, renderer })
+}
+
 /// What outlives a destroyed window, so that images and glyphs are still there in the next one.
 struct Parked {
     gpu: Gpu,
@@ -317,6 +445,9 @@ fn a_press_does_not_outlive_its_window() {
     assert!(!input.down && input.pointer.is_none(), "the release must not click what was under the pointer");
     assert_eq!(input.modifiers, Modifiers::default());
 }
+
+/// How long one frame spends sending images to the GPU before it leaves the rest to the next.
+const UPLOAD_BUDGET: Duration = Duration::from_millis(3);
 
 /// Shortest time between frames that the GPU surface does not pace.
 const UNPACED_INTERVAL: Duration = Duration::from_micros(16666);
@@ -369,6 +500,8 @@ struct Host<A: App> {
     live: Option<Live>,
     /// Set instead of `live` while the window is hidden on Wayland.
     parked: Option<Parked>,
+    /// Set instead of `live` while the GPU of a window that starts hidden is set up.
+    bare: Option<Bare>,
     proxy: EventLoopProxy<HostEvent>,
     events: Vec<Event>,
     start: Instant,
@@ -404,6 +537,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         options,
         live: None,
         parked: None,
+        bare: None,
         proxy: el.create_proxy(),
         events: Vec::new(),
         start,
@@ -477,84 +611,95 @@ impl<A: App> Host<A> {
 
     fn create(&mut self, el: &ActiveEventLoop) -> Result<Live, String> {
         let (window, access) = self.open_window(el, false, false)?;
-        let o = &self.options;
-        let proxy = self.proxy.clone();
-        self.ctx.set_waker(Waker(Arc::new(move || {
-            let _ = proxy.send_event(HostEvent::Wake);
-        })));
-        let open = |instance: wgpu::Instance, software: bool| {
-            let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-            let gpu = if software {
-                Gpu::new_software(instance, Some(&surface), o.low_power)?
-            } else {
-                Gpu::new(instance, Some(&surface), o.low_power)?
-            };
-            Ok::<_, String>((gpu, surface))
-        };
-        // Prefer the native DX12 stack on Windows, then Vulkan, then WARP.
-        // Some third-party Vulkan drivers crash while creating the device even
-        // though DX12 works, so DX12 is the safer default.
-        let (gpu, surface) = if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
-            let dx = open(Gpu::instance_for(wgpu::Backends::DX12), false);
-            match dx {
-                Ok((gpu, surface)) if gpu.adapter.get_info().device_type != wgpu::DeviceType::Cpu => {
-                    (gpu, surface)
+        let prepared = prepare(window.clone(), self.options.low_power)?;
+        self.assemble(window, access, prepared)
+    }
+
+    /// Opens the window and sets up its GPU on a thread of its own after `delay`, see
+    /// [`Options::gpu_delay`].
+    #[cfg(windows)]
+    fn open_bare(&mut self, el: &ActiveEventLoop, delay: Duration) -> Result<Bare, String> {
+        use std::sync::mpsc;
+        let (window, access) = self.open_window(el, false, false)?;
+        let target = Handles::of(window.clone())?;
+        let (now, asked) = mpsc::channel::<()>();
+        let (done, ready) = mpsc::channel();
+        let (low_power, proxy) = (self.options.low_power, self.proxy.clone());
+        std::thread::Builder::new()
+            .name("gpu setup".into())
+            .spawn(move || {
+                // Unless the window is shown first, the shader compiler takes what the system
+                // leaves, the threads it compiles on too.
+                if asked.recv_timeout(delay) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    crate::gpu::QUIET.with(|q| q.set(true));
+                    crate::gpu::lower_priority();
                 }
-                dx_soft => {
-                    let vk = open(Gpu::instance_for(wgpu::Backends::VULKAN), false);
-                    match vk {
-                        Ok((gpu, surface))
-                            if gpu.adapter.get_info().device_type != wgpu::DeviceType::Cpu =>
-                        {
-                            (gpu, surface)
-                        }
-                        vk_soft => dx_soft
-                            .ok()
-                            .or(vk_soft.ok())
-                            .or_else(|| open(Gpu::instance_for(wgpu::Backends::DX12), true).ok())
-                            .or_else(|| open(Gpu::instance_for(wgpu::Backends::VULKAN), true).ok())
-                            .ok_or_else(|| {
-                                "no usable Windows graphics adapter (DX12/Vulkan/WARP failed)"
-                                    .to_string()
-                            })?,
-                    }
-                }
-            }
+                let _ = done.send(prepare(target, low_power));
+                let _ = proxy.send_event(HostEvent::Wake);
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Bare { window, access, now, ready })
+    }
+
+    /// Puts the GPU set up meanwhile under the window, see [`Options::gpu_delay`]. A shown window,
+    /// or `now`, waits for it.
+    fn finish_gpu(&mut self, el: &ActiveEventLoop, now: bool) {
+        let Some(bare) = &self.bare else { return };
+        let shown = bare.window.is_visible() != Some(false) && bare.window.is_minimized() != Some(true);
+        let got = if now || shown {
+            let _ = bare.now.send(());
+            bare.ready.recv().ok()
         } else {
-            match open(Gpu::instance(), false) {
-                Ok(gpu) => gpu,
-                Err(_) => open(Gpu::instance(), true)?,
+            match bare.ready.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                got => got.ok(),
             }
         };
-        let info = gpu.adapter.get_info();
-        self.ctx.paint.software = info.device_type == wgpu::DeviceType::Cpu
-            || info.name.contains("Microsoft Basic Render");
-        let caps = surface.get_capabilities(&gpu.adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
-            .unwrap_or(caps.formats[0]);
+        let Some(Bare { window, access, .. }) = self.bare.take() else { return };
+        let made = got.unwrap_or_else(|| Err("the setup of the GPU stopped".into()));
+        match made.and_then(|p| self.assemble(window, access, p)) {
+            Ok(live) => {
+                self.live = Some(live);
+                self.redraw = true;
+            }
+            Err(e) => {
+                self.error = Some(e);
+                el.exit();
+            }
+        }
+    }
+
+    /// The window with what it draws with, on the thread of the window.
+    fn assemble(&mut self, window: Arc<Window>, access: accesskit_winit::Adapter, p: Prepared) -> Result<Live, String> {
+        let Prepared { gpu, surface, caps, format, software, renderer } = p;
+        self.ctx.paint.software = software;
         let size = window.inner_size();
         let mut config = surface
             .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
             .ok_or("the surface is not supported by the adapter")?;
         config.format = format;
-        let cpu = cfg!(windows) && self.ctx.paint.software;
+        // Freed already: as small as it goes until the window is shown.
+        if self.released {
+            (config.width, config.height) = (1, 1);
+        }
+        let cpu = cfg!(windows) && software;
         config.present_mode =
-            if o.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+            if self.options.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         config.desired_maximum_frame_latency = 1;
         let corner = round_corners(&window, &caps, &mut config, self.app.corner_radius());
         if !cpu { surface.configure(&gpu.device, &config); }
-        let renderer = (!cpu).then(|| Renderer::new(&gpu, format));
         let raster = cpu.then(crate::raster::Raster::default);
         log::info!("rendering on {}", gpu.describe());
+        let info = gpu.adapter.get_info();
         self.ctx.graphics = format!("{}, {:?}, {:?}, driver {} {}", info.name, info.device_type, info.backend, info.driver, info.driver_info).trim_end().trim_end_matches(", driver").into();
         Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, ime: None })
     }
 
     fn hide(&mut self, el: &ActiveEventLoop) {
+        if let Some(b) = &self.bare {
+            b.window.set_visible(false);
+            return;
+        }
         if !hides_by_closing(el) {
             if let Some(l) = &self.live {
                 l.window.set_visible(false);
@@ -699,9 +844,21 @@ impl<A: App> Host<A> {
         self.info.ui_ms = smooth(self.info.ui_ms, ui_ms);
 
         if let Some(renderer) = &mut live.renderer {
-            for u in self.ctx.uploads.drain(..) {
-                renderer.upload_image(u);
+            // What is gone again before it went to the GPU does not go.
+            if !self.ctx.removed_images.is_empty() {
+                self.ctx.uploads.retain(|u| !self.ctx.removed_images.contains(&u.id));
             }
+            // Many images at once, a page of covers, would hold up this frame. What does not fit
+            // goes in the next ones, and until then the image is not drawn.
+            let started = Instant::now();
+            let mut waiting = std::mem::take(&mut self.ctx.uploads).into_iter();
+            for u in waiting.by_ref() {
+                renderer.upload_image(u);
+                if started.elapsed() >= UPLOAD_BUDGET {
+                    break;
+                }
+            }
+            self.ctx.uploads = waiting.collect();
             for id in self.ctx.removed_images.drain(..) {
                 renderer.remove_image(id);
             }
@@ -787,7 +944,7 @@ impl<A: App> Host<A> {
             });
         }
         self.was_animating = self.ctx.wants_repaint();
-        self.redraw |= self.was_animating;
+        self.redraw |= self.was_animating || !self.ctx.uploads.is_empty();
         self.wake_at =
             self.ctx.repaint_deadline().map(|at| self.start + Duration::from_secs_f64(at.max(0.0)));
         self.sync_window_theme();
@@ -833,6 +990,7 @@ impl<A: App> Host<A> {
                 },
                 HostCommand::Hide => self.hide(el),
                 HostCommand::Show => {
+                    self.finish_gpu(el, true);
                     self.reopen(el);
                     if let Some(l) = &self.live {
                         l.window.set_visible(true);
@@ -938,6 +1096,8 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             HostEvent::Access(ev) => ev,
             HostEvent::Wake => {
                 self.redraw = true;
+                // The GPU set up meanwhile wakes it too.
+                self.finish_gpu(el, false);
                 self.app.woken(&mut self.ctx);
                 self.run_commands(el);
                 return;
@@ -960,14 +1120,30 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
     }
 
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.live.is_some() || self.parked.is_some() {
+        if self.live.is_some() || self.parked.is_some() || self.bare.is_some() {
             return;
         }
-        match self.create(el) {
-            Ok(l) => {
-                self.clipboard = Clipboard::new(el);
-                self.app.host_window(l.window.clone());
+        let proxy = self.proxy.clone();
+        self.ctx.set_waker(Waker(Arc::new(move || {
+            let _ = proxy.send_event(HostEvent::Wake);
+        })));
+        let opened = match self.options.gpu_delay.filter(|_| !self.options.visible) {
+            #[cfg(windows)]
+            Some(delay) => self.open_bare(el, delay).map(|b| {
+                let window = b.window.clone();
+                self.bare = Some(b);
+                window
+            }),
+            _ => self.create(el).map(|l| {
+                let window = l.window.clone();
                 self.live = Some(l);
+                window
+            }),
+        };
+        match opened {
+            Ok(window) => {
+                self.clipboard = Clipboard::new(el);
+                self.app.host_window(window);
                 self.app.setup(&mut self.ctx);
                 self.frame();
                 if let Some(l) = &self.live
@@ -986,8 +1162,22 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
+        if el.exiting() {
+            return;
+        }
+        if self.bare.as_ref().is_some_and(|b| b.window.id() == id) {
+            self.finish_gpu(el, false);
+            if self.bare.is_some() {
+                // Hidden still, and nothing drawn: only a close is for the app.
+                if matches!(ev, WindowEvent::CloseRequested) && self.app.close_requested(&mut self.ctx) {
+                    el.exit();
+                }
+                self.run_commands(el);
+                return;
+            }
+        }
         // The app has shut down, or this is the rest of a window that was destroyed to hide it.
-        if el.exiting() || self.live.as_ref().is_none_or(|l| l.window.id() != id) {
+        if self.live.as_ref().is_none_or(|l| l.window.id() != id) {
             return;
         }
         if let Some(l) = &mut self.live {
@@ -1117,13 +1307,14 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.run_commands(el);
+        self.finish_gpu(el, false);
         if el.exiting() {
             return;
         }
         let now = Instant::now();
         let hidden = match &self.live {
             Some(l) => l.window.is_minimized() == Some(true) || l.window.is_visible() == Some(false),
-            None => self.parked.is_some(),
+            None => self.parked.is_some() || self.bare.is_some(),
         };
         if !hidden {
             self.hidden_since = None;

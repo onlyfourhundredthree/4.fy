@@ -254,6 +254,8 @@ pub(crate) struct ImageUpload {
     pub w: u32,
     pub h: u32,
     pub rgba: Vec<u8>,
+    /// The smaller levels, if they were made elsewhere.
+    pub mips: Vec<Vec<u8>>,
     pub nv12: Option<std::sync::Arc<Vec<u8>>>,
 }
 
@@ -1355,9 +1357,17 @@ impl Context {
     /// channel, and returns its id. Draw it with [`Ui::image`](crate::Ui::image)
     /// or [`Painter::image`](crate::Painter::image).
     pub fn add_image(&mut self, width: u32, height: u32, rgba: Vec<u8>) -> ImageId {
+        self.add_image_with_mips(width, height, rgba, Vec::new())
+    }
+
+    /// Like [`Self::add_image`], with the smaller versions that keep a scaled down image smooth
+    /// already made, by [`mip_levels`](crate::mip_levels) on a thread of the app's own. Making
+    /// them is most of what an image costs the UI thread. Levels of another number or size are
+    /// made again.
+    pub fn add_image_with_mips(&mut self, width: u32, height: u32, rgba: Vec<u8>, mips: Vec<Vec<u8>>) -> ImageId {
         let id = ImageId(self.next_image);
         self.next_image += 1;
-        self.uploads.push(ImageUpload { id, w: width, h: height, rgba, nv12: None });
+        self.uploads.push(ImageUpload { id, w: width, h: height, rgba, mips, nv12: None });
         id
     }
 
@@ -1373,7 +1383,7 @@ impl Context {
             self.next_image += 1;
             ImageId(self.next_image - 1)
         });
-        self.uploads.push(ImageUpload { id, w: pitch, h: rows + rows/2, rgba: Vec::new(), nv12: Some(data) });
+        self.uploads.push(ImageUpload { id, w: pitch, h: rows + rows/2, rgba: Vec::new(), mips: Vec::new(), nv12: Some(data) });
         Some(id)
     }
 

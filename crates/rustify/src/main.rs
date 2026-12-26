@@ -815,6 +815,9 @@ fn run_app() -> Result<(), String> {
         Options {
             #[cfg(windows)]
             visible: !app.start_minimized,
+            // Started with Windows into the tray: the drivers of the GPU and its shader compiler,
+            // seconds of work, wait until the desktop is there. Opened before, it is all at once.
+            gpu_delay: Some(Duration::from_secs(15)),
             title: tr("Fourify").into(),
             app_id: APP_ID.into(),
             icon: Some(chrome::app_icon()),

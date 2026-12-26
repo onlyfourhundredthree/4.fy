@@ -37,6 +37,29 @@ const HALF_MIN: f32 = 64.0;
 /// Shape kind of the inside of glass drawn at half resolution.
 const HALF_SHAPE: u32 = 6;
 
+thread_local! {
+    /// Set on a thread that sets up the GPU of a window that waits hidden, see
+    /// [`Options::gpu_delay`](crate::Options::gpu_delay). The threads that compile shaders for it
+    /// lower their priority as well.
+    pub(crate) static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Lets the current thread run when most others do not want to.
+pub(crate) fn lower_priority() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+        }
+        const THREAD_PRIORITY_LOWEST: i32 = -2;
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        }
+    }
+}
+
 /// Device and queue, shared by all windows.
 pub struct Gpu {
     // Kept for as long as the device and its surfaces live.
@@ -988,16 +1011,21 @@ impl Renderer {
         // The shader compiler of DX12 takes seconds for the shapes and the two pipelines of glass,
         // and the window waits for them. Each is compiled on a thread of its own, the small ones
         // meanwhile here: as long as the slowest, not all of them.
+        let quiet = QUIET.with(std::cell::Cell::get);
         let (shape_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, stats_pipe) = std::thread::scope(|s| {
             let pipe = &pipe;
             let (shape_pl, glass_pl, shape_mod, glass_mod) = (&shape_pl, &glass_pl, &shape_mod, &glass_mod);
+            let quietly = move || if quiet { lower_priority() };
             let shape = s.spawn(move || {
+                quietly();
                 pipe("shape", shape_pl, shape_mod, ("vs", "fs"), TriangleStrip, SCENE_FORMAT, Some(premultiplied), &[])
             });
             let glass = s.spawn(move || {
+                quietly();
                 pipe("glass", glass_pl, glass_mod, ("vs", "fs"), TriangleStrip, SCENE_FORMAT, Some(premultiplied), &[])
             });
             let half = s.spawn(move || {
+                quietly();
                 pipe("glass half", glass_pl, glass_mod, ("vs_half", "fs_half"), TriangleStrip, HALF_FORMAT, None, &[])
             });
             let blur = pipe("blur", &blur_pl, &blur_mod, ("vs", "fs"), TriangleList, SCENE_FORMAT, None, &[]);
@@ -1190,7 +1218,7 @@ impl Renderer {
 
     pub(crate) fn upload_image(&mut self, u: crate::context::ImageUpload) {
         let Some(data) = u.nv12 else {
-            let id = self.add_image(u.w, u.h, &u.rgba);
+            let id = self.add_image_levels(u.w, u.h, &u.rgba, u.mips);
             debug_assert_eq!(id, u.id);
             return;
         };
@@ -1225,8 +1253,18 @@ impl Renderer {
 
     /// Upload an RGBA8 image (not premultiplied).
     pub fn add_image(&mut self, w: u32, h: u32, rgba: &[u8]) -> ImageId {
+        self.add_image_levels(w, h, rgba, Vec::new())
+    }
+
+    /// Like [`Self::add_image`], with the smaller levels as [`mip_levels`] makes them. Others
+    /// than those are made again here.
+    fn add_image_levels(&mut self, w: u32, h: u32, rgba: &[u8], mips: Vec<Vec<u8>>) -> ImageId {
         assert_eq!(rgba.len(), (w * h * 4) as usize, "image data does not match its size");
         let levels = 32 - w.max(h).max(1).leading_zeros();
+        let size = |m: u32| ((w >> m).max(1), (h >> m).max(1));
+        let given = mips.len() + 1 == levels as usize
+            && mips.iter().zip(1..).all(|(l, m)| l.len() == (size(m).0 * size(m).1 * 4) as usize);
+        let mips = if given { mips } else { mip_levels(rgba, w, h) };
         let t = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("image"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -1239,13 +1277,9 @@ impl Renderer {
         });
         self.write_texture(&t, 0, 0, 0, w, h, 4, rgba);
         // Smaller versions, so scaled down images stay smooth.
-        let (mut lw, mut lh) = (w, h);
-        let mut level: Vec<u8> = Vec::new();
-        for m in 1..levels {
-            let src: &[u8] = if m == 1 { rgba } else { &level };
-            let (nw, nh, next) = halve(src, lw, lh);
-            self.write_texture(&t, m, 0, 0, nw, nh, 4, &next);
-            (lw, lh, level) = (nw, nh, next);
+        for (level, m) in mips.iter().zip(1..) {
+            let (lw, lh) = size(m);
+            self.write_texture(&t, m, 0, 0, lw, lh, 4, level);
         }
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("image"),
@@ -2150,15 +2184,36 @@ impl Renderer {
     }
 }
 
+/// The smaller levels of an image of `width` by `height` RGBA pixels, each half as large as the one
+/// before, down to one pixel. They are what [`Context::add_image`](crate::Context::add_image)
+/// makes on the UI thread; made elsewhere, they go to
+/// [`Context::add_image_with_mips`](crate::Context::add_image_with_mips).
+pub fn mip_levels(rgba: &[u8], width: u32, height: u32) -> Vec<Vec<u8>> {
+    let levels = 32 - width.max(height).max(1).leading_zeros();
+    let (mut w, mut h) = (width, height);
+    let mut out: Vec<Vec<u8>> = Vec::with_capacity(levels.saturating_sub(1) as usize);
+    for _ in 1..levels {
+        let (nw, nh, next) = halve(out.last().map_or(rgba, Vec::as_slice), w, h);
+        (w, h) = (nw, nh);
+        out.push(next);
+    }
+    out
+}
+
 /// Box filtered half size image.
 fn halve(src: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
     let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
     let mut out = Vec::with_capacity((nw * nh * 4) as usize);
     let at = |x: u32, y: u32, c: u32| src[((y * w + x) * 4 + c) as usize] as u32;
     if w % 2 == 0 && h % 2 == 0 {
-        for (y, x) in (0..nh).flat_map(|y| (0..nw).map(move |x| (y * 2, x * 2))) {
-            for c in 0..4 {
-                out.push(((at(x, y, c) + at(x + 1, y, c) + at(x, y + 1, c) + at(x + 1, y + 1, c) + 2) / 4) as u8);
+        // Two rows at a time and two pixels of each, without an index to check per channel.
+        let row = w as usize * 4;
+        for rows in src.chunks_exact(row * 2) {
+            let (top, bottom) = rows.split_at(row);
+            for (t, b) in top.chunks_exact(8).zip(bottom.chunks_exact(8)) {
+                for c in 0..4 {
+                    out.push(((t[c] as u32 + t[c + 4] as u32 + b[c] as u32 + b[c + 4] as u32 + 2) / 4) as u8);
+                }
             }
         }
         return (nw, nh, out);
@@ -2286,6 +2341,39 @@ mod tests {
         let (w, h, px) = halve(&[0, 0, 0, 255, 200, 100, 50, 255], 2, 1);
         assert_eq!((w, h), (1, 1));
         assert_eq!(px, [100, 50, 25, 255]);
+    }
+
+    #[test]
+    fn halving_an_even_size_averages_each_four() {
+        let (w, h) = (6u32, 4u32);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| (i * 37 % 251) as u8).collect();
+        let at = |x: u32, y: u32, c: u32| src[((y * w + x) * 4 + c) as usize] as u32;
+        let mut want = Vec::new();
+        for y in (0..h).step_by(2) {
+            for x in (0..w).step_by(2) {
+                for c in 0..4 {
+                    want.push(((at(x, y, c) + at(x + 1, y, c) + at(x, y + 1, c) + at(x + 1, y + 1, c) + 2) / 4) as u8);
+                }
+            }
+        }
+        assert_eq!(halve(&src, w, h), (3, 2, want));
+    }
+
+    #[test]
+    fn levels_made_elsewhere_are_those_made_here() {
+        let (w, h) = (300u32, 200u32);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| (i % 256) as u8).collect();
+        let levels = mip_levels(&src, w, h);
+        let sizes: Vec<usize> = levels.iter().map(Vec::len).collect();
+        // 150x100, 75x50, 37x25, 18x12, 9x6, 4x3, 2x1, 1x1
+        assert_eq!(sizes, [150 * 100, 75 * 50, 37 * 25, 18 * 12, 9 * 6, 4 * 3, 2, 1].map(|n| n * 4));
+        let (mut lw, mut lh, mut level) = (w, h, src.clone());
+        for made in &levels {
+            (lw, lh, level) = halve(&level, lw, lh);
+            assert_eq!(&level, made);
+        }
+        assert_eq!((lw, lh), (1, 1));
+        assert!(mip_levels(&[1, 2, 3, 4], 1, 1).is_empty());
     }
 
     #[test]

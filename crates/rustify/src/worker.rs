@@ -29,7 +29,7 @@ pub enum Event {
     Page(Route, u64, Result<Arc<Page>, &'static str>),
     /// `Err(true)` if the server does not have the picture. The bool is true
     /// when the bytes came from a local/disk cache and should show without a fade.
-    Art(String, Result<(u32, u32, Vec<u8>, u32, Vec<u8>), bool>, bool),
+    Art(String, Result<Cover, bool>, bool),
     SearchMore(Route, SearchGroup, u64, Result<SearchData, &'static str>),
     History(Option<Vec<RecentItem>>),
     Changed(Result<Option<String>, &'static str>),
@@ -309,29 +309,8 @@ impl Jobs {
                 let data = data?;
                 let img = image::load_from_memory(&data).ok()?;
                 drop(data);
-                let avg = img.thumbnail_exact(1, 1).to_rgb8().get_pixel(0, 0).0;
-                let mut backdrop = img.thumbnail_exact(80, 80).blur(3.2).to_rgba8().into_raw();
-                // Lift dark covers and preserve the original hue under the contrast scrim.
-                for px in backdrop.chunks_exact_mut(4) {
-                    let l = (px[0] as f32 + px[1] as f32 + px[2] as f32) / 3.;
-                    for c in &mut px[..3] {
-                        *c = (l * 1.12 + (*c as f32 - l) * 1.62).clamp(0., 255.) as u8
-                    }
-                }
                 // The big player at a scale of 2. Larger originals only cost memory.
-                let most = if full { 1280 } else { COVER_PX };
-                let img = if img.width().max(img.height()) > most {
-                    img.resize(most, most, image::imageops::FilterType::Lanczos3)
-                } else {
-                    img
-                };
-                Some((
-                    img.width(),
-                    img.height(),
-                    img.into_rgba8().into_raw(),
-                    u32::from_be_bytes([0, avg[0], avg[1], avg[2]]),
-                    backdrop,
-                ))
+                Some(prepare_cover(img, if full { 1280 } else { COVER_PX }))
             })
             .await
             .ok()
@@ -821,8 +800,107 @@ fn download_error(e: &SpotifyError) -> String {
     }
 }
 
+/// A decoded cover made ready for the GPU: no larger than `most` pixels, with its color, the blurred
+/// backdrop and the smaller levels of both. All the UI thread does with it is copy it.
+fn prepare_cover(img: image::DynamicImage, most: u32) -> Cover {
+    let small = resized(&img, 80, 80, fast_image_resize::FilterType::Bilinear);
+    // From the small one: summing the pixels of a large picture of 16 bits overflows.
+    let avg = small.thumbnail_exact(1, 1).to_rgb8().get_pixel(0, 0).0;
+    let mut backdrop = small.blur(3.2).to_rgba8().into_raw();
+    // Lift dark covers and preserve the original hue under the contrast scrim.
+    for px in backdrop.chunks_exact_mut(4) {
+        let l = (px[0] as f32 + px[1] as f32 + px[2] as f32) / 3.;
+        for c in &mut px[..3] {
+            *c = (l * 1.12 + (*c as f32 - l) * 1.62).clamp(0., 255.) as u8
+        }
+    }
+    let img = if img.width().max(img.height()) > most {
+        let (w, h) = fitted(img.width(), img.height(), most);
+        resized(&img, w, h, fast_image_resize::FilterType::Lanczos3)
+    } else {
+        img
+    };
+    let (w, h) = (img.width(), img.height());
+    let rgba = img.into_rgba8().into_raw();
+    Cover {
+        mips: rust_glass::mip_levels(&rgba, w, h),
+        backdrop_mips: rust_glass::mip_levels(&backdrop, 80, 80),
+        w,
+        h,
+        rgba,
+        avg: u32::from_be_bytes([0, avg[0], avg[1], avg[2]]),
+        backdrop,
+    }
+}
+
+/// The size that fits `w` by `h` in a square of `most`, as `DynamicImage::resize` makes it.
+fn fitted(w: u32, h: u32, most: u32) -> (u32, u32) {
+    let ratio = (most as f64 / w as f64).min(most as f64 / h as f64);
+    let side = |n: u32| ((n as f64 * ratio).round() as u32).max(1);
+    (side(w), side(h))
+}
+
+/// `img` at `w` by `h` pixels. fast_image_resize does it with the vector units of the processor,
+/// ten times as fast as `image` for a 640 pixel cover; the formats it does not take go to `image`.
+fn resized(img: &image::DynamicImage, w: u32, h: u32, filter: fast_image_resize::FilterType) -> image::DynamicImage {
+    use fast_image_resize::{IntoImageView, PixelType, ResizeAlg, ResizeOptions, Resizer, images::Image};
+    use image::DynamicImage as D;
+    let fast = img.pixel_type().filter(|t| matches!(t, PixelType::U8 | PixelType::U8x2 | PixelType::U8x3 | PixelType::U8x4)).and_then(|kind| {
+        let mut out = Image::new(w, h, kind);
+        Resizer::new().resize(img, &mut out, &ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter))).ok()?;
+        let raw = out.into_vec();
+        match kind {
+            PixelType::U8 => image::GrayImage::from_raw(w, h, raw).map(D::ImageLuma8),
+            PixelType::U8x2 => image::GrayAlphaImage::from_raw(w, h, raw).map(D::ImageLumaA8),
+            PixelType::U8x3 => image::RgbImage::from_raw(w, h, raw).map(D::ImageRgb8),
+            _ => image::RgbaImage::from_raw(w, h, raw).map(D::ImageRgba8),
+        }
+    });
+    fast.unwrap_or_else(|| {
+        let filter = match filter {
+            fast_image_resize::FilterType::Lanczos3 => image::imageops::FilterType::Lanczos3,
+            _ => image::imageops::FilterType::Triangle,
+        };
+        img.resize_exact(w, h, filter)
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cover_comes_ready_for_the_gpu() {
+        let colors = |w: u32, h: u32| image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / w) as u8, (y * 255 / h) as u8, 160]));
+        let cover = prepare_cover(image::DynamicImage::ImageRgb8(colors(640, 640)), COVER_PX);
+        assert_eq!((cover.w, cover.h, cover.rgba.len()), (512, 512, 512 * 512 * 4));
+        assert_eq!(cover.mips, rust_glass::mip_levels(&cover.rgba, 512, 512), "the levels the UI thread would make");
+        assert_eq!(cover.mips.len(), 9);
+        assert_eq!((cover.backdrop.len(), cover.backdrop_mips.len()), (80 * 80 * 4, 6));
+        let [_, r, g, b] = cover.avg.to_be_bytes();
+        assert!(r.abs_diff(127) < 4 && g.abs_diff(127) < 4 && b == 160, "{r} {g} {b}");
+        // Wide pictures keep their aspect; the gradient survives Lanczos.
+        let wide = prepare_cover(image::DynamicImage::ImageRgb8(colors(1000, 500)), COVER_PX);
+        assert_eq!((wide.w, wide.h), (512, 256));
+        let at = |x: usize| wide.rgba[(128 * 512 + x) * 4];
+        assert!(at(10) < at(250) && at(250) < at(500));
+        // Smaller ones stay as they are, grey ones and those with alpha too.
+        let small = prepare_cover(image::DynamicImage::ImageLuma8(image::GrayImage::new(64, 64)), COVER_PX);
+        assert_eq!((small.w, small.h, small.mips.len()), (64, 64, 6));
+        let clear = prepare_cover(image::DynamicImage::ImageRgba8(image::RgbaImage::new(700, 300)), COVER_PX);
+        assert_eq!((clear.w, clear.h), (512, 219));
+        let deep = prepare_cover(image::DynamicImage::ImageRgb16(image::ImageBuffer::new(900, 900)), COVER_PX);
+        assert_eq!((deep.w, deep.h), (512, 512));
+    }
+
+    #[test]
+    fn covers_are_fitted_as_image_fits_them() {
+        for (w, h) in [(640, 640), (1000, 500), (700, 300), (333, 1000), (513, 512), (1280, 800)] {
+            let want = image::DynamicImage::new_rgb8(w, h).resize(512, 512, image::imageops::FilterType::Nearest);
+            assert_eq!(fitted(w, h, 512), (want.width(), want.height()), "{w}x{h}");
+        }
+    }
+
     /// Spotify sends covers of some playlists as WebP.
     #[test]
     fn covers_come_in_three_formats() {

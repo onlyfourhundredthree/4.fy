@@ -63,6 +63,7 @@ pub use app::{App, FrameInfo, FrameStats, FrameTimes, Options, Quality, WindowIc
 pub use color::Color;
 pub use context::{Context, Id, Order, Response, Sense, Waker};
 pub use geometry::{Rect, Vec2, rect, vec2};
+pub use gpu::mip_levels;
 pub use icon::Icon;
 pub use material::{Corner, Glass, GlassShape, Material};
 pub use paint::{ImageId, Painter};

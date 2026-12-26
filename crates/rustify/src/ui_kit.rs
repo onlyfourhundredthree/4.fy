@@ -1270,6 +1270,8 @@ struct ImageEntry {
 // Base RGBA surfaces, before GPU mipmaps, which add a third. Keep the memory
 // cache small; older covers reload quickly from the on-disk cover cache, and
 // what is on screen is never trimmed.
+/// What the covers may take on the GPU, as [`gpu_bytes`] counts it. The memory of the GPU is as
+/// much memory of the process to Windows, which keeps room to put it aside.
 const ART_BUDGET: usize = 32 * 1024 * 1024;
 const MAX_ART_IMAGES: usize = 64;
 const MAX_PENDING_ART: usize = 16;
@@ -1279,6 +1281,34 @@ pub const COVER_PX: u32 = 512;
 
 /// Image, when it appeared, its aspect, and what it comes in over with its aspect.
 pub type Picture = (ImageId, f64, f32, Option<(ImageId, f32)>);
+
+/// A picture made ready for the GPU off the UI thread.
+pub struct Cover {
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+    /// The smaller levels of `rgba` from [`rust_glass::mip_levels`]. The UI thread makes those
+    /// that are missing.
+    pub mips: Vec<Vec<u8>>,
+    /// Average color as 0xRRGGBB.
+    pub avg: u32,
+    /// The blurred square behind the player, and its smaller levels.
+    pub backdrop: Vec<u8>,
+    pub backdrop_mips: Vec<Vec<u8>>,
+}
+impl From<(u32, u32, Vec<u8>, u32, Vec<u8>)> for Cover {
+    fn from((w, h, rgba, avg, backdrop): (u32, u32, Vec<u8>, u32, Vec<u8>)) -> Self {
+        Self { w, h, rgba, mips: Vec::new(), avg, backdrop, backdrop_mips: Vec::new() }
+    }
+}
+
+/// About what a picture of `w` by `h` pixels takes on the GPU: with the smaller levels that keep
+/// it smooth, and rows of 256 bytes at least, as Direct3D lays them out. That is 1.3 to 2.4 times
+/// its pixels, as measured on an RTX 4060; the 80 pixels of a backdrop take 59 KB, not 25.
+fn gpu_bytes(w: u32, h: u32) -> usize {
+    let levels = 32 - w.max(h).max(1).leading_zeros();
+    (0..levels).map(|m| ((w >> m).max(1) as usize * 4).next_multiple_of(256) * (h >> m).max(1) as usize).sum()
+}
 /// Covers fade in within one second divided by this.
 const COVER_FADE: f64 = 5.5;
 /// How long one file of a cover takes to replace another.
@@ -1478,24 +1508,26 @@ impl Art {
             }
         }
     }
+    /// A picture whose smaller levels the UI thread makes, for tests.
+    #[cfg(test)]
     pub fn insert(
         &mut self,
         ctx: &mut Context,
         u: String,
         data: Result<(u32, u32, Vec<u8>, u32, Vec<u8>), bool>,
     ) {
-        self.insert_with(ctx, u, data, false);
+        self.insert_with(ctx, u, data.map(Cover::from), false);
     }
 
     pub fn insert_with(
         &mut self,
         ctx: &mut Context,
         u: String,
-        data: Result<(u32, u32, Vec<u8>, u32, Vec<u8>), bool>,
+        data: Result<Cover, bool>,
         cached: bool,
     ) {
         self.pending.remove(&u);
-        let (w, h, bytes, avg, backdrop) = match data {
+        let Cover { w, h, rgba: bytes, mips, avg, backdrop, backdrop_mips } = match data {
             Ok(data) => data,
             Err(gone) => {
                 self.full.remove(&u);
@@ -1505,13 +1537,14 @@ impl Art {
             }
         };
         // Nothing there is blurred, and one pixel stands in for the backdrop.
-        let backdrop = if css::spotify() { vec![0; 4] } else { backdrop };
-        let size = bytes.len() + backdrop.len();
+        let (backdrop, backdrop_mips) = if css::spotify() { (vec![0; 4], Vec::new()) } else { (backdrop, backdrop_mips) };
+        let edge = (backdrop.len() as f32 / 4.).sqrt() as u32;
+        let size = gpu_bytes(w, h) + gpu_bytes(edge, edge);
         self.failed.remove(&u);
         if let Some(e) = self.images.get_mut(&u) {
             // The same picture in full. Its backdrop may be the wallpaper right now, and stays.
             if size > e.bytes {
-                let full = ctx.add_image(w, h, bytes);
+                let full = ctx.add_image_with_mips(w, h, bytes, mips);
                 if let Some(id) = e.before.replace(std::mem::replace(&mut e.id, full)) {
                     ctx.remove_image(id)
                 }
@@ -1534,14 +1567,13 @@ impl Art {
             ctx.time
         };
         let light = brightest(&backdrop);
-        let edge = (backdrop.len() as f32 / 4.).sqrt() as u32;
         self.bytes += size;
         self.images.insert(
             u,
             ImageEntry {
                 bytes: size,
-                blur: ctx.add_image(edge, edge, backdrop),
-                id: ctx.add_image(w, h, bytes),
+                blur: ctx.add_image_with_mips(edge, edge, backdrop, backdrop_mips),
+                id: ctx.add_image_with_mips(w, h, bytes, mips),
                 before: None,
                 avg,
                 born,
@@ -1993,7 +2025,7 @@ mod tests {
     #[test]
     fn cached_or_reloaded_artwork_does_not_fade_from_placeholder() {
         let (mut ctx, mut art) = (Context::new(), Art::default());
-        art.insert_with(&mut ctx, "disk".into(), Ok(pixels()), true);
+        art.insert_with(&mut ctx, "disk".into(), Ok(pixels().into()), true);
         assert_eq!(art.images["disk"].born, f64::NEG_INFINITY);
         art.insert(&mut ctx, "net".into(), Ok(pixels()));
         assert!(art.images["net"].born.is_finite());
@@ -2115,7 +2147,7 @@ mod tests {
         art.trim(&mut ctx);
         let (id, born, _, under) = art.picture(&ctx, &jobs, &set, side, quality).unwrap();
         assert_eq!((id, born, under, art.images[&url].before), (large, f64::NEG_INFINITY, None, None));
-        assert_eq!((art.images.len(), art.bytes), (1, 16 * 16 * 4 + 80 * 80 * 4));
+        assert_eq!((art.images.len(), art.bytes), (1, gpu_bytes(16, 16) + gpu_bytes(80, 80)));
         // Shown large while the small one was still on its way: asked for again once that is there.
         let mut art = Art::default();
         assert!(art.picture(&ctx, &jobs, &set, 200., quality).is_none() && art.picture(&ctx, &jobs, &set, side, quality).is_none());
@@ -2128,6 +2160,17 @@ mod tests {
         ctx.time += 61.;
         art.picture(&ctx, &jobs, &set, side, quality);
         assert_eq!(art.pending, HashSet::from([url]));
+    }
+
+    #[test]
+    fn the_budget_counts_what_the_gpu_takes() {
+        // As an RTX 4060 placed them: the backdrop, a cover of the default size and a full one.
+        for (side, measured) in [(80, 60_416), (512, 1_399_808), (640, 2_354_176)] {
+            let counted = gpu_bytes(side, side) as f64;
+            assert!((counted / measured as f64 - 1.).abs() < 0.1, "{side}: {counted} counted, {measured} measured");
+        }
+        assert_eq!(gpu_bytes(1, 1), 256);
+        assert!(gpu_bytes(80, 80) > 2 * 80 * 80 * 4, "a backdrop takes twice its pixels");
     }
 
     #[test]
@@ -2146,7 +2189,7 @@ mod tests {
         art.trim(&mut ctx);
         assert_eq!(art.images.len(), 2);
         assert!(!art.images.contains_key("old"));
-        assert_eq!(art.bytes, (4 + 80 * 80 * 4) * 2);
+        assert_eq!(art.bytes, (gpu_bytes(1, 1) + gpu_bytes(80, 80)) * 2);
         art.clear(&mut ctx);
         assert_eq!(art.bytes, 0);
         assert!(art.images.is_empty() && art.wall.is_none());
