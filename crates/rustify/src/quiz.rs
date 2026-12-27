@@ -1,5 +1,7 @@
-//! The song quiz: ten rounds, each with ten seconds of a song and four names to choose from. The
-//! sooner the right one is picked, the more points it brings.
+//! The song quiz: ten rounds, each with ten seconds of a song and four answers to choose from. The
+//! sooner the right one is picked, the more points it brings. A game asks one thing of its songs,
+//! its [`Mode`]: their names, who sings them, the year they came out, or the word missing from a
+//! line of their lyrics.
 //!
 //! [`Quiz`] is the game alone. It hears the time, what the player says of the short play and the
 //! answers, and says what has to happen: play a song, stop it, pause what played before and let it
@@ -35,6 +37,191 @@ const PANEL: f32 = 214.;
 /// The colors of a right and of a wrong answer.
 pub(crate) const RIGHT: Color = Color::hex(0x3ddc84);
 pub(crate) const WRONG: Color = Color::hex(0xff5c6c);
+/// The songs with lyrics a game needs at least: fewer songs have lyrics that suit.
+const LEAST_LYRICS: usize = 5;
+/// The artists a game of guessing them needs at least, one for each choice.
+pub(crate) const LEAST_ARTISTS: usize = 4;
+/// Of how many songs the release years are looked up at most, and how many are enough.
+const TRY_YEARS: usize = 50;
+const WANT_YEARS: usize = 40;
+/// The same for lyrics, which fewer songs have: enough for a game and a few over.
+const TRY_LYRICS: usize = 40;
+const WANT_LYRICS: usize = 14;
+/// Where the missing word of a line of lyrics goes.
+pub const BLANK: &str = "_____";
+/// The lead up to a line stops this long before it, so that nothing of it is heard.
+pub(crate) const LINE_GAP_MS: u64 = 300;
+
+/// What the rounds of a game ask of their songs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Its name.
+    #[default]
+    Song,
+    /// Who sings it.
+    Artist,
+    /// The year it came out.
+    Year,
+    /// The word missing from a line of its lyrics, which it plays up to.
+    Lyrics,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 4] = [Mode::Song, Mode::Artist, Mode::Year, Mode::Lyrics];
+    /// The songs a game of it needs at least.
+    pub fn least(self) -> usize {
+        if self == Mode::Lyrics {
+            LEAST_LYRICS
+        } else {
+            MIN_SONGS
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Song => tr("Guess the song"),
+            Mode::Artist => tr("Guess the artist"),
+            Mode::Year => tr("Which year?"),
+            Mode::Lyrics => tr("Finish the lyric"),
+        }
+    }
+    /// What is picked, in a few words.
+    fn line(self) -> &'static str {
+        match self {
+            Mode::Song => tr("Pick its name out of four"),
+            Mode::Artist => tr("Pick who sings it"),
+            Mode::Year => tr("Pick the year it came out"),
+            Mode::Lyrics => tr("Pick the missing word"),
+        }
+    }
+    /// How a game goes.
+    fn about(self) -> &'static str {
+        match self {
+            Mode::Song => tr("Hear 10 seconds of a song and pick its name out of four. The sooner you answer, the more points you get."),
+            Mode::Artist => tr("Hear 10 seconds of a song and pick who sings it out of four. The sooner you answer, the more points you get."),
+            Mode::Year => tr("Hear 10 seconds of a song and pick the year it came out. The sooner you answer, the more points you get."),
+            Mode::Lyrics => tr("Hear a song up to a line of its lyrics and pick the word missing from it. The sooner you answer, the more points you get."),
+        }
+    }
+    /// What a round asks.
+    pub fn prompt(self) -> &'static str {
+        match self {
+            Mode::Song => tr("Which song is this?"),
+            Mode::Artist => tr("Who sings this?"),
+            Mode::Year => tr("Which year is it from?"),
+            Mode::Lyrics => tr("Which word is missing?"),
+        }
+    }
+    fn icon(self) -> Icon {
+        match self {
+            Mode::Song => Icon::Music,
+            Mode::Artist => Icon::Mic,
+            Mode::Year => Icon::Calendar,
+            Mode::Lyrics => Icon::Lyrics,
+        }
+    }
+    /// Whether its songs need more than their names: what is looked up of them.
+    fn looks_up(self) -> bool {
+        matches!(self, Mode::Year | Mode::Lyrics)
+    }
+}
+
+/// What is known of songs beyond their names, for the questions that need more.
+#[derive(Clone, Debug, Default)]
+pub struct Facts {
+    /// The year each song came out, by its URI.
+    pub years: HashMap<String, u16>,
+    /// Lyrics with a line to complete, by URI.
+    pub lyrics: HashMap<String, Arc<lyrics::Lyrics>>,
+    /// The year it is: no year to choose from is later. None where it is 0.
+    pub this_year: u16,
+}
+
+/// What is looked up of a song.
+pub enum Fact {
+    Year(u16),
+    Lyrics(Arc<lyrics::Lyrics>),
+}
+
+/// The songs of a game, what its rounds ask of them, and what is known of them for that.
+#[derive(Clone, Debug, Default)]
+pub struct Deck {
+    pub mode: Mode,
+    pub songs: Vec<Track>,
+    pub facts: Facts,
+}
+
+impl From<Vec<Track>> for Deck {
+    fn from(songs: Vec<Track>) -> Self {
+        Self { songs, ..Default::default() }
+    }
+}
+
+impl Deck {
+    /// Only the songs a round can ask of.
+    pub fn askable(mut self) -> Self {
+        let (mode, facts) = (self.mode, &self.facts);
+        self.songs.retain(|t| can_ask(mode, t, facts));
+        self
+    }
+    /// Whether there are enough of them for a game.
+    pub fn enough(&self) -> bool {
+        self.songs.len() >= self.mode.least() && (self.mode != Mode::Artist || artist_count(&self.songs) >= LEAST_ARTISTS)
+    }
+}
+
+/// Whether a round of `mode` can ask of `t`.
+fn can_ask(mode: Mode, t: &Track, facts: &Facts) -> bool {
+    match mode {
+        Mode::Song => true,
+        Mode::Artist => !first_artist(t).is_empty(),
+        Mode::Year => facts.years.contains_key(&t.uri),
+        Mode::Lyrics => facts.lyrics.contains_key(&t.uri),
+    }
+}
+
+/// How many of `songs` a round of `mode` can ask of, of those others in a Jam can play too where
+/// `shared`.
+pub(crate) fn askable_count(mode: Mode, songs: &[Track], facts: &Facts, shared: bool) -> usize {
+    songs.iter().filter(|t| (!shared || jam::shareable(&t.uri)) && can_ask(mode, t, facts)).count()
+}
+
+/// The first artist of a song, whom a round of guessing artists names.
+fn first_artist(t: &Track) -> String {
+    let named = t.artists.first().map(|a| a.name.trim()).filter(|n| !n.is_empty());
+    named.unwrap_or_else(|| t.artist_names.split(", ").next().unwrap_or("").trim()).to_owned()
+}
+
+/// The first artists of `songs`, each once.
+pub(crate) fn artist_count(songs: &[Track]) -> usize {
+    songs.iter().map(|t| first_artist(t).to_lowercase()).filter(|a| !a.is_empty()).collect::<HashSet<_>>().len()
+}
+
+/// What a round shows of its song beside the clock, and plays with the answer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Clue {
+    /// The song, where its name is no secret.
+    pub title: String,
+    pub artists: String,
+    /// A line of its lyrics with [`BLANK`] where the missing word goes.
+    pub line: String,
+    /// Where that line is sung, which plays with the answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sung: Option<u64>,
+}
+
+/// What a round asks: four answers and the right one, what goes with them, and where its song
+/// plays and how long.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    /// Each with what goes under it.
+    pub names: Vec<(String, String)>,
+    pub right: usize,
+    pub clue: Option<Clue>,
+    pub start: Start,
+    pub for_ms: u64,
+}
 
 /// Random numbers for the choice of songs: SplitMix64, which is plenty for a game.
 #[derive(Clone, Debug)]
@@ -116,7 +303,7 @@ pub enum Action {
     PauseMain,
     /// Let it go on again.
     ResumeMain,
-    SaveBest { kind: Kind, score: u32 },
+    SaveBest { kind: Kind, mode: Mode, score: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,8 +321,8 @@ pub enum Stage {
 #[derive(Clone, Debug)]
 pub struct Round {
     pub song: usize,
-    /// Four songs of the pool. One of them is `song`.
-    pub choices: [usize; 4],
+    /// What it asks of the song, and the four answers.
+    pub question: Question,
     snippet: Option<u64>,
     /// When it was asked to play.
     asked: u64,
@@ -150,7 +337,7 @@ pub struct Round {
 }
 impl Round {
     pub fn right(&self) -> bool {
-        self.picked.is_some_and(|c| self.choices[c] == self.song)
+        self.picked == Some(self.question.right)
     }
 }
 
@@ -163,7 +350,10 @@ pub fn points(took: u64) -> u32 {
 /// A game of guessing songs. All times are in ms of the same clock.
 pub struct Quiz {
     pub kind: Kind,
+    pub mode: Mode,
+    /// The songs its rounds can ask of.
     pool: Vec<Track>,
+    facts: Facts,
     rng: Rng,
     /// Songs that were asked, or could not play.
     used: Vec<bool>,
@@ -189,17 +379,21 @@ pub struct Quiz {
     pub record: bool,
 }
 impl Quiz {
-    /// A game with the songs of `pool`, which begins at once. Nothing for fewer than
-    /// [`MIN_SONGS`].
-    pub fn new(kind: Kind, pool: Vec<Track>, seed: u64, now: u64, main_playing: bool, best: u32) -> Option<(Self, Vec<Action>)> {
-        if pool.len() < MIN_SONGS {
+    /// A game with the songs of `deck` that its rounds can ask of, which begins at once. Nothing
+    /// for fewer than [`Mode::least`] of them.
+    pub fn new(kind: Kind, deck: impl Into<Deck>, seed: u64, now: u64, main_playing: bool, best: u32) -> Option<(Self, Vec<Action>)> {
+        let deck = deck.into().askable();
+        if !deck.enough() {
             return None;
         }
+        let Deck { mode, songs: pool, facts } = deck;
         let mut quiz = Self {
             kind,
+            mode,
             rounds: ROUNDS.min(pool.len()),
             used: vec![false; pool.len()],
             pool,
+            facts,
             rng: Rng::new(seed),
             done: Vec::new(),
             round: None,
@@ -264,11 +458,12 @@ impl Quiz {
     }
     /// The choice `n` of the four was picked.
     pub fn answer(&mut self, now: u64, n: usize) -> Vec<Action> {
+        let mut out = Vec::new();
         // Before the song sounds there is nothing to know it by.
         if self.stage == Stage::Question && n < 4 && self.round.as_ref().is_some_and(|r| r.heard.is_some()) {
-            self.reveal(now, Some(n))
+            self.reveal(now, Some(n), &mut out)
         }
-        Vec::new()
+        out
     }
     /// On to the next round from an answer, before it goes on by itself.
     pub fn next(&mut self, now: u64) -> Vec<Action> {
@@ -291,18 +486,21 @@ impl Quiz {
         (!free.is_empty()).then(|| free[self.rng.below(free.len())])
     }
     fn begin(&mut self, now: u64, out: &mut Vec<Action>) {
-        let Some(song) = self.next.take().or_else(|| self.pick()) else {
-            return self.finish(now, out);
+        // A song there is nothing to ask of gives way to another.
+        let (song, question) = loop {
+            let Some(song) = self.next.take().or_else(|| self.pick()) else {
+                return self.finish(now, out);
+            };
+            self.used[song] = true;
+            if let Some(q) = ask(self.mode, &self.pool, &self.facts, song, &mut self.rng) {
+                break (song, q);
+            }
         };
-        self.used[song] = true;
-        let Some(choices) = choices(&self.pool, song, &mut self.rng) else {
-            return self.finish(now, out);
-        };
-        let start = start_point(self.pool[song].duration_ms, &mut self.rng);
-        self.round = Some(Round { song, choices, snippet: None, asked: now, heard: None, sounding: false, picked: None, took: 0, points: 0 });
+        let (start, for_ms) = (question.start, question.for_ms);
+        self.round = Some(Round { song, question, snippet: None, asked: now, heard: None, sounding: false, picked: None, took: 0, points: 0 });
         self.stage = Stage::Question;
         self.stage_at = now;
-        out.push(Action::Play { song, start, for_ms: SNIPPET_MS });
+        out.push(Action::Play { song, start, for_ms });
         // A song that is not on this computer yet has to come whole before it can play from the
         // middle. The next one does while this one plays.
         if self.done.len() + 1 < self.rounds {
@@ -335,10 +533,10 @@ impl Quiz {
         }
         let late = self.round.as_ref().and_then(|r| r.heard).is_some_and(|h| now >= h + ANSWER_MS);
         if late {
-            self.reveal(now, None)
+            self.reveal(now, None, out)
         }
     }
-    fn reveal(&mut self, now: u64, picked: Option<usize>) {
+    fn reveal(&mut self, now: u64, picked: Option<usize>, out: &mut Vec<Action>) {
         let Some(r) = self.round.as_mut() else { return };
         r.picked = picked;
         r.took = match (picked, r.heard) {
@@ -348,7 +546,11 @@ impl Quiz {
         r.points = if r.right() { points(r.took) } else { 0 };
         self.score += r.points;
         self.correct += u32::from(r.right());
-        // The song plays on while the answer is on screen.
+        // The song plays on while the answer is on screen, and a line of lyrics is sung with it.
+        if let Some(at) = r.question.clue.as_ref().and_then(|c| c.sung) {
+            out.push(Action::Stop);
+            out.push(Action::Play { song: r.song, start: Start::Ms(at), for_ms: REVEAL_MS + 1_000 })
+        }
         self.stage = Stage::Reveal;
         self.stage_at = now
     }
@@ -387,7 +589,7 @@ impl Quiz {
         self.stage_at = now;
         if self.score > self.best {
             self.record = true;
-            out.push(Action::SaveBest { kind: self.kind, score: self.score })
+            out.push(Action::SaveBest { kind: self.kind, mode: self.mode, score: self.score })
         }
         self.hand_back(out)
     }
@@ -516,25 +718,321 @@ pub fn start_point(duration_ms: u64, rng: &mut Rng) -> Start {
     }
 }
 
-/// The best scores, one for each kind of songs.
+/// `v` in an order of chance.
+fn shuffle<T>(v: &mut [T], rng: &mut Rng) {
+    for i in (1..v.len()).rev() {
+        v.swap(i, rng.below(i + 1))
+    }
+}
+
+/// The question of a round about song `song` of `songs`, as `mode` asks it. Nothing where there
+/// is nothing to ask of it, or not enough to choose from.
+pub fn ask(mode: Mode, songs: &[Track], facts: &Facts, song: usize, rng: &mut Rng) -> Option<Question> {
+    let t = songs.get(song)?;
+    let bare = |names: Vec<String>| names.into_iter().map(|n| (n, String::new())).collect();
+    match mode {
+        Mode::Song => {
+            let c = choices(songs, song, rng)?;
+            let start = start_point(t.duration_ms, rng);
+            let names = c.iter().map(|&i| (songs[i].title.clone(), artists(&songs[i]))).collect();
+            Some(Question { names, right: c.iter().position(|&i| i == song)?, clue: None, start, for_ms: SNIPPET_MS })
+        }
+        Mode::Artist => {
+            let (names, right) = artist_choices(songs, song, rng)?;
+            let start = start_point(t.duration_ms, rng);
+            Some(Question { names: bare(names), right, clue: None, start, for_ms: SNIPPET_MS })
+        }
+        Mode::Year => {
+            let year = *facts.years.get(&t.uri)?;
+            let others: Vec<u16> = songs.iter().filter(|s| s.uri != t.uri).filter_map(|s| facts.years.get(&s.uri).copied()).collect();
+            let (years, right) = year_choices(year, &others, facts.this_year, rng)?;
+            let start = start_point(t.duration_ms, rng);
+            let clue = Clue { title: t.title.clone(), artists: artists(t), ..Default::default() };
+            Some(Question { names: bare(years.iter().map(u16::to_string).collect()), right, clue: Some(clue), start, for_ms: SNIPPET_MS })
+        }
+        Mode::Lyrics => {
+            let b = blank(facts.lyrics.get(&t.uri)?, rng)?;
+            let right = rng.below(4);
+            let mut names = b.others;
+            names.insert(right, b.word);
+            // Up to the line, and not a word of it.
+            let from = b.at.saturating_sub(SNIPPET_MS);
+            let clue = Clue { title: t.title.clone(), artists: artists(t), line: b.line, sung: Some(b.at) };
+            Some(Question { names: bare(names), right, clue: Some(clue), start: Start::Ms(from), for_ms: b.at - LINE_GAP_MS - from })
+        }
+    }
+}
+
+/// The first artist of `song` and three others of `songs`, none of whom sings on it, in an order
+/// of chance, and where the first one went.
+pub fn artist_choices(songs: &[Track], song: usize, rng: &mut Rng) -> Option<(Vec<String>, usize)> {
+    let t = songs.get(song)?;
+    let first = first_artist(t);
+    if first.is_empty() {
+        return None;
+    }
+    // Everyone who sings on it, so that none of them is a wrong answer.
+    let mut own: Vec<String> = t.artists.iter().map(|a| a.name.trim().to_lowercase()).collect();
+    own.extend(t.artist_names.split(", ").map(|n| n.trim().to_lowercase()));
+    own.push(first.to_lowercase());
+    let mut others: Vec<usize> = (0..songs.len()).filter(|&i| i != song).collect();
+    shuffle(&mut others, rng);
+    let mut picked: Vec<String> = Vec::with_capacity(4);
+    for i in others {
+        let name = first_artist(&songs[i]);
+        let low = name.to_lowercase();
+        if !name.is_empty() && !own.contains(&low) && !picked.iter().any(|p| p.to_lowercase() == low) {
+            picked.push(name);
+            if picked.len() == 3 {
+                break;
+            }
+        }
+    }
+    if picked.len() < 3 {
+        return None;
+    }
+    let right = rng.below(4);
+    picked.insert(right, first);
+    Some((picked, right))
+}
+
+/// `year` and three others to choose from, in their order, and where `year` is among them. Two
+/// of the others at most are years of `others`, the songs beside it; the rest are around it. No
+/// two are next to each other, and none is after `latest`, the year it is.
+pub fn year_choices(year: u16, others: &[u16], latest: u16, rng: &mut Rng) -> Option<([u16; 4], usize)> {
+    let latest = if latest == 0 { u16::MAX } else { latest.max(year) };
+    let apart = |picked: &[u16], y: u16| picked.iter().all(|&p| p.abs_diff(y) >= 2);
+    let mut picked = vec![year];
+    let mut theirs: Vec<u16> = others.iter().copied().filter(|y| y.abs_diff(year) <= 20).collect();
+    theirs.sort_unstable();
+    theirs.dedup();
+    shuffle(&mut theirs, rng);
+    for y in theirs {
+        if picked.len() >= 3 {
+            break;
+        }
+        if y <= latest && apart(&picked, y) {
+            picked.push(y)
+        }
+    }
+    for _ in 0..64 {
+        if picked.len() == 4 {
+            break;
+        }
+        let off = 2 + rng.below(9) as u16;
+        let y = if rng.below(2) == 0 { year.checked_sub(off) } else { year.checked_add(off) };
+        if let Some(y) = y.filter(|&y| (1900..=latest).contains(&y) && apart(&picked, y)) {
+            picked.push(y)
+        }
+    }
+    if picked.len() < 4 {
+        return None;
+    }
+    picked.sort_unstable();
+    let right = picked.iter().position(|&y| y == year)?;
+    Some(([picked[0], picked[1], picked[2], picked[3]], right))
+}
+
+/// A line of lyrics to complete.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blank {
+    /// The line with [`BLANK`] in place of the word.
+    pub line: String,
+    /// The word as the four write it, small, and three other words of the song.
+    pub word: String,
+    pub others: Vec<String>,
+    /// When the line is sung.
+    pub at: u64,
+}
+
+/// The words of a line that can be left out of it, each with where it begins: letters alone,
+/// four of them at least, without the quotes, commas and brackets around them.
+fn words(line: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut from = None;
+    for (i, c) in line.char_indices().chain(std::iter::once((line.len(), ' '))) {
+        if !c.is_whitespace() {
+            from = from.or(Some(i));
+            continue;
+        }
+        let Some(s) = from.take() else { continue };
+        let token = &line[s..i];
+        let core = token.trim_matches(|c: char| !c.is_alphanumeric());
+        if core.chars().count() >= 4 && core.chars().all(char::is_alphabetic) {
+            let lead = token.len() - token.trim_start_matches(|c: char| !c.is_alphanumeric()).len();
+            out.push((s + lead, core))
+        }
+    }
+    out
+}
+
+/// A line as lines are told apart: small, its words alone.
+fn plain_line(line: &str) -> String {
+    line.split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether the lines of these lyrics say when they are sung, and read from left to right.
+fn timed(l: &lyrics::Lyrics) -> bool {
+    !l.is_rtl
+        && l.sync_type != "UNSYNCED"
+        && l.lines.iter().any(|x| x.start_ms > 0)
+        && l.lines.windows(2).all(|w| w[0].start_ms <= w[1].start_ms)
+}
+
+/// A line of `l` to complete and a word to leave out of it, by chance, with three other words of
+/// the song to choose from. The line has a few words and is sung a while into the song, and the
+/// word is not sung in the ten seconds before it. No other word makes another line of the song.
+pub fn blank(l: &lyrics::Lyrics, rng: &mut Rng) -> Option<Blank> {
+    if !timed(l) {
+        return None;
+    }
+    let lines = &l.lines;
+    let small = |x: &lyrics::LyricLine| words(&x.words).into_iter().map(|(_, w)| w.to_lowercase()).collect::<Vec<_>>();
+    let mut vocabulary: Vec<String> = lines.iter().flat_map(small).collect();
+    vocabulary.sort_unstable();
+    vocabulary.dedup();
+    let known: HashSet<String> = lines.iter().map(|x| plain_line(&x.words)).collect();
+    let mut asks: Vec<(usize, usize, &str)> = Vec::new();
+    for (i, x) in lines.iter().enumerate() {
+        let n = x.words.split_whitespace().count();
+        if !(3..=14).contains(&n) || x.words.chars().count() > 80 || x.words.contains('_') || x.start_ms < 4_000 {
+            continue;
+        }
+        let from = x.start_ms.saturating_sub(SNIPPET_MS);
+        let heard: Vec<String> = (0..i).filter(|&j| lines[j + 1].start_ms > from).flat_map(|j| small(&lines[j])).collect();
+        // A word the line says twice would be there to read.
+        let here = small(x);
+        let once = |w: &str| here.iter().filter(|h| **h == w).count() == 1;
+        asks.extend(words(&x.words).into_iter().filter(|(_, w)| !heard.contains(&w.to_lowercase()) && once(&w.to_lowercase())).map(|(at, w)| (i, at, w)));
+    }
+    shuffle(&mut asks, rng);
+    for (i, at, w) in asks {
+        let x = &lines[i];
+        let low = w.to_lowercase();
+        let here = small(x);
+        let (before, after) = (&x.words[..at], &x.words[at + w.len()..]);
+        let mut others: Vec<&String> = vocabulary
+            .iter()
+            .filter(|v| **v != low && !here.contains(v))
+            // A word that makes another line of the song would be right too.
+            .filter(|v| !known.contains(&plain_line(&format!("{before}{v}{after}"))))
+            .collect();
+        if others.len() < 3 {
+            continue;
+        }
+        shuffle(&mut others, rng);
+        // Those about as long first, so that the length tells nothing.
+        let len = low.chars().count();
+        others.sort_by_key(|v| v.chars().count().abs_diff(len) > 2);
+        return Some(Blank { line: format!("{before}{BLANK}{after}"), word: low, others: others.into_iter().take(3).cloned().collect(), at: x.start_ms });
+    }
+    None
+}
+
+/// Whether these lyrics have a line to complete.
+pub fn blankable(l: &lyrics::Lyrics) -> bool {
+    blank(l, &mut Rng::new(0)).is_some()
+}
+
+/// The year the album of a track came out, as `getTrack` says it.
+fn year_of(v: &serde_json::Value) -> Option<u16> {
+    let date = v.pointer("/data/trackUnion/albumOfTrack/date")?;
+    let year = date.get("year").and_then(serde_json::Value::as_u64).or_else(|| date.get("isoString")?.as_str()?.get(..4)?.parse().ok())?;
+    u16::try_from(year).ok().filter(|y| (1900..=2100).contains(y))
+}
+
+/// The year it is here.
+fn this_year() -> u16 {
+    u16::try_from(model::civil_from_days(stats::today()).0).unwrap_or(0)
+}
+
+/// What `mode` looks up of a song.
+async fn fact(mode: Mode, api: &ApiClient, pf: &Pathfinder, uri: &str) -> Option<Fact> {
+    match mode {
+        Mode::Year => year_of(&pf.get_track(uri).await.ok()?).map(Fact::Year),
+        Mode::Lyrics => {
+            let l = lyrics::load_lyrics(api, uri).await.ok()?;
+            blankable(&l).then(|| Fact::Lyrics(Arc::new(l)))
+        }
+        Mode::Song | Mode::Artist => None,
+    }
+}
+
+impl Jobs {
+    /// Looks up what `mode` asks of the songs of `uris`, a few at a time, until `need` of them can
+    /// be asked of or all of them were looked up. Each comes back as it is found, or as nothing.
+    /// It stops when what comes back is no longer wanted.
+    pub fn quiz_facts(&self, mode: Mode, uris: Vec<String>, need: usize) -> tokio::sync::mpsc::UnboundedReceiver<(String, Option<Fact>)> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let api = self.api.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(api.clone());
+            let mut left = uris.into_iter();
+            let mut asks = tokio::task::JoinSet::new();
+            let mut found = 0;
+            loop {
+                while asks.len() < 4 && !tx.is_closed() {
+                    let Some(uri) = left.next() else { break };
+                    let (api, pf) = (api.clone(), pf.clone());
+                    asks.spawn(async move {
+                        let got = tokio::time::timeout(Duration::from_secs(15), fact(mode, &api, &pf, &uri)).await.ok().flatten();
+                        (uri, got)
+                    });
+                }
+                // The rest are let go with the set.
+                let Some(done) = asks.join_next().await else { return };
+                let Ok((uri, got)) = done else { continue };
+                found += usize::from(got.is_some());
+                if tx.send((uri, got)).is_err() || found >= need {
+                    return;
+                }
+            }
+        });
+        rx
+    }
+}
+
+/// The best scores, one for each kind of songs and each question. Those of guessing songs are
+/// where they were before the other questions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Best {
     pub history: u32,
     pub list: u32,
+    pub artist: Pair,
+    pub year: Pair,
+    pub lyrics: Pair,
+}
+/// The best scores of a question, for each kind of songs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pair {
+    pub history: u32,
+    pub list: u32,
 }
 impl Best {
-    pub fn of(&self, kind: Kind) -> u32 {
+    fn slot(&mut self, kind: Kind, mode: Mode) -> &mut u32 {
+        let (history, list) = match mode {
+            Mode::Song => (&mut self.history, &mut self.list),
+            Mode::Artist => (&mut self.artist.history, &mut self.artist.list),
+            Mode::Year => (&mut self.year.history, &mut self.year.list),
+            Mode::Lyrics => (&mut self.lyrics.history, &mut self.lyrics.list),
+        };
         match kind {
-            Kind::History => self.history,
-            Kind::List => self.list,
+            Kind::History => history,
+            Kind::List => list,
         }
     }
-    pub fn set(&mut self, kind: Kind, score: u32) {
-        let best = match kind {
-            Kind::History => &mut self.history,
-            Kind::List => &mut self.list,
-        };
+    pub fn of(&self, kind: Kind, mode: Mode) -> u32 {
+        let mut b = *self;
+        *b.slot(kind, mode)
+    }
+    pub fn set(&mut self, kind: Kind, mode: Mode, score: u32) {
+        let best = self.slot(kind, mode);
         *best = (*best).max(score)
     }
 }
@@ -596,6 +1094,15 @@ pub mod snippet {
 #[derive(Default)]
 pub struct Board {
     pub kind: Kind,
+    /// What the rounds ask.
+    pub mode: Mode,
+    /// What was looked up of songs for the questions that need more than their names. It stays
+    /// while Fourify is open.
+    pub(crate) facts: Facts,
+    /// Songs looked up for a question while the page is open, found or not.
+    tried: HashMap<Mode, HashSet<String>>,
+    /// The looking up that goes on: of which songs, for which question, and what comes back.
+    finding: Option<(Kind, Mode, tokio::sync::mpsc::UnboundedReceiver<(String, Option<Fact>)>)>,
     /// The URI and the name of the list the quiz was opened from.
     list: Option<(String, String)>,
     /// The top songs, once they are read.
@@ -625,6 +1132,46 @@ impl Board {
     pub(crate) fn list_name(&self) -> Option<String> {
         self.list.as_ref().map(|(_, name)| name.clone())
     }
+    /// The songs of `kind` for a game of `mode`, with what is known of them.
+    pub(crate) fn deck(&self, kind: Kind, mode: Mode) -> Option<Deck> {
+        let songs = self.songs_of(kind)?.to_vec();
+        let mut facts = Facts { this_year: this_year(), ..Default::default() };
+        for t in &songs {
+            if let Some(&y) = self.facts.years.get(&t.uri) {
+                facts.years.insert(t.uri.clone(), y);
+            }
+            if let Some(l) = self.facts.lyrics.get(&t.uri) {
+                facts.lyrics.insert(t.uri.clone(), l.clone());
+            }
+        }
+        Some(Deck { mode, songs, facts })
+    }
+    /// Takes in what the looking up found so far.
+    fn take_found(&mut self) {
+        let Some((_, mode, rx)) = self.finding.as_mut() else { return };
+        let mode = *mode;
+        let mut over = false;
+        loop {
+            match rx.try_recv() {
+                Ok((uri, got)) => {
+                    match got {
+                        Some(Fact::Year(y)) => drop(self.facts.years.insert(uri.clone(), y)),
+                        Some(Fact::Lyrics(l)) => drop(self.facts.lyrics.insert(uri.clone(), l)),
+                        None => {}
+                    }
+                    self.tried.entry(mode).or_default().insert(uri);
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    over = true;
+                    break;
+                }
+            }
+        }
+        if over {
+            self.finding = None
+        }
+    }
 }
 
 /// Whether the songs of a choice are there.
@@ -632,11 +1179,16 @@ impl Board {
 enum Ready {
     Loading,
     Failed,
+    /// Their release years or lyrics are being looked up.
+    Finding,
+    /// This many can be asked of.
     Songs(usize),
+    /// They are by this few artists, too few to guess them.
+    Artists(usize),
 }
 impl Ready {
-    fn enough(self) -> bool {
-        matches!(self, Self::Songs(n) if n >= MIN_SONGS)
+    fn enough(self, mode: Mode) -> bool {
+        matches!(self, Self::Songs(n) if n >= mode.least())
     }
 }
 /// A choice of songs on the first screen.
@@ -645,11 +1197,15 @@ struct Source {
     icon: Icon,
     title: String,
     ready: Ready,
+    /// The question its line speaks of: guessing songs for those not chosen, whose release years
+    /// or lyrics are not looked up.
+    asks: Mode,
     best: u32,
 }
 /// What was pressed.
 enum Input {
     Choose(Kind),
+    Ask(Mode),
     Start,
     /// A game with everyone in the Jam.
     StartJam,
@@ -691,12 +1247,13 @@ impl Desk {
             game_screen(ui, game, now, &mut covers)
         } else {
             let sources = self.quiz_sources(live);
-            if sources.iter().any(|s| s.ready == Ready::Loading) {
+            if sources.iter().any(|s| matches!(s.ready, Ready::Loading | Ready::Finding)) {
                 ui.ctx.request_repaint_after(Duration::from_millis(80))
             }
-            let chosen = if sources.iter().any(|s| s.kind == self.v.quiz.kind) { self.v.quiz.kind } else { Kind::History };
-            let lobby = self.party_lobby(chosen);
-            start_screen(ui, &sources, chosen, lobby.as_ref())
+            let chosen = self.quiz_chosen();
+            let mode = self.v.quiz.mode;
+            let lobby = self.party_lobby(chosen, mode);
+            start_screen(ui, &sources, chosen, mode, lobby.as_ref())
         };
         for (a, art) in covers {
             self.cover(ui, a, &art, false, Icon::Music)
@@ -754,11 +1311,14 @@ impl Desk {
             self.history_back()
         }
     }
-    /// The page is left: the game ends, and what it found is read again next time.
+    /// The page is left: the game ends, and what it found is read again next time. Songs whose
+    /// release years or lyrics did not come may come then.
     pub fn quiz_left(&mut self) {
         self.quiz_end();
         let b = &mut self.v.quiz;
         (b.history, b.asked, b.songs) = (None, None, None);
+        b.tried.clear();
+        b.finding = None
     }
     /// The window is hidden or became the mini player, where the game cannot be seen.
     pub fn quiz_away(&mut self) {
@@ -785,6 +1345,7 @@ impl Desk {
     fn quiz_input(&mut self, input: Input, now: u64) {
         match input {
             Input::Choose(kind) => self.v.quiz.kind = kind,
+            Input::Ask(mode) => self.v.quiz.mode = mode,
             Input::Start => self.quiz_start(now),
             Input::StartJam => self.party_start(),
             Input::Answer(n) => {
@@ -804,16 +1365,13 @@ impl Desk {
         }
     }
     fn quiz_start(&mut self, now: u64) {
-        let kind = self.v.quiz.game.as_ref().map_or(self.v.quiz.kind, |g| g.kind);
+        let (kind, mode) = self.v.quiz.game.as_ref().map_or((self.v.quiz.kind, self.v.quiz.mode), |g| (g.kind, g.mode));
         self.quiz_end();
-        let songs = match kind {
-            Kind::History => self.v.quiz.history.clone(),
-            Kind::List => self.v.quiz.songs.as_ref().map(|(_, s)| s.clone()),
-        };
-        let best = self.quiz_best().of(kind);
+        let deck = self.v.quiz.deck(kind, mode).unwrap_or_default();
+        let best = self.quiz_best().of(kind, mode);
         // What the game before let go on may not play yet.
         let playing = self.audio.is_playing() || self.v.quiz.resumed.is_some_and(|at| at.elapsed() < Duration::from_secs(3));
-        if let Some((game, actions)) = Quiz::new(kind, songs.unwrap_or_default(), seed(), now, playing, best) {
+        if let Some((game, actions)) = Quiz::new(kind, deck, seed(), now, playing, best) {
             self.v.quiz.game = Some(game);
             self.quiz_run(actions)
         }
@@ -837,9 +1395,9 @@ impl Desk {
                 Action::Stop => snippet::stop(self),
                 Action::PauseMain => self.quiz_hold(true),
                 Action::ResumeMain => self.quiz_hold(false),
-                Action::SaveBest { kind, score } => {
+                Action::SaveBest { kind, mode, score } => {
                     let mut best = self.quiz_best();
-                    best.set(kind, score);
+                    best.set(kind, mode, score);
                     self.v.quiz.best = Some(best);
                     store_best(&best_path(), &best)
                 }
@@ -880,14 +1438,66 @@ impl Desk {
             b.asked = Some(rx)
         }
         let history = b.history.as_ref().map_or(Ready::Loading, |s| Ready::Songs(s.len()));
+        b.take_found();
+        let (mode, chosen) = (self.v.quiz.mode, self.quiz_chosen());
         let best = self.quiz_best();
-        let mut out = vec![Source { kind: Kind::History, icon: Icon::Chart, title: tr("Your top songs of the last 3 months").into(), ready: history, best: best.history }];
+        let asks = |kind: Kind| if mode.looks_up() && kind != chosen { Mode::Song } else { mode };
+        let ready = self.quiz_ready(Kind::History, history, chosen == Kind::History, live);
+        let mut out = vec![Source { kind: Kind::History, icon: Icon::Chart, title: tr("Your top songs of the last 3 months").into(), ready, asks: asks(Kind::History), best: best.of(Kind::History, mode) }];
         if let Some((uri, name)) = self.v.quiz.list.clone() {
-            let ready = self.quiz_list(&uri, live);
+            let songs = self.quiz_list(&uri, live);
+            let ready = self.quiz_ready(Kind::List, songs, chosen == Kind::List, live);
             let icon = if uri == LIKED { Icon::Heart } else { Icon::Music };
-            out.push(Source { kind: Kind::List, icon, title: name, ready, best: best.list })
+            out.push(Source { kind: Kind::List, icon, title: name, ready, asks: asks(Kind::List), best: best.of(Kind::List, mode) })
         }
         out
+    }
+    /// The kind of songs chosen: the top songs, where there is no list.
+    fn quiz_chosen(&self) -> Kind {
+        if self.v.quiz.list.is_some() {
+            self.v.quiz.kind
+        } else {
+            Kind::History
+        }
+    }
+    /// How far the songs of `kind`, which are as far as `songs` says, are for a game of the
+    /// question chosen. Release years and lyrics are looked up for the chosen songs alone, and
+    /// only while the page is open.
+    fn quiz_ready(&mut self, kind: Kind, songs: Ready, chosen: bool, live: bool) -> Ready {
+        let Ready::Songs(all) = songs else { return songs };
+        let b = &self.v.quiz;
+        let mode = b.mode;
+        let Some(list) = b.songs_of(kind) else { return songs };
+        let count = askable_count(mode, list, &b.facts, false);
+        if mode == Mode::Artist && all >= MIN_SONGS && artist_count(list) < LEAST_ARTISTS {
+            return Ready::Artists(artist_count(list));
+        }
+        if !mode.looks_up() {
+            return Ready::Songs(count);
+        }
+        if !chosen {
+            return Ready::Songs(all);
+        }
+        if b.finding.as_ref().is_some_and(|(k, m, _)| *k == kind && *m == mode) {
+            return Ready::Finding;
+        }
+        let (most, want) = if mode == Mode::Year { (TRY_YEARS, WANT_YEARS) } else { (TRY_LYRICS, WANT_LYRICS) };
+        let tried = b.tried.get(&mode);
+        let looked = |t: &Track| tried.is_some_and(|s| s.contains(&t.uri));
+        let known = |t: &Track| can_ask(mode, t, &b.facts);
+        let done = list.iter().filter(|t| looked(t)).count();
+        // Release years and lyrics come from Spotify, for its own songs.
+        let mut left: Vec<String> = list.iter().filter(|t| t.uri.starts_with("spotify:track:") && !looked(t) && !known(t)).map(|t| t.uri.clone()).collect();
+        if count >= want || left.is_empty() || done >= most {
+            return Ready::Songs(count);
+        }
+        if live {
+            shuffle(&mut left, &mut Rng::new(seed()));
+            left.truncate(most - done);
+            let rx = self.jobs.quiz_facts(mode, left, want - count);
+            self.v.quiz.finding = Some((kind, mode, rx));
+        }
+        Ready::Finding
     }
     /// The songs of the list the quiz was opened from, out of the page of that list.
     fn quiz_list(&mut self, uri: &str, live: bool) -> Ready {
@@ -924,10 +1534,33 @@ fn seconds(ms: u64) -> String {
 
 /// The choice of songs, and the way to begin: alone, or in a Jam this app hosts with the guests
 /// of `lobby` who can play along.
-fn start_screen(ui: &mut Ui, sources: &[Source], chosen: Kind, lobby: Option<&jam_quiz::Lobby>) -> Option<Input> {
+fn start_screen(ui: &mut Ui, sources: &[Source], chosen: Kind, mode: Mode, lobby: Option<&jam_quiz::Lobby>) -> Option<Input> {
     let mut input = None;
-    para(ui, tr("Hear 10 seconds of a song and pick its name out of four. The sooner you answer, the more points you get."));
+    para(ui, mode.about());
     ui.space(28.);
+    section_title(ui, tr("Choose the question"));
+    ui.space(10.);
+    let w = ui.available_width();
+    let cols = if w >= 960. { 4 } else if w >= 420. { 2 } else { 1 };
+    for (n, b) in cells(ui, Mode::ALL.len(), cols, vec2(12., 12.), 72.) {
+        let m = Mode::ALL[n];
+        let (r, h) = hit(ui, ("quiz-mode", m), b, m.name());
+        let on = ui.ctx.animate_bool(r.id.with("on"), m == mode, Tuning::SNAP).clamp(0., 1.);
+        surface(ui, b, 16., h * 0.6);
+        if on > 0.01 {
+            ui.painter().stroke(b, 16., 2., accent_color().fade(on))
+        }
+        let mid = vec2(b.left() + 34., b.center().y);
+        ui.painter().fill(Rect::from_center_size(mid, vec2(40., 40.)), Corner::Capsule, accent_color().fade(0.16 + 0.1 * on));
+        ui.painter().icon(mid, 19., m.icon(), accent_color());
+        let (x, w) = (64., b.width() - 64. - 14.);
+        text(ui, sub(b, x, 15., w, 22.), m.name(), 15., Weight::Semibold, WHITE);
+        text(ui, sub(b, x, 37., w, 20.), m.line(), 12.5, Weight::Regular, MUTED);
+        if r.clicked() {
+            input = Some(Input::Ask(m))
+        }
+    }
+    ui.space(22.);
     section_title(ui, tr("Choose the songs"));
     ui.space(10.);
     let cols = if ui.available_width() < 600. { 1 } else { 2 };
@@ -944,16 +1577,23 @@ fn start_screen(ui: &mut Ui, sources: &[Source], chosen: Kind, lobby: Option<&ja
         ui.painter().icon(mid, 23., s.icon, accent_color());
         let (x, w) = (84., b.width() - 84. - 52.);
         text(ui, sub(b, x, 18., w, 24.), &s.title, 16., Weight::Semibold, WHITE);
+        let needs = |pattern: &str, least: usize, n: usize| tf(pattern, &[("least", &least.to_string()), ("count", &n.to_string())]);
         let (detail, color) = match s.ready {
             Ready::Loading => (tr("Loading…").to_owned(), MUTED),
+            Ready::Finding if s.asks == Mode::Year => (tr("Getting release years…").to_owned(), MUTED),
+            Ready::Finding => (tr("Finding lyrics…").to_owned(), MUTED),
             Ready::Failed => (tr("Couldn't load the songs").to_owned(), WRONG),
-            Ready::Songs(n) if n >= MIN_SONGS => (i18n::tn("{count} song", "{count} songs", n as u64), MUTED),
+            Ready::Artists(n) => (needs("Needs songs by {least} artists, this has {count}", LEAST_ARTISTS, n), PINK),
+            Ready::Songs(n) if n >= s.asks.least() && s.asks == Mode::Lyrics => (i18n::tn("{count} song with lyrics", "{count} songs with lyrics", n as u64), MUTED),
+            Ready::Songs(n) if n >= s.asks.least() => (i18n::tn("{count} song", "{count} songs", n as u64), MUTED),
             Ready::Songs(n) => {
-                let pattern = match s.kind {
-                    Kind::History => "Needs {least} songs, you've heard {count}",
-                    Kind::List => "Needs {least} songs that can play, this has {count}",
+                let pattern = match (s.asks, s.kind) {
+                    (Mode::Year, _) => "Needs {least} songs with a known year, this has {count}",
+                    (Mode::Lyrics, _) => "Needs {least} songs with lyrics, this has {count}",
+                    (_, Kind::History) => "Needs {least} songs, you've heard {count}",
+                    (_, Kind::List) => "Needs {least} songs that can play, this has {count}",
                 };
-                (tf(pattern, &[("least", &MIN_SONGS.to_string()), ("count", &n.to_string())]), PINK)
+                (needs(pattern, s.asks.least(), n), PINK)
             }
         };
         text(ui, sub(b, x, 44., w, 20.), &detail, 13.5, Weight::Regular, color);
@@ -971,7 +1611,7 @@ fn start_screen(ui: &mut Ui, sources: &[Source], chosen: Kind, lobby: Option<&ja
         }
     }
     ui.space(22.);
-    let ready = sources.iter().find(|s| s.kind == chosen).is_some_and(|s| s.ready.enough());
+    let ready = sources.iter().find(|s| s.kind == chosen).is_some_and(|s| s.ready.enough(mode));
     let a = row(ui, 44.);
     let w = button_width(ui, tr("Start"), 15., 64., 140.);
     let opacity = ui.opacity;
@@ -985,7 +1625,7 @@ fn start_screen(ui: &mut Ui, sources: &[Source], chosen: Kind, lobby: Option<&ja
     }
     if let Some(lobby) = lobby {
         let names = |n: &[String]| n.join(", ");
-        let shared = lobby.songs >= MIN_SONGS;
+        let shared = lobby.songs >= mode.least();
         if !lobby.players.is_empty() {
             // Beside the other where there is room for both, under it where there is not.
             let label = tr("Play with everyone in the Jam");
@@ -1012,7 +1652,7 @@ fn start_screen(ui: &mut Ui, sources: &[Source], chosen: Kind, lobby: Option<&ja
             if ready && !shared {
                 ui.space(4.);
                 let a = row(ui, 20.);
-                let said = tf("Needs {least} songs others can play too, this has {count}", &[("least", &MIN_SONGS.to_string()), ("count", &lobby.songs.to_string())]);
+                let said = tf("Needs {least} songs others can play too, this has {count}", &[("least", &mode.least().to_string()), ("count", &lobby.songs.to_string())]);
                 text(ui, a, &said, 13.5, Weight::Regular, PINK);
             }
         } else {
@@ -1034,10 +1674,10 @@ fn start_screen(ui: &mut Ui, sources: &[Source], chosen: Kind, lobby: Option<&ja
 #[cfg(test)]
 pub(crate) fn start_shot(ui: &mut Ui, lobby: &jam_quiz::Lobby) {
     let sources = vec![
-        Source { kind: Kind::History, icon: Icon::Chart, title: tr("Your top songs of the last 3 months").into(), ready: Ready::Songs(46), best: 6_420 },
-        Source { kind: Kind::List, icon: Icon::Music, title: "Late Night Drive".into(), ready: Ready::Songs(31), best: 0 },
+        Source { kind: Kind::History, icon: Icon::Chart, title: tr("Your top songs of the last 3 months").into(), ready: Ready::Songs(46), asks: Mode::Song, best: 6_420 },
+        Source { kind: Kind::List, icon: Icon::Music, title: "Late Night Drive".into(), ready: Ready::Songs(31), asks: Mode::Song, best: 0 },
     ];
-    start_screen(ui, &sources, Kind::List, Some(lobby));
+    start_screen(ui, &sources, Kind::List, Mode::Song, Some(lobby));
 }
 
 /// A round, the end, or the word that the songs did not play.
@@ -1052,7 +1692,7 @@ fn game_screen(ui: &mut Ui, game: &Quiz, now: u64, covers: &mut Vec<(Rect, Image
             if game.stage == Stage::Question {
                 let clock = match r.heard {
                     None => Clock::Wait(tr("Getting the song ready…")),
-                    Some(heard) => Clock::Run { end: heard + ANSWER_MS, sounding: r.sounding, failed: false, prompt: tr("Which song is this?") },
+                    Some(heard) => Clock::Run { end: heard + ANSWER_MS, sounding: r.sounding, failed: false, prompt: game.mode.prompt() },
                 };
                 question(ui, clock, now)
             } else {
@@ -1064,13 +1704,18 @@ fn game_screen(ui: &mut Ui, game: &Quiz, now: u64, covers: &mut Vec<(Rect, Image
                 }
             }
             ui.space(16.);
-            let names: Vec<(String, String)> = r.choices.iter().map(|&c| (game.song(c).title.clone(), artists(game.song(c)))).collect();
+            let q = &r.question;
+            if let Some(c) = &q.clue {
+                let filled = (game.stage == Stage::Reveal).then(|| q.names[q.right].0.as_str());
+                clue_card(ui, c, filled);
+                ui.space(16.);
+            }
             let pick = match (game.stage, r.heard) {
-                (Stage::Reveal, _) => Pick::Shown { right: r.choices.iter().position(|&c| c == r.song).unwrap_or(0), picked: r.picked },
+                (Stage::Reveal, _) => Pick::Shown { right: q.right, picked: r.picked },
                 (_, None) => Pick::Closed,
                 _ => Pick::Open,
             };
-            if let Some(n) = choice_grid(ui, game.number(), &names, pick) {
+            if let Some(n) = choice_grid(ui, game.number(), &q.names, pick) {
                 input = Some(Input::Answer(n))
             }
             ui.space(16.);
@@ -1261,14 +1906,81 @@ pub(crate) fn choice_grid(ui: &mut Ui, key: usize, names: &[(String, String)], p
         center(ui, badge, &(i + 1).to_string(), 15., Weight::Bold, WHITE);
         let x = 66.;
         let w = b.width() - x - if mark.is_some_and(|(_, i)| i.is_some()) { 50. } else { 18. };
-        text(ui, sub(b, x, 15., w, 24.), title, 16.5, Weight::Semibold, WHITE);
-        text(ui, sub(b, x, 40., w, 20.), by, 13.5, Weight::Regular, MUTED);
+        // An artist, a year or a word alone is in the middle.
+        if by.is_empty() {
+            text(ui, sub(b, x, 0., w, b.height()), title, 18., Weight::Semibold, WHITE);
+        } else {
+            text(ui, sub(b, x, 15., w, 24.), title, 16.5, Weight::Semibold, WHITE);
+            text(ui, sub(b, x, 40., w, 20.), by, 13.5, Weight::Regular, MUTED);
+        }
         if let Some((c, Some(i))) = mark {
             ui.painter().icon(vec2(b.right() - 28., b.center().y), 20., i, c)
         }
         ui.opacity = opacity
     }
     out
+}
+
+/// What a round shows of its song: its name, or a line of its lyrics with the missing word, which
+/// is `filled` in once the answer is out.
+pub(crate) fn clue_card(ui: &mut Ui, c: &Clue, filled: Option<&str>) {
+    let lyric = !c.line.is_empty();
+    let a = row(ui, if lyric { 104. } else { 70. });
+    surface(ui, a, 18., 0.);
+    let w = a.width() - 48.;
+    if !lyric {
+        text(ui, sub(a, 24., 12., w, 26.), &c.title, 18., Weight::Bold, WHITE);
+        text(ui, sub(a, 24., 38., w, 20.), &c.artists, 14., Weight::Regular, MUTED);
+        return;
+    }
+    let by = if c.artists.is_empty() { c.title.clone() } else { format!("{} · {}", c.title, c.artists) };
+    ui.painter().icon(vec2(a.left() + 32., a.top() + 27.), 15., Icon::Lyrics, muted_color());
+    text(ui, sub(a, 48., 15., w - 24., 24.), &by, 13.5, Weight::Medium, MUTED);
+    lyric_line(ui, sub(a, 24., 52., w, 36.), &c.line, filled);
+}
+
+/// A line of lyrics with its gap, as large as fits.
+fn lyric_line(ui: &mut Ui, a: Rect, line: &str, filled: Option<&str>) {
+    let (before, after) = line.split_once(BLANK).unwrap_or((line, ""));
+    // The first word of a line begins with a capital.
+    let word = filled.map(|w| {
+        if before.chars().any(char::is_alphanumeric) {
+            w.to_owned()
+        } else {
+            let mut cs = w.chars();
+            cs.next().map(|f| f.to_uppercase().chain(cs).collect()).unwrap_or_default()
+        }
+    });
+    let widths = |ui: &mut Ui, size: f32| {
+        let gap = match &word {
+            Some(w) => ui.ctx.measure(w, size, Weight::Bold).x + 16.,
+            None => 84. * size / 22.,
+        };
+        (ui.ctx.measure(before, size, Weight::Semibold).x, gap, ui.ctx.measure(after, size, Weight::Semibold).x)
+    };
+    let mut size = 22.;
+    let mut w = widths(ui, size);
+    while size > 14. && w.0 + w.1 + w.2 > a.width() {
+        size -= 1.;
+        w = widths(ui, size)
+    }
+    let (bw, gw, aw) = w;
+    let mut x = ((a.width() - bw - gw - aw) * 0.5).max(0.);
+    text(ui, sub(a, x, 0., bw + 1., a.height()), before, size, Weight::Semibold, WHITE);
+    x += bw;
+    let gap = sub(a, x + 3., 2., gw - 6., a.height() - 4.);
+    match &word {
+        Some(w) => {
+            ui.painter().fill(gap, 8., RIGHT.fade(0.16));
+            center(ui, gap, w, size, Weight::Bold, RIGHT)
+        }
+        None => {
+            ui.painter().fill(gap, 8., accent_color().fade(0.14));
+            ui.painter().fill(sub(gap, 8., gap.height() - 6., gap.width() - 16., 3.), Corner::Capsule, accent_color())
+        }
+    }
+    x += gw;
+    text(ui, sub(a, x, 0., (a.width() - x).max(0.), a.height()), after, size, Weight::Semibold, WHITE)
 }
 
 /// The score, the way to play again, and every song with its answer.
@@ -1372,7 +2084,7 @@ fn gave_up(ui: &mut Ui) -> Option<Input> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
 
@@ -1408,7 +2120,11 @@ mod tests {
     /// Which of the four is right.
     fn right_choice(q: &Quiz) -> usize {
         let r = q.round.as_ref().unwrap();
-        r.choices.iter().position(|&c| c == r.song).unwrap()
+        // Of a game of guessing songs, the right one is the song of the round.
+        if q.mode == Mode::Song {
+            assert_eq!(r.question.names[r.question.right].0, q.song(r.song).title);
+        }
+        r.question.right
     }
     /// Plays the rounds that are left the way `answer` says, from `now` on, with play ids from
     /// `id`. Gives every action and the time after.
@@ -1674,7 +2390,7 @@ mod tests {
         // Eight right answers 2 s after the song began: 100 + 900 * 13 / 15.
         assert_eq!(q.score, 8 * 880);
         assert!(q.record);
-        assert!(all.contains(&Action::SaveBest { kind: Kind::History, score: 8 * 880 }));
+        assert!(all.contains(&Action::SaveBest { kind: Kind::History, mode: Mode::Song, score: 8 * 880 }));
         assert_eq!(all.iter().filter(|a| **a == Action::ResumeMain).count(), 1);
         assert_eq!(q.wait(), None);
         // Nothing more happens.
@@ -1723,17 +2439,21 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(load_best(&path), Best::default());
         let mut best = Best::default();
-        best.set(Kind::History, 4_200);
-        best.set(Kind::List, 900);
-        best.set(Kind::List, 300);
+        best.set(Kind::History, Mode::Song, 4_200);
+        best.set(Kind::List, Mode::Song, 900);
+        best.set(Kind::List, Mode::Song, 300);
+        best.set(Kind::List, Mode::Lyrics, 2_500);
         store_best(&path, &best);
         saving::flush();
-        assert_eq!(load_best(&path), Best { history: 4_200, list: 900 });
-        assert_eq!(load_best(&path).of(Kind::List), 900);
+        assert_eq!(load_best(&path), Best { history: 4_200, list: 900, lyrics: Pair { history: 0, list: 2_500 }, ..Default::default() });
+        assert_eq!(load_best(&path).of(Kind::List, Mode::Song), 900);
+        // Each question has its own.
+        assert_eq!((load_best(&path).of(Kind::List, Mode::Lyrics), load_best(&path).of(Kind::List, Mode::Year)), (2_500, 0));
         fs::write(&path, b"{\"history\": 12").unwrap();
         assert_eq!(load_best(&path), Best::default());
+        // The scores kept before the other questions are those of guessing songs.
         fs::write(&path, b"{\"list\": 12}").unwrap();
-        assert_eq!(load_best(&path), Best { history: 0, list: 12 });
+        assert_eq!(load_best(&path), Best { list: 12, ..Default::default() });
         // The tests keep away from the scores of this computer.
         assert!(best_path().starts_with(std::env::temp_dir()));
         let _ = fs::remove_dir_all(&dir);
@@ -1780,6 +2500,205 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Lyrics whose lines are sung at the times beside them.
+    pub(crate) fn sung(lines: &[(u64, &str)]) -> lyrics::Lyrics {
+        let lines = lines.iter().map(|&(start_ms, w)| lyrics::LyricLine { start_ms, words: w.into(), ..Default::default() }).collect();
+        lyrics::Lyrics { sync_type: "LINE_SYNCED".into(), lines, ..Default::default() }
+    }
+    pub(crate) const SUNG: [(u64, &str); 7] = [
+        (1_000, "Here we go again tonight"),
+        (12_000, "Driving down the empty road"),
+        (16_000, "Under neon lights we wander"),
+        (20_000, "Never, never say goodbye"),
+        (24_000, "Driving down the empty road"),
+        (40_000, "Calling every name I know"),
+        (60_000, "Calling every star I know"),
+    ];
+
+    #[test]
+    fn words_that_can_be_left_out() {
+        assert_eq!(words("Hold on, (tonight) we're here"), [(0, "Hold"), (10, "tonight"), (25, "here")]);
+        // Where they begin is in bytes, as the line is cut there.
+        assert_eq!(words("ve gönlüm \"yanıyor\""), [(3, "gönlüm"), (13, "yanıyor")]);
+        assert!(words("oh oh 1999 la-la-la").is_empty());
+        assert_eq!(plain_line("Never, NEVER  say goodbye!"), "never never say goodbye");
+    }
+
+    #[test]
+    fn a_line_to_finish() {
+        let l = sung(&SUNG);
+        let known: HashSet<String> = SUNG.iter().map(|(_, w)| plain_line(w)).collect();
+        let mut asked = HashSet::new();
+        let mut rng = Rng::new(11);
+        for _ in 0..400 {
+            let b = blank(&l, &mut rng).unwrap();
+            assert_eq!(b.line.matches(BLANK).count(), 1, "{b:?}");
+            let whole = plain_line(&b.line.replacen(BLANK, &b.word, 1));
+            let (at, line) = *SUNG.iter().find(|(_, w)| plain_line(w) == whole).unwrap_or_else(|| panic!("{b:?}"));
+            assert_eq!(b.at, at);
+            // Not the line before 4 s, nor the one whose words were all sung just before it.
+            assert!(at != 1_000 && at != 24_000, "{b:?}");
+            match at {
+                // A word said twice in the line is not asked.
+                20_000 => assert_eq!(b.word, "goodbye"),
+                // Those of the line before are heard in the lead-up to it.
+                60_000 => assert_eq!(b.word, "star"),
+                _ => {}
+            }
+            assert_eq!(b.word, b.word.to_lowercase());
+            let mut four = b.others.clone();
+            four.push(b.word.clone());
+            four.sort();
+            four.dedup();
+            assert_eq!(four.len(), 4, "{b:?}");
+            let in_line: Vec<String> = words(line).into_iter().map(|(_, w)| w.to_lowercase()).collect();
+            for o in &b.others {
+                assert!(!in_line.contains(o), "{o} is in the line: {b:?}");
+                // A word that makes another line would be right as well.
+                assert!(!known.contains(&plain_line(&b.line.replacen(BLANK, o, 1))), "{o} makes a line: {b:?}");
+            }
+            asked.insert(at);
+        }
+        assert_eq!(asked, HashSet::from([12_000, 16_000, 20_000, 40_000, 60_000]));
+        // Lyrics that say not when they are sung, or that read from the right, have none.
+        let mut l = sung(&SUNG);
+        l.sync_type = "UNSYNCED".into();
+        assert!(!blankable(&l));
+        let mut l = sung(&SUNG);
+        l.is_rtl = true;
+        assert!(!blankable(&l));
+        assert!(!blankable(&sung(&SUNG.map(|(_, w)| (0, w)))));
+        assert!(!blankable(&sung(&[(30_000, "Driving down the empty road"), (5_000, "Under neon lights we wander"), (9_000, "Calling every name I know")])));
+        // Nor where there are no other words to choose from.
+        assert!(!blankable(&sung(&[(5_000, "Driving down the empty road")])));
+        assert!(blankable(&sung(&SUNG)));
+    }
+
+    #[test]
+    fn years_to_choose_from() {
+        let others = [1985, 1986, 1990, 2003, 1950, 2026];
+        let mut rng = Rng::new(5);
+        for n in 0..300 {
+            let year = [1987, 2025, 1903][n % 3];
+            let (ys, right) = year_choices(year, &others, 2026, &mut rng).unwrap();
+            assert_eq!(ys[right], year);
+            assert!(ys.windows(2).all(|w| w[1] >= w[0] + 2), "in order and apart: {ys:?}");
+            assert!(ys.iter().all(|y| (1900..=2026).contains(y)), "{ys:?}");
+            assert!(!ys.contains(&1950), "too far away: {ys:?}");
+        }
+        // A year that is later than it is now, as a clock that is wrong says, is no bound.
+        assert!(year_choices(2030, &[], 2026, &mut rng).is_some_and(|(ys, _)| ys.iter().all(|&y| y <= 2030)));
+        assert!(year_choices(2025, &[], 0, &mut rng).is_some());
+    }
+
+    #[test]
+    fn artists_to_choose_from() {
+        let by = |n: usize, names: &str| Track { uri: format!("spotify:track:a{n}"), title: format!("Song {n}"), artist_names: names.into(), playable: true, ..Default::default() };
+        let mut pool: Vec<Track> = (0..10).map(|n| by(n, &format!("Artist {}", n % 5))).collect();
+        // Artist 1 sings on the last one too.
+        pool.push(by(10, "Artist 0, Artist 1"));
+        let mut rng = Rng::new(9);
+        let mut at = [0; 4];
+        for n in 0..300 {
+            let song = n % pool.len();
+            let (names, right) = artist_choices(&pool, song, &mut rng).unwrap();
+            assert_eq!(names[right], first_artist(&pool[song]));
+            let mut unique = names.clone();
+            unique.sort();
+            unique.dedup();
+            assert_eq!(unique.len(), 4, "{names:?}");
+            if song == 10 {
+                assert!(!names.contains(&"Artist 1".to_owned()), "{names:?}");
+            }
+            at[right] += 1;
+        }
+        assert!(at.iter().all(|&n| n > 30), "{at:?}");
+        // Three artists are too few to choose from, and a game needs four.
+        let three = songs(12);
+        assert!(artist_choices(&three, 0, &mut rng).is_none());
+        assert!(Quiz::new(Kind::List, Deck { mode: Mode::Artist, songs: three, ..Default::default() }, 1, 0, false, 0).is_none());
+        let (q, _) = Quiz::new(Kind::List, Deck { mode: Mode::Artist, songs: pool, ..Default::default() }, 1, 0, false, 0).unwrap();
+        assert!(q.round.as_ref().unwrap().question.names.iter().all(|(n, under)| n.starts_with("Artist") && under.is_empty()));
+    }
+
+    #[test]
+    fn years_of_tracks() {
+        let of = |date: serde_json::Value| year_of(&serde_json::json!({ "data": { "trackUnion": { "albumOfTrack": { "date": date } } } }));
+        assert_eq!(of(serde_json::json!({ "isoString": "1987-11-12T00:00:00Z", "precision": "DAY", "year": 1987 })), Some(1987));
+        assert_eq!(of(serde_json::json!({ "isoString": "2001-01-01T00:00:00Z", "precision": "YEAR" })), Some(2001));
+        assert_eq!(of(serde_json::json!({ "year": 0 })), None);
+        assert_eq!(of(serde_json::json!({})), None);
+        assert_eq!(year_of(&serde_json::json!({ "data": {} })), None);
+    }
+
+    #[test]
+    fn a_game_of_years_names_the_song_and_asks_its_year() {
+        let pool = songs(10);
+        let mut facts = Facts { this_year: 2026, ..Default::default() };
+        for (n, t) in pool.iter().enumerate().filter(|(n, _)| *n != 3) {
+            facts.years.insert(t.uri.clone(), 1980 + n as u16 * 3);
+        }
+        let years = facts.years.clone();
+        let (mut q, _) = Quiz::new(Kind::History, Deck { mode: Mode::Year, songs: pool, facts }, 4, 0, false, 0).unwrap();
+        assert_eq!(q.rounds, 9, "the song without a year is left out");
+        let (mut now, mut id) = (0, 0);
+        while q.stage == Stage::Question {
+            let r = q.round.as_ref().unwrap();
+            let t = q.song(r.song).clone();
+            let shown: Vec<u16> = r.question.names.iter().map(|(y, _)| y.parse().unwrap()).collect();
+            assert_eq!(shown[r.question.right], years[&t.uri]);
+            assert!(shown.windows(2).all(|w| w[0] < w[1]));
+            let clue = r.question.clue.as_ref().unwrap();
+            assert_eq!((clue.title.as_str(), clue.line.as_str(), clue.sung), (t.title.as_str(), "", None));
+            assert_eq!(r.question.for_ms, SNIPPET_MS);
+            id += 1;
+            q.started(id);
+            now += 500;
+            q.tick(now, Some(&status(id, Phase::Playing, 0)));
+            let right = right_choice(&q);
+            // Nothing else plays with the answer.
+            assert!(q.answer(now + 1_000, right).is_empty());
+            now += 2_000;
+            q.next(now);
+        }
+        assert_eq!((q.stage, q.correct), (Stage::End, 9));
+    }
+
+    #[test]
+    fn a_game_of_lyrics_plays_up_to_the_line_and_then_the_line() {
+        let pool = songs(6);
+        let mut facts = Facts::default();
+        for t in &pool[..5] {
+            facts.lyrics.insert(t.uri.clone(), Arc::new(sung(&SUNG)));
+        }
+        let deck = |facts: &Facts| Deck { mode: Mode::Lyrics, songs: pool.clone(), facts: facts.clone() };
+        let mut four = facts.clone();
+        four.lyrics.remove(&pool[0].uri);
+        assert!(Quiz::new(Kind::List, deck(&four), 1, 0, false, 0).is_none(), "too few with lyrics");
+        let (mut q, out) = Quiz::new(Kind::List, deck(&facts), 1, 0, false, 0).unwrap();
+        assert_eq!(q.rounds, 5, "the song without lyrics is left out");
+        let r = q.round.as_ref().unwrap();
+        let song = r.song;
+        let clue = r.question.clue.clone().unwrap();
+        let at = clue.sung.unwrap();
+        assert!(clue.line.contains(BLANK) && clue.title == q.song(song).title, "{clue:?}");
+        // Its song plays up to the line, and not a word of it.
+        let from = at.saturating_sub(SNIPPET_MS);
+        assert_eq!(out[0], Action::Play { song, start: Start::Ms(from), for_ms: at - LINE_GAP_MS - from });
+        assert!(r.question.names.iter().all(|(w, under)| !w.contains(' ') && under.is_empty()));
+        q.started(1);
+        q.tick(500, Some(&status(1, Phase::Playing, 0)));
+        let right = right_choice(&q);
+        // With the answer, the line is sung.
+        let out = q.answer(2_000, right);
+        assert_eq!(out, [Action::Stop, Action::Play { song, start: Start::Ms(at), for_ms: REVEAL_MS + 1_000 }]);
+        assert!(q.round.as_ref().unwrap().right());
+        q.next(3_000);
+        let (all, _) = play_out(&mut q, 3_000, 1, |_| Some(true));
+        assert!(all.iter().any(|a| matches!(a, Action::SaveBest { kind: Kind::List, mode: Mode::Lyrics, .. })), "{all:?}");
+        assert_eq!(q.correct, 5);
+    }
+
     /// The made up songs of the pictures.
     fn shown_songs() -> Vec<Track> {
         const SONGS: [(&str, &str); 12] = [
@@ -1810,15 +2729,17 @@ mod tests {
     fn quiz_shots() {
         use rust_glass::{headless::Headless, input::Event as E};
         enum Screen {
-            /// The first screen, with how far the list's songs are and the chosen kind.
-            Start(Ready, Kind),
+            /// The first screen, with how far the list's songs are, the chosen kind and question.
+            Start(Ready, Kind, Mode),
             Game(Quiz, u64),
         }
         // Made in every frame, as the page makes them, so they are in the language of the shot.
-        fn sources(list: Ready) -> Vec<Source> {
+        fn sources(list: Ready, chosen: Kind, mode: Mode) -> Vec<Source> {
+            // What is not chosen is not looked up.
+            let asks = |kind: Kind| if mode.looks_up() && kind != chosen { Mode::Song } else { mode };
             vec![
-                Source { kind: Kind::History, icon: Icon::Chart, title: tr("Your top songs of the last 3 months").into(), ready: Ready::Songs(46), best: 6_420 },
-                Source { kind: Kind::List, icon: Icon::Music, title: "Late Night Drive".into(), ready: list, best: 0 },
+                Source { kind: Kind::History, icon: Icon::Chart, title: tr("Your top songs of the last 3 months").into(), ready: Ready::Songs(46), asks: asks(Kind::History), best: 6_420 },
+                Source { kind: Kind::List, icon: Icon::Music, title: "Late Night Drive".into(), ready: list, asks: asks(Kind::List), best: 0 },
             ]
         }
         struct Shot {
@@ -1846,8 +2767,8 @@ mod tests {
                 ui.space(14.);
                 let mut covers = Vec::new();
                 match &self.screen {
-                    Screen::Start(list, kind) => {
-                        start_screen(&mut ui, &sources(*list), *kind, None);
+                    Screen::Start(list, kind, mode) => {
+                        start_screen(&mut ui, &sources(*list, *kind, *mode), *kind, *mode, None);
                     }
                     Screen::Game(game, now) => {
                         game_screen(&mut ui, game, *now, &mut covers);
@@ -1893,10 +2814,35 @@ mod tests {
             gave_up.started(id);
             gave_up.tick(id * 100, Some(&status(id, Phase::Failed("gone".into()), 0)));
         }
+        // The other questions.
+        let asked = |mode: Mode, seed: u64| {
+            let songs = shown_songs();
+            let mut facts = Facts { this_year: 2026, ..Default::default() };
+            for (n, t) in songs.iter().enumerate() {
+                facts.years.insert(t.uri.clone(), 1984 + n as u16 * 3);
+                facts.lyrics.insert(t.uri.clone(), Arc::new(sung(&SUNG)));
+            }
+            let mut q = Quiz::new(Kind::History, Deck { mode, songs, facts }, seed, 0, true, 0).unwrap().0;
+            hear(&mut q, 1, 1_000);
+            q
+        };
+        let mut lyric_right = asked(Mode::Lyrics, 3);
+        lyric_right.answer(2_800, right_choice(&lyric_right));
+        let mut year_wrong = asked(Mode::Year, 4);
+        year_wrong.answer(5_200, (right_choice(&year_wrong) + 1) % 4);
         let shots: Vec<(&str, Screen, u32, u32)> = vec![
-            ("start", Screen::Start(Ready::Songs(5), Kind::History), 1100, 640),
-            ("start-list", Screen::Start(Ready::Songs(5), Kind::List), 1100, 640),
-            ("start-loading", Screen::Start(Ready::Loading, Kind::List), 560, 820),
+            ("start", Screen::Start(Ready::Songs(5), Kind::History, Mode::Song), 1100, 800),
+            ("start-list", Screen::Start(Ready::Songs(5), Kind::List, Mode::Song), 1100, 800),
+            ("start-loading", Screen::Start(Ready::Loading, Kind::List, Mode::Song), 560, 1080),
+            ("start-lyrics", Screen::Start(Ready::Songs(9), Kind::List, Mode::Lyrics), 1100, 800),
+            ("start-finding", Screen::Start(Ready::Finding, Kind::List, Mode::Year), 560, 1080),
+            ("start-artists", Screen::Start(Ready::Artists(3), Kind::List, Mode::Artist), 1100, 800),
+            ("artist-question", Screen::Game(asked(Mode::Artist, 5), 1_000 + 4_200), 1100, 680),
+            ("year-question", Screen::Game(asked(Mode::Year, 6), 1_000 + 6_000), 1100, 760),
+            ("year-reveal-wrong", Screen::Game(year_wrong, 5_200 + 1_500), 1100, 760),
+            ("lyrics-question", Screen::Game(asked(Mode::Lyrics, 7), 1_000 + 3_500), 1100, 800),
+            ("lyrics-question-narrow", Screen::Game(asked(Mode::Lyrics, 8), 1_000 + 3_500), 560, 1000),
+            ("lyrics-reveal-right", Screen::Game(lyric_right, 2_800 + 1_500), 1100, 800),
             ("loading", Screen::Game(loading, 500), 1100, 680),
             ("question", Screen::Game(asking, 4_500 + 6_400), 1100, 680),
             ("question-narrow", Screen::Game(narrow, 100 + 12_300), 560, 900),
@@ -1907,7 +2853,7 @@ mod tests {
         ];
         let out = PathBuf::from(std::env::var_os("QUIZ_SHOTS").expect("QUIZ_SHOTS"));
         fs::create_dir_all(&out).unwrap();
-        let turkish = ["start", "question", "reveal-wrong", "end", "gave-up"];
+        let turkish = ["start", "question", "reveal-wrong", "end", "gave-up", "start-lyrics", "start-finding", "start-artists", "lyrics-question", "year-reveal-wrong"];
         let spotify = ["start", "question", "reveal-right", "end"];
         // Every picture in English, some of them in Turkish and in the look of Spotify too.
         for (name, screen, w, h) in shots {

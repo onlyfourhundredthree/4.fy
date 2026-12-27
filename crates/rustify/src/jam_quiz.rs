@@ -11,7 +11,9 @@
 //! speaks to the Jam and to the player come after them.
 use super::*;
 use jam::{Choice, Cue, QuizMsg, Score};
-use quiz::{snippet, Clock, Kind, Phase, Pick, Rng, Start, Status, Verdict, ANSWER_MS, MIN_SONGS, RIGHT, ROUNDS, SNIPPET_MS};
+use quiz::{snippet, Clock, Clue, Deck, Facts, Kind, Mode, Phase, Pick, Question, Rng, Start, Status, Verdict, ANSWER_MS, RIGHT, ROUNDS};
+#[cfg(test)]
+use quiz::SNIPPET_MS;
 
 /// How long before a round sounds it goes out, so that everyone has it in time. The first one
 /// waits longer, while the others open the page and fetch its song.
@@ -64,9 +66,6 @@ fn start(cue: Cue) -> Start {
 /// A song as it goes before its answer: what plays it, and not its name.
 fn bare(t: &Track) -> Track {
     Track { uri: t.uri.clone(), duration_ms: t.duration_ms, playable: true, ..Default::default() }
-}
-fn choice(t: &Track) -> Choice {
-    Choice { title: t.title.clone(), artists: quiz::artists(t) }
 }
 
 /// One player's part of a round: the song starts at `at`, and the time to answer runs from when
@@ -215,7 +214,8 @@ pub struct Player {
 pub struct HostRound {
     pub n: usize,
     pub song: usize,
-    pub choices: [usize; 4],
+    /// What it asks of the song, and the four answers.
+    pub question: Question,
     /// The host's own part.
     pub turn: Turn,
 }
@@ -224,7 +224,10 @@ pub struct HostRound {
 pub struct Host {
     pub game: u64,
     pub source: String,
+    pub mode: Mode,
+    /// The songs its rounds can ask of, and what is known of them for that.
     pool: Vec<Track>,
+    facts: Facts,
     rng: Rng,
     used: Vec<bool>,
     pub rounds: usize,
@@ -240,22 +243,28 @@ pub struct Host {
 }
 
 impl Host {
-    /// A game of `game` with the songs of `pool` that others can play too and the guests that can
-    /// play, which begins at once. Nothing for fewer than [`MIN_SONGS`] songs, or no guests.
+    /// A game of `game` with the songs of `deck` that others can play too and its rounds can ask
+    /// of, and the guests that can play, which begins at once. Nothing for fewer than
+    /// [`Mode::least`] songs, or no guests.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(game: u64, source: String, pool: Vec<Track>, seed: u64, now: u64, main_playing: bool, name: &str, guests: &[(u64, String)]) -> Option<(Self, Vec<Do>)> {
-        let pool: Vec<Track> = pool.into_iter().filter(|t| jam::shareable(&t.uri)).collect();
-        if pool.len() < MIN_SONGS || guests.is_empty() {
+    pub fn new(game: u64, source: String, deck: impl Into<Deck>, seed: u64, now: u64, main_playing: bool, name: &str, guests: &[(u64, String)]) -> Option<(Self, Vec<Do>)> {
+        let mut deck = deck.into();
+        deck.songs.retain(|t| jam::shareable(&t.uri));
+        let deck = deck.askable();
+        if !deck.enough() || guests.is_empty() {
             return None;
         }
+        let Deck { mode, songs: pool, facts } = deck;
         let player = |id: u64, name: &str| Player { id, name: name.into(), total: 0, points: 0, answered: false, out: false };
         let players = std::iter::once(player(HOST, name)).chain(guests.iter().map(|(id, n)| player(*id, n))).collect();
         let mut host = Self {
             game,
             source,
+            mode,
             rounds: ROUNDS.min(pool.len()),
             used: vec![false; pool.len()],
             pool,
+            facts,
             rng: Rng::new(seed),
             players,
             round: None,
@@ -272,7 +281,7 @@ impl Host {
         }
         let scores = host.scores(false);
         for p in &host.players[1..] {
-            let start = QuizMsg::QuizStart { game, rounds: host.rounds as u32, source: host.source.clone(), you: p.id, scores: scores.clone() };
+            let start = QuizMsg::QuizStart { game, rounds: host.rounds as u32, source: host.source.clone(), you: p.id, scores: scores.clone(), mode };
             out.push(Do::Send(Some(p.id), start))
         }
         host.begin(now, FIRST_LEAD_MS, &mut out);
@@ -343,7 +352,7 @@ impl Host {
         if !r.turn.answer(now, n) {
             return out;
         }
-        let right = r.choices[n] == r.song;
+        let right = n == r.question.right;
         let took = r.turn.took;
         let me = &mut self.players[0];
         (me.answered, me.points) = (true, if right { quiz::points(took) } else { 0 });
@@ -391,7 +400,7 @@ impl Host {
     fn guess(&mut self, now: u64, from: u64, n: u32, choice: Option<u8>, ms: u64) -> Vec<Do> {
         let mut out = Vec::new();
         let Some(r) = self.round.as_ref().filter(|r| self.stage == Stage::Question && r.n == n as usize) else { return out };
-        let right = choice.map(usize::from).is_some_and(|c| c < 4 && r.choices[c] == r.song);
+        let right = choice.map(usize::from) == Some(r.question.right);
         let Some(p) = self.players.iter_mut().find(|p| p.id == from && p.id != HOST && !p.out && !p.answered) else { return out };
         (p.answered, p.points) = (true, if right { quiz::points(ms.min(ANSWER_MS)) } else { 0 });
         out.push(self.answered());
@@ -426,10 +435,15 @@ impl Host {
         (!free.is_empty()).then(|| free[self.rng.below(free.len())])
     }
     fn begin(&mut self, now: u64, lead: u64, out: &mut Vec<Do>) {
-        let Some(song) = self.next.take().or_else(|| self.pick()) else { return self.finish(now, out) };
-        self.used[song] = true;
-        let Some(choices) = quiz::choices(&self.pool, song, &mut self.rng) else { return self.finish(now, out) };
-        let start = quiz::start_point(self.pool[song].duration_ms, &mut self.rng);
+        // A song there is nothing to ask of gives way to another.
+        let (song, question) = loop {
+            let Some(song) = self.next.take().or_else(|| self.pick()) else { return self.finish(now, out) };
+            self.used[song] = true;
+            if let Some(q) = quiz::ask(self.mode, &self.pool, &self.facts, song, &mut self.rng) {
+                break (song, q);
+            }
+        };
+        let (start, for_ms) = (question.start, question.for_ms);
         let n = self.done.len() + 1;
         let at = now + lead;
         if n == 1 {
@@ -440,9 +454,10 @@ impl Host {
         for p in &mut self.players {
             (p.points, p.answered) = (0, false)
         }
-        let names = choices.iter().map(|&c| choice(&self.pool[c])).collect();
-        out.push(Do::Send(None, QuizMsg::QuizRound { game: self.game, n: n as u32, song: bare(&self.pool[song]), start: cue(start), for_ms: SNIPPET_MS, choices: names, at }));
-        self.round = Some(HostRound { n, song, choices, turn: Turn::new(self.pool[song].clone(), start, SNIPPET_MS, at) });
+        let names = question.names.iter().map(|(title, artists)| Choice { title: title.clone(), artists: artists.clone() }).collect();
+        let clue = question.clue.clone();
+        out.push(Do::Send(None, QuizMsg::QuizRound { game: self.game, n: n as u32, song: bare(&self.pool[song]), start: cue(start), for_ms, choices: names, at, clue }));
+        self.round = Some(HostRound { n, song, question, turn: Turn::new(self.pool[song].clone(), start, for_ms, at) });
         self.stage = Stage::Question;
         self.stage_at = now;
     }
@@ -461,14 +476,18 @@ impl Host {
     fn reveal(&mut self, now: u64, out: &mut Vec<Do>) {
         let Some(r) = self.round.as_mut() else { return };
         r.turn.close();
-        let answer = r.choices.iter().position(|&c| c == r.song).unwrap_or(0);
+        let answer = r.question.right;
         let right = r.turn.picked == Some(answer);
-        let (n, song) = (r.n, r.song);
+        let (n, song, sung) = (r.n, r.song, r.question.clue.as_ref().and_then(|c| c.sung));
         for p in &mut self.players {
             p.total += p.points
         }
         self.done.push(Done { song: self.pool[song].clone(), right, points: self.players[0].points });
-        // The song plays on while the answer is on screen.
+        // The song plays on while the answer is on screen, and a line of lyrics is sung with it.
+        if let Some(at) = sung {
+            out.push(Do::Stop);
+            out.push(Do::Play { track: self.pool[song].clone(), start: Start::Ms(at), for_ms: REVEAL_MS })
+        }
         self.stage = Stage::Reveal;
         self.stage_at = now;
         let scores = self.scores(true);
@@ -501,6 +520,8 @@ impl Host {
 pub struct GuestRound {
     pub n: usize,
     pub choices: Vec<Choice>,
+    /// What it shows beside the clock.
+    pub clue: Option<Clue>,
     pub turn: Turn,
     /// The right one of the four and the song, once the host says them.
     pub answer: Option<(usize, Track)>,
@@ -513,6 +534,7 @@ pub struct Guest {
     pub you: u64,
     pub host: String,
     pub source: String,
+    pub mode: Mode,
     pub rounds: usize,
     pub stage: Stage,
     pub round: Option<GuestRound>,
@@ -525,12 +547,13 @@ pub struct Guest {
 impl Guest {
     /// The game a [`QuizMsg::QuizStart`] of `host` begins.
     pub fn new(msg: &QuizMsg, host: &str, now: u64, main_playing: bool) -> Option<(Self, Vec<Do>)> {
-        let QuizMsg::QuizStart { game, rounds, source, you, scores } = msg else { return None };
+        let QuizMsg::QuizStart { game, rounds, source, you, scores, mode } = msg else { return None };
         let guest = Self {
             game: *game,
             you: *you,
             host: host.into(),
             source: source.clone(),
+            mode: *mode,
             rounds: *rounds as usize,
             stage: Stage::Waiting,
             round: None,
@@ -578,14 +601,14 @@ impl Guest {
         match msg {
             _ if !self.live() => {}
             QuizMsg::QuizPrepare { game, song, .. } if game == self.game => out.push(Do::Prepare(song)),
-            QuizMsg::QuizRound { game, n, song, start: from, for_ms, choices, at } if game == self.game && n as usize > seen && choices.len() == 4 => {
+            QuizMsg::QuizRound { game, n, song, start: from, for_ms, choices, at, clue } if game == self.game && n as usize > seen && choices.len() == 4 => {
                 if self.round.is_some() {
                     out.push(Do::Stop)
                 }
                 for s in &mut self.scores {
                     (s.points, s.answered) = (0, false)
                 }
-                self.round = Some(GuestRound { n: n as usize, choices, turn: Turn::new(song, start(from), for_ms, at), answer: None });
+                self.round = Some(GuestRound { n: n as usize, choices, clue, turn: Turn::new(song, start(from), for_ms, at), answer: None });
                 self.stage = Stage::Question;
                 self.stage_at = now;
             }
@@ -604,6 +627,11 @@ impl Guest {
                     let answer = usize::from(answer);
                     self.done.push(Done { song: song.clone(), right: r.turn.picked == Some(answer), points });
                     r.answer = Some((answer, song));
+                    // A line of lyrics is sung with its answer, where the song plays here.
+                    if let Some(at) = r.clue.as_ref().and_then(|c| c.sung).filter(|_| !r.turn.failed) {
+                        out.push(Do::Stop);
+                        out.push(Do::Play { track: r.turn.song.clone(), start: Start::Ms(at), for_ms: REVEAL_MS })
+                    }
                 }
                 self.stage = Stage::Reveal;
                 self.stage_at = now;
@@ -712,10 +740,15 @@ impl Party {
 /// Who in the Jam can play along, for the first screen of the host.
 pub struct Lobby {
     pub players: Vec<String>,
-    /// Guests whose Fourify is older than the game with the Jam.
+    /// Guests whose Fourify is older than the game with the Jam, or than its question.
     pub older: Vec<String>,
-    /// The songs of the chosen kind that the others can play too.
+    /// The songs of the chosen kind that the others can play too and the question can ask of.
     pub songs: usize,
+}
+
+/// Whether `m` can play a game of `mode`.
+fn plays(m: &jam::Member, mode: Mode) -> bool {
+    m.quiz && (mode == Mode::Song || m.modes)
 }
 
 /// What was pressed.
@@ -732,28 +765,29 @@ pub enum Input {
 }
 
 impl Desk {
-    /// Who can play along in the Jam this app hosts, with the songs of `kind`.
-    pub(crate) fn party_lobby(&self, kind: Kind) -> Option<Lobby> {
+    /// Who can play along in the Jam this app hosts, with the songs of `kind` and the question
+    /// `mode`.
+    pub(crate) fn party_lobby(&self, kind: Kind, mode: Mode) -> Option<Lobby> {
         let jam = self.jam.as_ref().filter(|j| j.is_host() && !j.members.is_empty())?;
-        let (players, older) = jam.members.iter().partition::<Vec<_>, _>(|m| m.quiz);
+        let (players, older) = jam.members.iter().partition::<Vec<_>, _>(|m| plays(m, mode));
         let names = |ms: Vec<&jam::Member>| -> Vec<String> { ms.into_iter().map(|m| m.name.clone()).collect() };
-        let songs = self.v.quiz.songs_of(kind).map_or(0, |s| s.iter().filter(|t| jam::shareable(&t.uri)).count());
+        let songs = self.v.quiz.songs_of(kind).map_or(0, |s| quiz::askable_count(mode, s, &self.v.quiz.facts, true));
         Some(Lobby { players: names(players), older: names(older), songs })
     }
     /// The host starts a game with everyone in the Jam who can play.
     pub(crate) fn party_start(&mut self) {
         self.quiz_end();
-        let kind = self.v.quiz.kind;
+        let (kind, mode) = (self.v.quiz.kind, self.v.quiz.mode);
         let Some(jam) = self.jam.as_ref().filter(|j| j.is_host()) else { return };
-        let guests: Vec<(u64, String)> = jam.members.iter().filter(|m| m.quiz).map(|m| (m.no, m.name.clone())).collect();
-        let songs = self.v.quiz.songs_of(kind).map(<[Track]>::to_vec).unwrap_or_default();
+        let guests: Vec<(u64, String)> = jam.members.iter().filter(|m| plays(m, mode)).map(|m| (m.no, m.name.clone())).collect();
+        let deck = self.v.quiz.deck(kind, mode).unwrap_or_default();
         let source = match kind {
             Kind::History => String::new(),
             Kind::List => self.v.quiz.list_name().unwrap_or_default(),
         };
         let playing = self.audio.is_playing() || self.v.quiz.resumed.is_some_and(|at| at.elapsed() < Duration::from_secs(3));
         let name = self.jam_name();
-        if let Some((host, dos)) = Host::new(quiz::seed(), source, songs, quiz::seed(), session::now_ms(), playing, &name, &guests) {
+        if let Some((host, dos)) = Host::new(quiz::seed(), source, deck, quiz::seed(), session::now_ms(), playing, &name, &guests) {
             self.v.quiz.party = Some(Party::Host(host));
             self.party_run(dos)
         }
@@ -943,12 +977,14 @@ impl Desk {
 /// A round as one player sees it.
 struct Shown<'a> {
     host: bool,
+    mode: Mode,
     number: usize,
     rounds: usize,
     score: u32,
     marks: Vec<bool>,
     turn: &'a Turn,
     names: Vec<(String, String)>,
+    clue: Option<&'a Clue>,
     /// The right one of the four, the song and what this player got, once they are out.
     answer: Option<(usize, &'a Track, u32)>,
     since: u64,
@@ -960,23 +996,27 @@ struct Shown<'a> {
 /// The game of either side.
 pub(crate) fn screen(ui: &mut Ui, party: &Party, now: u64, covers: &mut Vec<(Rect, ImageSet)>) -> Option<Input> {
     let one = |n: usize| i18n::tn("{count} player", "{count} players", n as u64);
+    // The question, where it is not the names of the songs.
+    let asks = |mode: Mode| if mode == Mode::Song { String::new() } else { format!(" · {}", mode.name()) };
     match party {
         Party::Host(h) => {
             let source = if h.source.is_empty() { tr("Your top songs of the last 3 months").to_owned() } else { h.source.clone() };
-            subtitle_line(ui, &format!("{} · {source}", one(h.players.len())));
+            subtitle_line(ui, &format!("{} · {source}{}", one(h.players.len()), asks(h.mode)));
             match (h.stage, h.round.as_ref()) {
                 (Stage::Question | Stage::Reveal, Some(r)) => {
                     let reveal = h.stage == Stage::Reveal;
-                    let answer = reveal.then(|| (r.choices.iter().position(|&c| c == r.song).unwrap_or(0), h.song(r.song), h.players[0].points));
+                    let answer = reveal.then(|| (r.question.right, h.song(r.song), h.players[0].points));
                     let scores = h.scores(true);
                     let shown = Shown {
                         host: true,
+                        mode: h.mode,
                         number: r.n,
                         rounds: h.rounds,
                         score: h.players[0].total,
                         marks: h.done.iter().map(|d| d.right).collect(),
                         turn: &r.turn,
-                        names: r.choices.iter().map(|&c| (h.song(c).title.clone(), quiz::artists(h.song(c)))).collect(),
+                        names: r.question.names.clone(),
+                        clue: r.question.clue.as_ref(),
                         answer,
                         since: h.since(now),
                         last: h.last(),
@@ -990,7 +1030,7 @@ pub(crate) fn screen(ui: &mut Ui, party: &Party, now: u64, covers: &mut Vec<(Rec
         }
         Party::Guest(g) => {
             let source = if g.source.is_empty() { tr("Their top songs of the last 3 months").to_owned() } else { g.source.clone() };
-            subtitle_line(ui, &format!("{} · {source}", tf("{name}’s song quiz", &[("name", &g.host)])));
+            subtitle_line(ui, &format!("{} · {source}{}", tf("{name}’s song quiz", &[("name", &g.host)]), asks(g.mode)));
             match (g.stage, g.round.as_ref()) {
                 (Stage::Stopped(why), _) => stopped(ui, why, &g.host),
                 (Stage::End, _) => end_screen(ui, &g.scores, g.you, &g.done, false, covers),
@@ -998,12 +1038,14 @@ pub(crate) fn screen(ui: &mut Ui, party: &Party, now: u64, covers: &mut Vec<(Rec
                     let answer = r.answer.as_ref().filter(|_| g.stage == Stage::Reveal).map(|(a, song)| (*a, song, g.me().map_or(0, |s| s.points)));
                     let shown = Shown {
                         host: false,
+                        mode: g.mode,
                         number: r.n,
                         rounds: g.rounds,
                         score: g.me().map_or(0, |s| s.total),
                         marks: g.done.iter().map(|d| d.right).collect(),
                         turn: &r.turn,
                         names: r.choices.iter().map(|c| (c.title.clone(), c.artists.clone())).collect(),
+                        clue: r.clue.as_ref(),
                         answer,
                         since: g.since(now),
                         last: g.last(),
@@ -1032,14 +1074,14 @@ fn subtitle_line(ui: &mut Ui, s: &str) {
     ui.space(12.);
 }
 
-/// The time to answer of this player's turn.
-fn clock(t: &Turn, now: u64) -> Clock<'static> {
+/// The time to answer of this player's turn, in a round of `mode`.
+fn clock(t: &Turn, mode: Mode, now: u64) -> Clock<'static> {
     if t.answered {
         Clock::Held { left: if t.picked.is_some() { ANSWER_MS.saturating_sub(t.took) } else { 0 }, prompt: tr("Waiting for the others…") }
     } else if now < t.at {
         Clock::Wait(tr("Get ready…"))
     } else if let Some(from) = t.from() {
-        let prompt = if t.failed { tr("Couldn't play this one") } else { tr("Which song is this?") };
+        let prompt = if t.failed { tr("Couldn't play this one") } else { mode.prompt() };
         Clock::Run { end: from + ANSWER_MS, sounding: t.sounding, failed: t.failed, prompt }
     } else {
         Clock::Wait(tr("Getting the song ready…"))
@@ -1055,7 +1097,7 @@ fn round_screen(ui: &mut Ui, s: Shown, now: u64, covers: &mut Vec<(Rect, ImageSe
         |ui| {
             let mut input = None;
             match s.answer {
-                None => quiz::question(ui, clock(s.turn, now), now),
+                None => quiz::question(ui, clock(s.turn, s.mode, now), now),
                 Some((right, song, points)) => {
                     let t = s.turn;
                     let v = Verdict { right: t.picked == Some(right), picked: t.picked.is_some(), points, took: t.took };
@@ -1066,6 +1108,11 @@ fn round_screen(ui: &mut Ui, s: Shown, now: u64, covers: &mut Vec<(Rect, ImageSe
                 }
             }
             ui.space(16.);
+            if let Some(c) = s.clue {
+                let filled = s.answer.and_then(|(right, ..)| s.names.get(right)).map(|(word, _)| word.as_str());
+                quiz::clue_card(ui, c, filled);
+                ui.space(16.);
+            }
             let pick = match s.answer {
                 Some((right, ..)) => Pick::Shown { right, picked: s.turn.picked },
                 None if s.turn.open(now) => Pick::Open,
@@ -1314,7 +1361,10 @@ mod tests {
     }
     fn right_choice(h: &Host) -> usize {
         let r = h.round.as_ref().unwrap();
-        r.choices.iter().position(|&c| c == r.song).unwrap()
+        if h.mode == Mode::Song {
+            assert_eq!(r.question.names[r.question.right].0, h.song(r.song).title);
+        }
+        r.question.right
     }
     /// A game of the host with Bo and Cy, whose first song sounds here at 3.2 s.
     fn hosting() -> Host {
@@ -1347,7 +1397,7 @@ mod tests {
         assert!(title.is_empty(), "the song goes without its name");
         assert!(sent(&dos).iter().any(|m| matches!(m, QuizMsg::QuizPrepare { n: 1, song, .. } if song.title.is_empty())));
         let r = h.round.as_ref().unwrap();
-        assert!(choices.iter().zip(r.choices).all(|(c, i)| c.title == h.song(i).title));
+        assert!(choices.iter().zip(&r.question.names).all(|(c, (title, _))| &c.title == title));
         // Nothing sent says which one is right.
         let all: String = sent(&dos).iter().map(|m| format!("{m:?}")).collect();
         assert!(!all.contains("answer:") && !all.contains("QuizReveal"), "{all}");
@@ -1495,12 +1545,12 @@ mod tests {
     }
 
     fn joined(main_playing: bool) -> (Guest, Vec<Do>) {
-        let start = QuizMsg::QuizStart { game: 7, rounds: 10, source: String::new(), you: 2, scores: Vec::new() };
+        let start = QuizMsg::QuizStart { game: 7, rounds: 10, source: String::new(), you: 2, scores: Vec::new(), mode: Mode::Song };
         Guest::new(&start, "Ada", 0, main_playing).unwrap()
     }
     fn round(n: u32, at: u64) -> QuizMsg {
         let choices = (0..4).map(|i| Choice { title: format!("Song {i}"), artists: "Ada".into() }).collect();
-        QuizMsg::QuizRound { game: 7, n, song: Track { uri: "spotify:track:x".into(), ..Default::default() }, start: Cue::Ms(40_000), for_ms: SNIPPET_MS, choices, at }
+        QuizMsg::QuizRound { game: 7, n, song: Track { uri: "spotify:track:x".into(), ..Default::default() }, start: Cue::Ms(40_000), for_ms: SNIPPET_MS, choices, at, clue: None }
     }
     fn guess(dos: &[Do]) -> Option<(u32, Option<u8>, u64)> {
         sent(dos).into_iter().find_map(|m| match m {
@@ -1605,6 +1655,71 @@ mod tests {
         let (mut g, _) = joined(true);
         assert!(matches!(g.ended(Why::Jam)[..], [Do::Stop, Do::ResumeMain]));
         assert_eq!(g.stage, Stage::Stopped(Why::Jam));
+    }
+
+    #[test]
+    fn a_game_of_lyrics_with_the_jam_sends_the_line_and_sings_it_with_the_answer() {
+        use crate::quiz::tests::{sung, SUNG};
+        let pool = songs(6);
+        let lyrics = std::sync::Arc::new(sung(&SUNG));
+        let facts = Facts { lyrics: pool.iter().map(|t| (t.uri.clone(), lyrics.clone())).collect(), ..Default::default() };
+        let deck = Deck { mode: Mode::Lyrics, songs: pool, facts };
+        let (mut h, dos) = Host::new(7, String::new(), deck, 3, 0, false, "Ada", &guests()).unwrap();
+        // Everyone learns what it asks, and the line with the round.
+        let starts = sent(&dos).into_iter().filter(|m| matches!(m, QuizMsg::QuizStart { mode: Mode::Lyrics, .. })).count();
+        assert_eq!(starts, 2);
+        let Some(QuizMsg::QuizRound { clue: Some(clue), start, for_ms, .. }) = sent(&dos).into_iter().find(|m| matches!(m, QuizMsg::QuizRound { .. })).cloned() else { panic!("{dos:?}") };
+        let at = clue.sung.unwrap();
+        let from = at.saturating_sub(SNIPPET_MS);
+        assert!(matches!(start, Cue::Ms(s) if s == from), "{start:?}");
+        assert_eq!(for_ms, at - quiz::LINE_GAP_MS - from);
+        let r = h.round.as_ref().unwrap();
+        assert_eq!(clue, r.question.clue.clone().unwrap());
+        let word = r.question.names[r.question.right].0.clone();
+        assert!(clue.line.contains(quiz::BLANK) && !clue.line.to_lowercase().contains(&word), "{clue:?}");
+        assert!(played(&h.tick(FIRST_LEAD_MS, None)));
+        h.started(1);
+        h.tick(FIRST_LEAD_MS + 200, Some(&status(1, Phase::Playing, 0)));
+        let right = right_choice(&h) as u8;
+        for guest in [1, 2] {
+            h.hear(4_000, guest, QuizMsg::QuizGuess { game: 7, n: 1, choice: Some(right), ms: 1_000 });
+        }
+        // With the answer the line is sung here.
+        let dos = h.answer(FIRST_LEAD_MS + 1_000, right as usize);
+        assert_eq!(h.stage, Stage::Reveal);
+        assert!(dos.windows(2).any(|w| matches!(w, [Do::Stop, Do::Play { start: Start::Ms(s), for_ms: REVEAL_MS, .. }] if *s == at)), "{dos:?}");
+        // A game of another question is only for those whose Fourify knows it.
+        let member = |quiz, modes| jam::Member { no: 1, name: "Bo".into(), may: jam::May::default(), quiz, modes };
+        assert!(plays(&member(true, false), Mode::Song) && !plays(&member(true, false), Mode::Lyrics));
+        assert!(plays(&member(true, true), Mode::Year) && !plays(&member(false, true), Mode::Song));
+    }
+
+    #[test]
+    fn a_guest_sings_the_line_with_the_answer_where_its_song_played() {
+        let start = QuizMsg::QuizStart { game: 7, rounds: 10, source: String::new(), you: 2, scores: Vec::new(), mode: Mode::Lyrics };
+        let (mut g, _) = Guest::new(&start, "Ada", 0, false).unwrap();
+        assert_eq!(g.mode, Mode::Lyrics);
+        let clue = Clue { title: "Song 1".into(), artists: "Ada".into(), line: format!("Driving down the {} road", quiz::BLANK), sung: Some(24_000) };
+        let asking = |n: u32, at: u64| match round(n, at) {
+            QuizMsg::QuizRound { game, n, song, choices, at, .. } => QuizMsg::QuizRound { game, n, song, start: Cue::Ms(14_000), for_ms: 9_700, choices, at, clue: Some(clue.clone()) },
+            _ => unreachable!(),
+        };
+        g.hear(0, asking(1, 1_000));
+        assert_eq!(g.round.as_ref().unwrap().clue.as_ref(), Some(&clue));
+        assert!(matches!(&g.tick(1_000, None)[..], [Do::Play { start: Start::Ms(14_000), for_ms: 9_700, .. }]));
+        g.started(5);
+        g.tick(1_100, Some(&status(5, Phase::Playing, 0)));
+        g.answer(2_000, 1);
+        let dos = g.hear(2_200, QuizMsg::QuizReveal { game: 7, n: 1, answer: 1, scores: Vec::new(), song: song(1) });
+        assert!(matches!(&dos[..], [Do::Stop, Do::Play { start: Start::Ms(24_000), for_ms: REVEAL_MS, .. }]), "{dos:?}");
+        // Where it did not play, nothing does with the answer.
+        g.hear(3_000, asking(2, 4_000));
+        g.tick(4_000, None);
+        g.started(6);
+        g.tick(4_500, Some(&status(6, Phase::Failed("gone".into()), 0)));
+        let dos = g.hear(6_000, QuizMsg::QuizReveal { game: 7, n: 2, answer: 0, scores: Vec::new(), song: song(2) });
+        assert!(!played(&dos), "{dos:?}");
+        assert_eq!(g.stage, Stage::Reveal);
     }
 
     #[test]
@@ -1944,7 +2059,22 @@ mod tests {
         let (question, question_now) = asking();
         let (narrow, narrow_now) = asking();
         let (wait, wait_now) = waiting();
+        // A round of finishing lyrics, where Cy is.
+        let lyric = {
+            let scores = ["Ada", "Bo", "Cy"].iter().enumerate().map(|(id, n)| Score { id: id as u64, name: (*n).into(), ..Default::default() }).collect();
+            let start = QuizMsg::QuizStart { game: 7, rounds: 10, source: "Late Night Drive".into(), you: 2, scores, mode: Mode::Lyrics };
+            let (mut g, _) = Guest::new(&start, "Ada", 0, false).unwrap();
+            let choices = ["road", "night", "home", "light"].iter().map(|w| Choice { title: (*w).into(), artists: String::new() }).collect();
+            let clue = Clue { title: "Paper Roads".into(), artists: "Ada Vale".into(), line: format!("Driving down the empty {}", quiz::BLANK), sung: Some(24_000) };
+            let song = Track { uri: "spotify:track:x".into(), ..Default::default() };
+            g.hear(0, QuizMsg::QuizRound { game: 7, n: 1, song, start: Cue::Ms(14_000), for_ms: 9_700, choices, at: 1_000, clue: Some(clue) });
+            g.tick(1_000, None);
+            g.started(5);
+            g.tick(1_100, Some(&status(5, Phase::Playing, 0)));
+            g
+        };
         let shots: Vec<(&str, Screen, u32, u32)> = vec![
+            ("lyrics", Screen::Party(Party::Guest(lyric), 1_100 + 3_800), 1100, 900),
             ("lobby", Screen::Lobby(lobby()), 1100, 760),
             ("lobby-narrow", Screen::Lobby(lobby()), 560, 980),
             ("question", Screen::Party(Party::Guest(question.cy), question_now), 1100, 760),
@@ -1960,7 +2090,7 @@ mod tests {
         ];
         let out = PathBuf::from(std::env::var_os("QUIZ_SHOTS").expect("QUIZ_SHOTS"));
         fs::create_dir_all(&out).unwrap();
-        let turkish = ["lobby", "question", "question-narrow", "scoreboard", "end", "failed", "stopped"];
+        let turkish = ["lobby", "question", "question-narrow", "scoreboard", "end", "failed", "stopped", "lyrics"];
         for (name, screen, w, h) in shots {
             let looks: Vec<(i18n::Language, String)> = [(i18n::Language::English, format!("jamquiz-{name}"))]
                 .into_iter()

@@ -8,6 +8,7 @@ use iroh::{
     endpoint::{presets, ConnectionError, Connection, Incoming, RecvStream, SendStream, VarInt},
     Endpoint, EndpointId,
 };
+use crate::quiz::{Clue, Mode};
 use rust_glass::context::Waker;
 use rustify_core::catalog::{ImageSet, Track};
 use rustify_player::{Player, PlayerState};
@@ -104,6 +105,9 @@ enum Msg {
         /// The guest can play a song quiz with the host. Guests before it say nothing of it.
         #[serde(default)]
         quiz: bool,
+        /// And its other questions than the names of the songs.
+        #[serde(default)]
+        modes: bool,
     },
     Ping { id: u64, t0_us: u64 },
     QueueAdd { track: Track, next: bool },
@@ -172,6 +176,10 @@ pub enum QuizMsg {
         /// Who this guest is in the scores.
         you: u64,
         scores: Vec<Score>,
+        /// What the rounds ask. A host before the other questions asks the names of the songs,
+        /// and one after them asks the rest only of guests who said they know them.
+        #[serde(default)]
+        mode: Mode,
     },
     /// Fetch the song of round `n` ahead of it.
     QuizPrepare { game: u64, n: u32, song: Track },
@@ -185,6 +193,10 @@ pub enum QuizMsg {
         /// When everyone starts the song, by the clock of the host in milliseconds since 1970.
         /// A guest hears it by its own.
         at: u64,
+        /// What the round shows beside the clock: the song where its name is no secret, a line
+        /// of its lyrics. Never the answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clue: Option<Clue>,
     },
     /// Who has answered so far. The points of this round are not in it.
     QuizAnswered { game: u64, n: u32, scores: Vec<Score> },
@@ -213,12 +225,13 @@ impl QuizMsg {
             s.into_iter().take(MAX_GUESTS + 1).map(|s| Score { name: clean_name(&s.name), ..s }).collect()
         };
         let choice = |c: Choice| Choice { title: short(&c.title, 300), artists: short(&c.artists, 300) };
+        let clue = |c: Clue| Clue { title: short(&c.title, 300), artists: short(&c.artists, 300), line: short(&c.line, 300), sung: c.sung };
         Some(match self {
-            Self::QuizStart { game, rounds, source, you, scores: s } => {
-                Self::QuizStart { game, rounds: rounds.clamp(1, 50), source: short(&source, 200), you, scores: scores(s) }
+            Self::QuizStart { game, rounds, source, you, scores: s, mode } => {
+                Self::QuizStart { game, rounds: rounds.clamp(1, 50), source: short(&source, 200), you, scores: scores(s), mode }
             }
             Self::QuizPrepare { game, n, song } => Self::QuizPrepare { game, n, song: clean(song)? },
-            Self::QuizRound { game, n, song, start, for_ms, choices, at } => {
+            Self::QuizRound { game, n, song, start, for_ms, choices, at, clue: c } => {
                 if choices.len() != 4 {
                     return None;
                 }
@@ -227,7 +240,8 @@ impl QuizMsg {
                     Cue::Fraction(_) => Cue::Fraction(0.5),
                     ms => ms,
                 };
-                Self::QuizRound { game, n, song: clean(song)?, start, for_ms: for_ms.clamp(1_000, 30_000), choices: choices.into_iter().map(choice).collect(), at }
+                let choices = choices.into_iter().map(choice).collect();
+                Self::QuizRound { game, n, song: clean(song)?, start, for_ms: for_ms.clamp(1_000, 30_000), choices, at, clue: c.map(clue) }
             }
             Self::QuizAnswered { game, n, scores: s } => Self::QuizAnswered { game, n, scores: scores(s) },
             Self::QuizReveal { game, n, answer, scores: s, song } if answer < 4 => Self::QuizReveal { game, n, answer, scores: scores(s), song: clean(song)? },
@@ -247,9 +261,9 @@ fn quiz_in(msg: QuizMsg, from_host: bool, offset_ms: f64) -> Option<QuizMsg> {
         return None;
     }
     match msg.cleaned()? {
-        QuizMsg::QuizRound { game, n, song, start, for_ms, choices, at } => {
+        QuizMsg::QuizRound { game, n, song, start, for_ms, choices, at, clue } => {
             let at = (at as f64 - offset_ms).max(0.) as u64;
-            Some(QuizMsg::QuizRound { game, n, song, start, for_ms, choices, at })
+            Some(QuizMsg::QuizRound { game, n, song, start, for_ms, choices, at, clue })
         }
         m => Some(m),
     }
@@ -352,6 +366,8 @@ pub struct Member {
     pub name: String,
     pub may: May,
     pub quiz: bool,
+    /// The other questions of the quiz too.
+    pub modes: bool,
 }
 
 /// What plays at the host.
@@ -967,8 +983,9 @@ struct Guest {
     name: String,
     conn: Connection,
     may: May,
-    /// Their Fourify can play a song quiz.
+    /// Their Fourify can play a song quiz, and its other questions.
     quiz: bool,
+    modes: bool,
     /// What is said to this guest alone.
     direct: mpsc::UnboundedSender<Arc<str>>,
 }
@@ -988,7 +1005,7 @@ impl Room {
     }
     fn members(&self) -> Vec<Member> {
         let guests = self.guests.lock().unwrap_or_else(|e| e.into_inner());
-        guests.iter().map(|g| Member { no: g.no, name: g.name.clone(), may: g.may, quiz: g.quiz }).collect()
+        guests.iter().map(|g| Member { no: g.no, name: g.name.clone(), may: g.may, quiz: g.quiz, modes: g.modes }).collect()
     }
     /// Says this of the song quiz to guest `to`, or to every guest who can play. The others would
     /// skip it.
@@ -1018,14 +1035,14 @@ impl Room {
         }
     }
     /// A place in the room, unless it is full.
-    fn enter(&self, name: &str, quiz: bool, conn: &Connection, direct: &mpsc::UnboundedSender<Arc<str>>) -> Option<u64> {
+    fn enter(&self, name: &str, (quiz, modes): (bool, bool), conn: &Connection, direct: &mpsc::UnboundedSender<Arc<str>>) -> Option<u64> {
         let mut guests = self.guests.lock().unwrap_or_else(|e| e.into_inner());
         if guests.len() >= MAX_GUESTS {
             return None;
         }
         let mut next = self.next_no.lock().unwrap_or_else(|e| e.into_inner());
         *next += 1;
-        guests.push(Guest { no: *next, name: name.into(), conn: conn.clone(), may: May::default(), quiz, direct: direct.clone() });
+        guests.push(Guest { no: *next, name: name.into(), conn: conn.clone(), may: May::default(), quiz, modes: quiz && modes, direct: direct.clone() });
         Some(*next)
     }
     fn leave(&self, no: u64) {
@@ -1121,7 +1138,7 @@ async fn serve(inc: Incoming, room: Arc<Room>, out: Out, greeting: OwnedSemaphor
     let (tx, mut msgs) = mpsc::unbounded_channel();
     let reader = tokio::spawn(read_msgs(recv, tx));
     let (name, quiz) = match tokio::time::timeout(Duration::from_secs(10), msgs.recv()).await {
-        Ok(Some(Msg::Hello { name, quiz })) => (clean_name(&name), quiz),
+        Ok(Some(Msg::Hello { name, quiz, modes })) => (clean_name(&name), (quiz, modes)),
         _ => {
             reader.abort();
             return conn.close(VarInt::from_u32(BYE), b"");
@@ -1232,7 +1249,7 @@ async fn visit(ep: &Endpoint, id: EndpointId, name: String, cmds: &mut mpsc::Unb
     let Ok((send, recv)) = conn.open_bi().await else { return why(&conn).await };
     let (direct, rx) = mpsc::unbounded_channel();
     let writer = tokio::spawn(write_lines(send, rx, None));
-    let _ = direct.send(line(&Msg::Hello { name, quiz: true }));
+    let _ = direct.send(line(&Msg::Hello { name, quiz: true, modes: true }));
     let (tx, mut msgs) = mpsc::unbounded_channel();
     let reader = tokio::spawn(read_msgs(recv, tx));
     let mut clock = Clock::default();
@@ -1263,7 +1280,7 @@ async fn visit(ep: &Endpoint, id: EndpointId, name: String, cmds: &mut mpsc::Unb
                         out.send(Event::Joined { host: clean_name(&host) });
                     }
                     Msg::Members { names } => {
-                        let members = names.iter().take(MAX_GUESTS).map(|n| Member { no: 0, name: clean_name(n), may: May::default(), quiz: false });
+                        let members = names.iter().take(MAX_GUESTS).map(|n| Member { no: 0, name: clean_name(n), may: May::default(), quiz: false, modes: false });
                         out.send(Event::Members(members.collect()))
                     }
                     Msg::Allowed(may) => out.send(Event::Allowed(may)),
@@ -1378,8 +1395,8 @@ mod tests {
         assert!(l.starts_with(r#"{"type":"now""#), "{l}");
         let Ok(Msg::Now(back)) = serde_json::from_str::<Msg>(&l) else { panic!("{l}") };
         assert_eq!((back.uri(), back.position_ms, back.sent_at_ms), (Some(A), 5, 7));
-        let hello = line(&Msg::Hello { name: "Ada".into(), quiz: true });
-        assert_eq!(&*hello, "{\"type\":\"hello\",\"name\":\"Ada\",\"quiz\":true}\n");
+        let hello = line(&Msg::Hello { name: "Ada".into(), quiz: true, modes: true });
+        assert_eq!(&*hello, "{\"type\":\"hello\",\"name\":\"Ada\",\"quiz\":true,\"modes\":true}\n");
         assert!(serde_json::from_str::<Msg>(r#"{"type":"chat","text":"hi"}"#).is_err(), "a later kind is skipped");
     }
 
@@ -1397,10 +1414,12 @@ mod tests {
     fn quiz_msgs() -> Vec<QuizMsg> {
         let score = Score { id: 3, name: "Bo".into(), total: 1_820, points: 910, answered: true, out: false };
         let choices: Vec<Choice> = (0..4).map(|i| Choice { title: format!("Song {i}"), artists: "Ada".into() }).collect();
+        let words: Vec<Choice> = ["night", "light", "road", "home"].iter().map(|w| Choice { title: (*w).into(), artists: String::new() }).collect();
+        let clue = Clue { title: "Paper Roads".into(), artists: "Ada Vale".into(), line: format!("Down the {} we go", crate::quiz::BLANK), sung: Some(61_200) };
         vec![
-            QuizMsg::QuizStart { game: 9, rounds: 10, source: "Road trip".into(), you: 3, scores: vec![score.clone()] },
+            QuizMsg::QuizStart { game: 9, rounds: 10, source: "Road trip".into(), you: 3, scores: vec![score.clone()], mode: Mode::Song },
             QuizMsg::QuizPrepare { game: 9, n: 2, song: song(A, 200_000) },
-            QuizMsg::QuizRound { game: 9, n: 2, song: song(B, 0), start: Cue::Fraction(0.4), for_ms: 10_000, choices, at: 1_000_000 },
+            QuizMsg::QuizRound { game: 9, n: 2, song: song(B, 0), start: Cue::Fraction(0.4), for_ms: 10_000, choices, at: 1_000_000, clue: None },
             QuizMsg::QuizAnswered { game: 9, n: 2, scores: vec![score.clone()] },
             QuizMsg::QuizReveal { game: 9, n: 2, answer: 3, scores: vec![score.clone()], song: song(A, 200_000) },
             QuizMsg::QuizEnd { game: 9, scores: vec![score] },
@@ -1408,6 +1427,9 @@ mod tests {
             QuizMsg::QuizGuess { game: 9, n: 2, choice: Some(1), ms: 3_250 },
             QuizMsg::QuizGuess { game: 9, n: 2, choice: None, ms: 15_000 },
             QuizMsg::QuizLeave { game: 9 },
+            // A game of finishing lyrics, and a round of it.
+            QuizMsg::QuizStart { game: 9, rounds: 10, source: "Road trip".into(), you: 3, scores: Vec::new(), mode: Mode::Lyrics },
+            QuizMsg::QuizRound { game: 9, n: 2, song: song(B, 0), start: Cue::Ms(51_200), for_ms: 9_700, choices: words, at: 1_000_000, clue: Some(clue) },
         ]
     }
 
@@ -1425,10 +1447,19 @@ mod tests {
         let Ok(Msg::Ping { id: 4, t0_us: 5 }) = serde_json::from_str::<Msg>(r#"{"type":"ping","id":4,"t0_us":5}"#) else { panic!() };
         assert!(serde_json::from_str::<Msg>(r#"{"type":"quiz_round","game":1}"#).is_err(), "a round needs its fields");
         // A host before the quiz reads the hello of a guest after it, and the other way round.
-        let hello = line(&Msg::Hello { name: "Ada".into(), quiz: true });
+        let hello = line(&Msg::Hello { name: "Ada".into(), quiz: true, modes: true });
         assert!(matches!(serde_json::from_str::<Before>(&hello), Ok(Before::Hello { name }) if name == "Ada"));
-        let Ok(Msg::Hello { name, quiz }) = serde_json::from_str::<Msg>(r#"{"type":"hello","name":"Bo"}"#) else { panic!() };
-        assert_eq!((name.as_str(), quiz), ("Bo", false), "a guest before the quiz cannot play it");
+        let Ok(Msg::Hello { name, quiz, modes }) = serde_json::from_str::<Msg>(r#"{"type":"hello","name":"Bo"}"#) else { panic!() };
+        assert_eq!((name.as_str(), quiz, modes), ("Bo", false, false), "a guest before the quiz cannot play it");
+        // One before its other questions plays only the names of the songs.
+        let Ok(Msg::Hello { quiz: true, modes: false, .. }) = serde_json::from_str::<Msg>(r#"{"type":"hello","name":"Bo","quiz":true}"#) else { panic!() };
+        // A guest before them reads a game of them as one of the names, which a host sends it
+        // not, and a host before them starts games a guest after them reads as one of the names.
+        let start = r#"{"type":"quiz_start","game":1,"rounds":10,"source":"","you":1,"scores":[]}"#;
+        let Ok(Msg::Quiz(QuizMsg::QuizStart { mode: Mode::Song, .. })) = serde_json::from_str::<Msg>(start) else { panic!() };
+        let round = line(&Msg::Quiz(quiz_msgs()[2].clone()));
+        assert!(!round.contains("clue"), "a round of names goes as it did: {round}");
+        let Ok(Msg::Quiz(QuizMsg::QuizRound { clue: None, .. })) = serde_json::from_str::<Msg>(&round) else { panic!("{round}") };
         // A guest of this version does not know a later kind of quiz message either.
         assert!(serde_json::from_str::<Msg>(r#"{"type":"quiz_chat","game":1}"#).is_err());
     }
@@ -1449,7 +1480,7 @@ mod tests {
         let local = Track { uri: "spotify:local:a:b:c:1".into(), ..song(A, 1) };
         assert!(quiz_in(QuizMsg::QuizPrepare { game: 1, n: 1, song: local.clone() }, true, 0.).is_none());
         let three = (0..3).map(|_| Choice::default()).collect();
-        let round = |song, choices| QuizMsg::QuizRound { game: 1, n: 1, song, start: Cue::Ms(0), for_ms: 10_000, choices, at: 0 };
+        let round = |song, choices| QuizMsg::QuizRound { game: 1, n: 1, song, start: Cue::Ms(0), for_ms: 10_000, choices, at: 0, clue: None };
         assert!(quiz_in(round(song(A, 1), three), true, 0.).is_none());
         let four = || (0..4).map(|_| Choice { title: "t".repeat(400), artists: "\u{7}Ada".into() }).collect::<Vec<_>>();
         assert!(quiz_in(round(local.clone(), four()), true, 0.).is_none());
@@ -1457,17 +1488,19 @@ mod tests {
         assert!(quiz_in(QuizMsg::QuizReveal { game: 1, n: 1, answer: 0, scores: Vec::new(), song: local }, true, 0.).is_none());
         assert!(quiz_in(QuizMsg::QuizGuess { game: 1, n: 1, choice: Some(4), ms: 0 }, false, 0.).is_none());
         // What is too long or out of place is cut down.
-        let wild = QuizMsg::QuizRound { game: 1, n: 1, song: song(A, 1), start: Cue::Fraction(f32::NAN), for_ms: 1 << 40, choices: four(), at: 0 };
-        let Some(QuizMsg::QuizRound { start, for_ms, choices, .. }) = quiz_in(wild, true, 0.) else { panic!() };
+        let clue = Clue { title: "\u{7}Song".into(), artists: "a".repeat(400), line: "w".repeat(900), sung: Some(5) };
+        let wild = QuizMsg::QuizRound { game: 1, n: 1, song: song(A, 1), start: Cue::Fraction(f32::NAN), for_ms: 1 << 40, choices: four(), at: 0, clue: Some(clue) };
+        let Some(QuizMsg::QuizRound { start, for_ms, choices, clue: Some(clue), .. }) = quiz_in(wild, true, 0.) else { panic!() };
         assert_eq!((start, for_ms, choices[0].title.chars().count(), choices[0].artists.as_str()), (Cue::Fraction(0.5), 30_000, 300, "Ada"));
-        let far = QuizMsg::QuizRound { game: 1, n: 1, song: song(A, 1), start: Cue::Fraction(3.), for_ms: 10, choices: four(), at: 0 };
+        assert_eq!((clue.title.as_str(), clue.artists.chars().count(), clue.line.chars().count(), clue.sung), ("Song", 300, 300, Some(5)));
+        let far = QuizMsg::QuizRound { game: 1, n: 1, song: song(A, 1), start: Cue::Fraction(3.), for_ms: 10, choices: four(), at: 0, clue: None };
         let Some(QuizMsg::QuizRound { start, for_ms, .. }) = quiz_in(far, true, 0.) else { panic!() };
         assert_eq!(for_ms, 1_000);
         assert_eq!(start, Cue::Fraction(1.));
         let many = (0..40).map(|i| Score { id: i, name: " ".into(), ..Default::default() }).collect();
         let Some(QuizMsg::QuizEnd { scores, .. }) = quiz_in(QuizMsg::QuizEnd { game: 1, scores: many }, true, 0.) else { panic!() };
         assert_eq!((scores.len(), scores[0].name.as_str()), (MAX_GUESTS + 1, "Fourify"));
-        let Some(QuizMsg::QuizStart { rounds, .. }) = quiz_in(QuizMsg::QuizStart { game: 1, rounds: 900, source: String::new(), you: 1, scores: Vec::new() }, true, 0.) else { panic!() };
+        let Some(QuizMsg::QuizStart { rounds, .. }) = quiz_in(QuizMsg::QuizStart { game: 1, rounds: 900, source: String::new(), you: 1, scores: Vec::new(), mode: Mode::Year }, true, 0.) else { panic!() };
         assert_eq!(rounds, 50);
     }
 
