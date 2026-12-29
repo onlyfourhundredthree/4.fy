@@ -24,7 +24,11 @@ pub fn card_color() -> Color {
 
 /// Width of what is on a page whose panel is `w` wide.
 pub fn page_column(w: f32) -> f32 {
-    (w - 2. * (SIDE + 24.)).max(120.)
+    (w - 2. * page_margin()).max(120.)
+}
+/// From the edge of the page panel to what is on the page.
+pub fn page_margin() -> f32 {
+    if phone::on() { phone::MARGIN } else { SIDE + 24. }
 }
 /// Size of the cover in a page head that is `w` wide.
 pub fn head_cover(w: f32) -> f32 {
@@ -38,7 +42,7 @@ fn profile_edge(w: f32) -> f32 {
 }
 /// Draws the seal in front of the kind of a page.
 pub type Badge = fn(&mut Ui, Vec2, f32);
-fn slab(id: &str, a: Rect) -> Panel {
+pub(crate) fn slab(id: &str, a: Rect) -> Panel {
     let plain = Material { tint: Some(panel_color()), shadow: 0., ..Material::REGULAR };
     Panel::new(id, a).padding(0.).corner(corner()).material(plain)
 }
@@ -191,7 +195,7 @@ impl Desk {
         Color::from_hsv(hue, sat, value.clamp(0.25, 0.62))
     }
     /// Compact sticky title bar that fades in over the page as a profile scrolls.
-    fn profile_sticky(&mut self, ctx: &mut Context, main: Rect, shown: f32) {
+    pub(crate) fn profile_sticky(&mut self, ctx: &mut Context, main: Rect, shown: f32) {
         if shown < 0.5 {
             return;
         }
@@ -234,13 +238,13 @@ impl Desk {
         ui.opacity = shown * title_t;
         ui.spacing = 0.;
         let title = Rect {
-            min: vec2(main.left() + SIDE + 24., main.top()),
-            max: vec2(main.right() - SIDE - 24., main.top() + height),
+            min: vec2(main.left() + page_margin(), main.top()),
+            max: vec2(main.right() - page_margin(), main.top() + height),
         };
         text(&mut ui, title, &name, 21.5, Weight::Bold, WHITE);
     }
     /// The panel under the page, tinted by the page down to where its songs begin.
-    fn page_panel(&mut self, ctx: &mut Context, a: Rect, shown: f32) {
+    pub(crate) fn page_panel(&mut self, ctx: &mut Context, a: Rect, shown: f32) {
         let page = self.pages.get(&self.route).cloned();
         let art = match page.as_deref() {
             Some(Page::List(p)) => Some(&p.art),
@@ -447,7 +451,7 @@ impl Desk {
         }
         r
     }
-    fn lyrics_page(&mut self, ctx: &mut Context, a: Rect, song: &Track, shown: f32) {
+    pub(crate) fn lyrics_page(&mut self, ctx: &mut Context, a: Rect, song: &Track, shown: f32) {
         let color = self.cover_color(Some((&song.art, song.color)));
         region(ctx, "lyrics-page", a, |ui| {
             ui.opacity = shown;

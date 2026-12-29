@@ -44,6 +44,7 @@ mod menus;
 mod native;
 mod offline;
 mod pages;
+mod phone;
 mod playback;
 mod proxy;
 mod quiz;
@@ -367,7 +368,8 @@ impl Fourify {
                         t,
                         false,
                     );
-                    let code_box = sub(a, 80., 147., w - 160., 68.);
+                    let side = if w < 420. { 12. } else { 80. };
+                    let code_box = sub(a, side, 147., w - 2. * side, 68.);
                     surface(ui, code_box, 21., 0.25);
                     center(ui, code_box.shrink(8.), code, 36., Weight::Bold, ACCENT);
                     center(
@@ -486,8 +488,8 @@ impl App for Fourify {
         !chrome::OWN_FRAME
     }
     fn corner_radius(&self) -> f32 {
-        // DWM rounds the window on Windows.
-        if cfg!(any(windows, target_os = "macos")) {
+        // DWM rounds the window on Windows, and a phone has the corners of its screen.
+        if cfg!(any(windows, target_os = "macos", target_os = "android")) {
             0.
         } else {
             14.
