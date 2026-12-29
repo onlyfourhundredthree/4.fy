@@ -112,6 +112,11 @@ jobs:
           "Version $env:VERSION for: $($crates -join ', ')"
 
       - name: Build
+        # The key of Fourify's Last.fm application, from the secrets of the repository. Without
+        # them the build has no Last.fm (rustify-core/src/lastfm.rs).
+        env:
+          FOURIFY_LASTFM_KEY: ${{ secrets.LASTFM_API_KEY }}
+          FOURIFY_LASTFM_SECRET: ${{ secrets.LASTFM_SHARED_SECRET }}
         run: cargo build --locked --release -p rustify
 
       - name: Package

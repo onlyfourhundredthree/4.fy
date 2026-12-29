@@ -1897,6 +1897,7 @@ impl Desk {
         if self.extra.fill_presence() {
             note(ui, tr("Spotify can’t show songs of YouTube Music or files of this computer, so Fourify shows them on its own card."));
         }
+        lastfm_settings(ui, &q);
         if !searching { group(ui, tr("Storage")); }
         if let Some(a) = self.setting(ui, tr("Cache limit after restart")) {
             let limits = [128, 256, 512, 1024, 2048];
@@ -2450,6 +2451,85 @@ fn choice(ui: &mut Ui, key: impl std::hash::Hash, a: Rect, label: &str, on: bool
 fn group(ui: &mut Ui, s: &str) {
     ui.space(14.);
     section_title(ui, s)
+}
+
+/// Last.fm, which keeps a list of the songs one hears.
+fn lastfm_settings(ui: &mut Ui, q: &str) {
+    use crate::lastfm::{self, Link};
+    let searching = !q.is_empty();
+    if searching {
+        if !settings_hit_any(q, &["Last.fm", "scrobble", "Scrobble to Last.fm"]) {
+            return;
+        }
+        settings_mark()
+    } else {
+        group(ui, "Last.fm")
+    }
+    let note = |ui: &mut Ui, s: &str| {
+        if !searching {
+            ui.styled_text(s, TextStyle::new(14.).wrap(ui.available_width()), muted_color());
+        }
+    };
+    if !rustify_core::lastfm::available() {
+        note(ui, tr("This copy of Fourify was built without Last.fm."));
+        return;
+    }
+    let s = lastfm::status();
+    match &s.link {
+        Link::Off | Link::Failed => {
+            // Not the Connect of Spotify, with its own word.
+            let connect = tr("Connect|account");
+            let w = button_width(ui, connect, 14., 32., 64.);
+            let b = setting_row(ui, tr("Scrobble to Last.fm"), w);
+            if pill(ui, "lastfm-connect", sub(b, 0., 0., w, 34.), connect, None, false) {
+                lastfm::connect()
+            }
+            note(
+                ui,
+                if s.link == Link::Failed {
+                    tr("Couldn’t reach Last.fm. Try again in a moment.")
+                } else if s.revoked {
+                    tr("Last.fm no longer accepts Fourify. Connect again to go on.")
+                } else {
+                    tr("Songs you hear in Fourify are added to your Last.fm profile.")
+                },
+            )
+        }
+        Link::Asking | Link::Waiting(_) => {
+            let waiting = matches!(s.link, Link::Waiting(_));
+            let open = if waiting { button_width(ui, tr("Open page"), 14., 32., 64.) } else { 0. };
+            let cancel = button_width(ui, tr("Cancel"), 14., 32., 64.);
+            let gap = if waiting { 8. } else { 0. };
+            let b = setting_row(ui, tr("Scrobble to Last.fm"), open + gap + cancel);
+            if waiting && pill(ui, "lastfm-open", sub(b, 0., 0., open, 34.), tr("Open page"), None, false) {
+                lastfm::open_again()
+            }
+            if pill(ui, "lastfm-cancel", sub(b, open + gap, 0., cancel, 34.), tr("Cancel"), None, false) {
+                lastfm::cancel()
+            }
+            note(
+                ui,
+                if waiting {
+                    tr("Allow Fourify on the Last.fm page that opened in your browser. This page updates on its own.")
+                } else {
+                    tr("Asking Last.fm…")
+                },
+            )
+        }
+        Link::On(name) => {
+            let w = button_width(ui, tr("Disconnect"), 14., 32., 64.);
+            let b = setting_row(ui, &tf("Connected to Last.fm as {name}", &[("name", name)]), w);
+            if pill(ui, "lastfm-disconnect", sub(b, 0., 0., w, 34.), tr("Disconnect"), None, false) {
+                lastfm::disconnect()
+            }
+            let rule = tr("A song is added once you hear half of it, or 4 minutes of a longer one. Podcasts aren’t added.");
+            let text = match s.waiting {
+                0 => rule.to_owned(),
+                n => format!("{rule} {}", tf("Songs waiting to be sent: {count}", &[("count", &n.to_string())])),
+            };
+            note(ui, &text)
+        }
+    }
 }
 #[cfg(test)]
 mod tests {

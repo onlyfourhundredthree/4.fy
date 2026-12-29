@@ -10,6 +10,7 @@ pub mod discord;
 pub mod dj;
 pub mod downloads;
 pub mod error;
+pub mod lastfm;
 pub mod local_files;
 pub mod login;
 pub mod lyrics;

@@ -56,6 +56,9 @@ pub struct Play {
     /// The address of a cover.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub art: String,
+    /// How long the song is, in milliseconds, for Last.fm. Not kept.
+    #[serde(skip)]
+    pub length: u64,
 }
 impl Play {
     fn local(&self) -> i64 {
@@ -90,7 +93,8 @@ impl Current {
         }
         self.last = now
     }
-    fn counted(self) -> Option<Play> {
+    fn counted(mut self) -> Option<Play> {
+        self.play.length = self.length;
         counts(self.play.ms, self.length).then_some(self.play)
     }
 }
@@ -133,6 +137,7 @@ impl Tracker {
                     artists: t.artists.clone(),
                     album: t.album.clone(),
                     art: web_cover(&t.art),
+                    length: 0,
                 },
                 generation: s.playback_generation,
                 length: s.duration_ms.max(t.duration_ms),
@@ -189,8 +194,10 @@ pub fn watch(player: Player) {
             let s = player.snapshot();
             let ended = tracker().observe(&s, Instant::now(), session::now_ms(), utc_offset);
             if let Some(p) = ended {
+                crate::lastfm::played(&p);
                 history::record(&folder(), &p)
             }
+            crate::lastfm::heard(&s);
         }
     });
 }
@@ -199,6 +206,7 @@ pub fn watch(player: Player) {
 pub fn close() {
     let ended = tracker().finish(Instant::now());
     if let Some(p) = ended {
+        crate::lastfm::played(&p);
         history::record_last(&folder(), &p)
     }
 }

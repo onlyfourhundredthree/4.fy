@@ -379,6 +379,7 @@ impl Desk {
         }
         if !cfg!(test) {
             stats::watch(d.player.clone());
+            crate::lastfm::start();
             d.jobs.dj_access();
             // YouTube Music is always on, so its first song, or a Jam's, need not wait for yt-dlp.
             d.jobs.youtube_ready();
@@ -1853,6 +1854,10 @@ impl Desk {
         self.quiz_tick(ctx);
         self.touch_library();
         self.freshen_library(ctx);
+        // The page of last.fm where the listener allows Fourify.
+        if let Some(page) = crate::lastfm::take_page() {
+            ctx.host_commands.push(rust_glass::context::HostCommand::OpenUrl(page))
+        }
         self.feed_release_watch();
         self.remember_played();
         self.dj_tick(ctx);

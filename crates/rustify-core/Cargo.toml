@@ -18,6 +18,8 @@ base64 = "0.22"
 ring = "0.17"
 flate2 = { version = "1", features = ["zlib-rs"] }
 whatlang = "0.18"
+# Last.fm signs its requests with MD5.
+md-5 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

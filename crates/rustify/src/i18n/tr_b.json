@@ -1099,6 +1099,19 @@
  "Fourify can’t open this link": "Fourify bu bağlantıyı açamıyor",
  "Menu": "Menü",
  "Turned off, a place leaves the menu on the left and opens from here.": "Kapattığınız yer soldaki menüden kalkar ve buradan açılır.",
- "Show {name} in the menu": "{name} menüde gösterilsin"
+ "Show {name} in the menu": "{name} menüde gösterilsin",
+ "This copy of Fourify was built without Last.fm.": "Fourify'ın bu kopyası Last.fm olmadan derlendi.",
+ "Scrobble to Last.fm": "Dinlediklerimi Last.fm'e kaydet",
+ "Connect|account": "Bağlan",
+ "Couldn’t reach Last.fm. Try again in a moment.": "Last.fm'e ulaşılamadı. Birazdan yeniden deneyin.",
+ "Last.fm no longer accepts Fourify. Connect again to go on.": "Last.fm artık Fourify'ı kabul etmiyor. Devam etmek için yeniden bağlanın.",
+ "Songs you hear in Fourify are added to your Last.fm profile.": "Fourify'da dinlediğiniz şarkılar Last.fm profilinize eklenir.",
+ "Open page": "Sayfayı aç",
+ "Allow Fourify on the Last.fm page that opened in your browser. This page updates on its own.": "Tarayıcınızda açılan Last.fm sayfasında Fourify'a izin verin. Bu sayfa kendiliğinden güncellenir.",
+ "Asking Last.fm…": "Last.fm'e soruluyor…",
+ "Disconnect": "Bağlantıyı kes",
+ "Connected to Last.fm as {name}": "Last.fm'e {name} olarak bağlı",
+ "A song is added once you hear half of it, or 4 minutes of a longer one. Podcasts aren’t added.": "Bir şarkı, yarısını ya da uzun bir şarkının 4 dakikasını dinlediğinizde eklenir. Podcast'ler eklenmez.",
+ "Songs waiting to be sent: {count}": "Gönderilmeyi bekleyen şarkı: {count}"
 }
 

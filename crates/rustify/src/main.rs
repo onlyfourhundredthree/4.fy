@@ -24,6 +24,7 @@ mod jam_quiz;
 mod jam_ui;
 #[cfg(feature = "lab")]
 mod lab;
+mod lastfm;
 mod media;
 mod memory;
 mod mini;
