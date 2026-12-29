@@ -73,9 +73,8 @@ impl Desk {
             self.v.expanded = false
         } else if self.v.library_search {
             self.search_library(ctx, false)
-        } else if self.route == Route::Quiz {
-            self.quiz_escape()
         }
+        // Escape never leaves the song quiz: a press meant for something else lost the game.
         self.v.editing = false
     }
     /// Clears the search, and leaves its results for the page it began on.

@@ -1303,14 +1303,6 @@ impl Desk {
             _ => {}
         }
     }
-    /// Escape leaves the page, whatever the game is at.
-    pub fn quiz_escape(&mut self) {
-        if self.v.past.is_empty() {
-            self.visit(Route::home())
-        } else {
-            self.history_back()
-        }
-    }
     /// The page is left: the game ends, and what it found is read again next time. Songs whose
     /// release years or lyrics did not come may come then.
     pub fn quiz_left(&mut self) {
