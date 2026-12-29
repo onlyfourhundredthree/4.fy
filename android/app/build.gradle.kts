@@ -2,6 +2,11 @@ plugins {
     id("com.android.application")
 }
 
+// The key that signs every released APK, from the secrets of the repository: the Release workflow
+// writes the keystore to a file and passes where it is. An APK with another key does not install
+// over the one on the phone. Without it, as when built by hand, a release APK is left unsigned.
+val releaseKeystore = System.getenv("FOURIFY_KEYSTORE")?.takeIf { it.isNotBlank() }
+
 android {
     // The id of the app on every phone: an APK with another one is another app, with its own
     // data. It must never change.
@@ -14,7 +19,7 @@ android {
         minSdk = 29
         // 35 lets the app opt out of drawing under the system bars (res/values/themes.xml).
         targetSdk = 35
-        // The workflow passes the version of the build; by hand it is 1 and 0.0.0.
+        // The workflows pass the version of the build; by hand it is 1 and 0.0.0.
         versionCode = (findProperty("fourifyVersionCode") as String?)?.toInt() ?: 1
         versionName = findProperty("fourifyVersionName") as String? ?: "0.0.0"
         ndk {
@@ -22,10 +27,29 @@ android {
         }
     }
 
+    signingConfigs {
+        releaseKeystore?.let { path ->
+            create("release") {
+                storeFile = file(path)
+                // keytool makes a PKCS12 keystore, where the key has the password of the store.
+                storePassword = System.getenv("FOURIFY_KEYSTORE_PASSWORD")
+                keyPassword = System.getenv("FOURIFY_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("FOURIFY_KEY_ALIAS") ?: "fourify"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
         }
+    }
+
+    lint {
+        // Fourify is not on Google Play, whose rules lint checks before a release build, the
+        // target SDK first. The test APKs, built without lint, are the same code.
+        checkReleaseBuilds = false
     }
 
     compileOptions {

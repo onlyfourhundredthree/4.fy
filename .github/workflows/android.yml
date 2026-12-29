@@ -1,12 +1,14 @@
 name: Android
 
 # Builds a test APK of Fourify for Android phones (arm64, Android 10 or newer) and keeps it as an
-# artifact of the run for 14 days: Actions > the run > Artifacts. Nothing is released yet.
+# artifact of the run for 14 days: Actions > the run > Artifacts. The Release workflow builds the
+# APKs that are released, signed with the key of Fourify.
 #
 # Cargo builds the app as librustify.so with the NDK of the runner, and Gradle puts it into an
-# APK with the Java shell in android/. Every APK is signed with the same debug key, kept in the
-# cache of the repository, so a new one installs over the last. If the cache loses it (a week
-# without a run), the next APK has a new key and Android asks to remove the old app first.
+# APK with the Java shell in android/. Every test APK is signed with the same debug key, kept in
+# the cache of the repository, so a new one installs over the last. If the cache loses it (a week
+# without a run), the next APK has a new key and Android asks to remove the old app first. The
+# same goes between a test APK and a released one, whose keys differ.
 
 on:
   push:
