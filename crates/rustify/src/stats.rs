@@ -82,6 +82,8 @@ pub fn counts(heard: u64, length: u64) -> bool {
 struct Current {
     play: Play,
     generation: u64,
+    /// Grows when a song ends, and when one on repeat begins again in place.
+    finished: u64,
     length: u64,
     last: Instant,
     playing: bool,
@@ -116,7 +118,8 @@ impl Tracker {
         let playing = s.is_playing() && !s.audio_loading;
         if let Some(c) = &mut self.current {
             c.heard(now);
-            if track.is_some_and(|t| t.uri == c.play.uri) && s.playback_generation == c.generation {
+            // A song on repeat is a play each time it begins again.
+            if track.is_some_and(|t| t.uri == c.play.uri) && s.playback_generation == c.generation && s.finished_serial == c.finished {
                 // It begins when it is first heard, not when it was put on paused.
                 if playing && c.play.ms == 0 {
                     c.play.at = wall
@@ -141,6 +144,7 @@ impl Tracker {
                     length: 0,
                 },
                 generation: s.playback_generation,
+                finished: s.finished_serial,
                 length: s.duration_ms.max(t.duration_ms),
                 last: now,
                 playing,
@@ -950,6 +954,23 @@ mod tests {
         let again = song("spotify:track:c", 200_000, 4, true);
         assert_eq!(listen(&mut t, &c, start, 52, 35).len(), 0);
         assert_eq!(listen(&mut t, &again, start, 87, 1).len(), 1);
+    }
+
+    #[test]
+    fn a_song_on_repeat_is_a_play_each_time() {
+        let start = Instant::now();
+        let mut t = Tracker::new();
+        let mut on = song("spotify:track:loop", 60_000, 1, true);
+        assert!(listen(&mut t, &on, start, 0, 60).is_empty());
+        // Repeat-one begins it again in place: the same song and generation, a song more ended.
+        on.finished_serial += 1;
+        let first = listen(&mut t, &on, start, 60, 60);
+        assert_eq!(first.len(), 1);
+        assert_eq!((first[0].ms, first[0].at), (60_000, 1_000_000));
+        on.finished_serial += 1;
+        let second = listen(&mut t, &on, start, 120, 1);
+        assert_eq!(second.len(), 1);
+        assert_eq!((second[0].ms, second[0].at), (60_000, 1_000_000 + 60_000), "it began when it began again");
     }
 
     #[test]
