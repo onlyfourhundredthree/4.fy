@@ -46,6 +46,51 @@ pub fn with_context<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Res
     done.map_err(|e| log::warn!("android: {e}")).ok()
 }
 
+/// What the soft keyboard types, which winit does not pass on. GameActivity gives the keyboard an
+/// editor of its own, and what changes in that is typed into the field with the focus, see
+/// [`crate::input::soft_edits`].
+#[derive(Default)]
+pub(crate) struct Typing {
+    /// The text of the editor as it was last seen.
+    seen: String,
+}
+
+impl Typing {
+    /// A field has the focus, or a press in it moved its caret: the keyboard comes up, also when
+    /// it was put away. A new focus empties the editor, whose end is then where the caret is.
+    /// What the field has already is not in the editor, and the keyboard sends a Backspace there
+    /// as a key.
+    pub(crate) fn focus(&mut self, new: bool) {
+        let Some(app) = app() else { return };
+        if new {
+            app.set_text_input_state(Default::default());
+            self.seen = app.text_input_state().text;
+        }
+        // winit asks for it as implicit, which Android may ignore.
+        app.show_soft_input(false);
+    }
+
+    /// No field has the focus.
+    pub(crate) fn blur(&mut self) {
+        if let Some(app) = app() {
+            // winit takes away only a keyboard that came up implicitly.
+            app.hide_soft_input(false);
+        }
+    }
+
+    /// Adds what the keyboard typed since the last time to `events`. True when it typed.
+    pub(crate) fn poll(&mut self, events: &mut Vec<crate::input::Event>) -> bool {
+        let Some(app) = app() else { return false };
+        let now = app.text_input_state().text;
+        if now == self.seen {
+            return false;
+        }
+        crate::input::soft_edits(&self.seen, &now, events);
+        self.seen = now;
+        true
+    }
+}
+
 /// `Intent.FLAG_ACTIVITY_NEW_TASK`.
 const NEW_TASK: i32 = 0x1000_0000;
 

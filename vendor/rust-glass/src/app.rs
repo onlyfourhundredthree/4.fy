@@ -600,6 +600,8 @@ struct Host<A: App> {
     /// Since when the window is hidden or minimized, and whether what it draws with is freed.
     hidden_since: Option<Instant>,
     released: bool,
+    #[cfg(target_os = "android")]
+    typing: crate::android::Typing,
 }
 
 /// Opens a window and runs `app` until the window closes.
@@ -642,6 +644,8 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         window_dark: None,
         hidden_since: None,
         released: false,
+        #[cfg(target_os = "android")]
+        typing: Default::default(),
     };
     let ran = el.run_app(&mut host).map_err(|e| e.to_string());
     host.app.closed();
@@ -936,12 +940,18 @@ impl<A: App> Host<A> {
                     if live.ime.is_none() {
                         live.window.set_ime_allowed(true);
                     }
+                    #[cfg(target_os = "android")]
+                    self.typing.focus(live.ime.is_none());
                     live.window.set_ime_cursor_area(
                         PhysicalPosition::new(r.min.x * ppp, r.min.y * ppp),
                         PhysicalSize::new(r.width().max(1.0) * ppp, r.height().max(1.0) * ppp),
                     );
                 }
-                None => live.window.set_ime_allowed(false),
+                None => {
+                    live.window.set_ime_allowed(false);
+                    #[cfg(target_os = "android")]
+                    self.typing.blur();
+                }
             }
             live.ime = self.ctx.ime_area;
         }
@@ -1521,6 +1531,11 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         }
         let now = Instant::now();
         let long_press = self.long_press(now);
+        // What the soft keyboard typed comes with no event of winit, only a wake.
+        #[cfg(target_os = "android")]
+        if self.live.as_ref().is_some_and(|l| l.ime.is_some()) && self.typing.poll(&mut self.events) {
+            self.redraw = true;
+        }
         let hidden = match &self.live {
             Some(l) => l.window.is_minimized() == Some(true) || l.window.is_visible() == Some(false),
             None => self.parked.is_some() || self.bare.is_some(),
