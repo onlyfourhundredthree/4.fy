@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Android shows of Fourify in its own language: the notification of the song that plays
+     and its channel in the settings. The rest of the app is translated in crates/rustify/src/i18n,
+     and these follow its words. -->
+<resources>
+    <string name="now_playing">Now playing</string>
+    <string name="previous">Previous</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="next">Next</string>
+</resources>

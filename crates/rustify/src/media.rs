@@ -1,8 +1,8 @@
-//! Platform transport controls: Windows SMTC, Linux MPRIS2 D-Bus and macOS
-//! Now Playing / remote commands.
+//! Platform transport controls: Windows SMTC, Linux MPRIS2 D-Bus, macOS
+//! Now Playing / remote commands and the media session of Android.
 #[cfg(windows)]
 use super::*;
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
 use super::*;
 
 #[cfg(windows)]
@@ -1205,12 +1205,377 @@ mod macos {
 #[cfg(target_os = "macos")]
 pub use macos::Media;
 
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+/// What the notification of Android shows, to tell when it has to change. Plain, so that its
+/// tests run on any computer.
+#[cfg(any(target_os = "android", test))]
+mod shown {
+    use rustify_player::PlayerState;
+    use std::time::Instant;
+
+    /// How far the time of a song may be from where the notification has it moving on to.
+    const DRIFT_MS: i64 = 1500;
+
+    /// Whether the song plays or waits, paused or loading. None when nothing is to be shown.
+    pub fn playing(a: &PlayerState) -> Option<bool> {
+        if a.is_playing() && !a.audio_loading {
+            Some(true)
+        } else if a.now_playing.is_some() && (a.paused || a.audio_loading) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// The song as the player has it now.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Song<'a> {
+        pub uri: &'a str,
+        pub title: &'a str,
+        pub artist: &'a str,
+        pub album: &'a str,
+        pub duration_ms: u64,
+        pub playing: bool,
+        pub position_ms: u64,
+    }
+
+    /// The song as the notification has shown it since `at`.
+    pub struct Shown {
+        uri: String,
+        title: String,
+        artist: String,
+        album: String,
+        duration_ms: u64,
+        playing: bool,
+        position_ms: u64,
+        at: Instant,
+    }
+
+    impl Shown {
+        pub fn new(s: &Song, at: Instant) -> Self {
+            Self {
+                uri: s.uri.into(),
+                title: s.title.into(),
+                artist: s.artist.into(),
+                album: s.album.into(),
+                duration_ms: s.duration_ms,
+                playing: s.playing,
+                position_ms: s.position_ms,
+                at,
+            }
+        }
+
+        /// Whether the notification has to show `s` at `now`: another song, a pause or a play,
+        /// or a time that playing on does not explain, after a seek.
+        pub fn stale(&self, s: &Song, now: Instant) -> bool {
+            let then = (self.uri.as_str(), self.title.as_str(), self.artist.as_str(), self.album.as_str());
+            if then != (s.uri, s.title, s.artist, s.album)
+                || (self.duration_ms, self.playing) != (s.duration_ms, s.playing)
+            {
+                return true;
+            }
+            let moved = if self.playing { now.saturating_duration_since(self.at).as_millis() as i64 } else { 0 };
+            (s.position_ms as i64 - self.position_ms as i64 - moved).abs() > DRIFT_MS
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::time::Duration;
+
+        fn song(playing: bool, position_ms: u64) -> Song<'static> {
+            Song {
+                uri: "spotify:track:a",
+                title: "Song",
+                artist: "Artist",
+                album: "Album",
+                duration_ms: 180_000,
+                playing,
+                position_ms,
+            }
+        }
+
+        #[test]
+        fn a_song_that_plays_on_is_not_shown_again() {
+            let t = Instant::now();
+            let shown = Shown::new(&song(true, 10_000), t);
+            assert!(!shown.stale(&song(true, 11_000), t + Duration::from_secs(1)));
+            assert!(!shown.stale(&song(true, 55_200), t + Duration::from_secs(45)));
+            let paused = Shown::new(&song(false, 10_000), t);
+            assert!(!paused.stale(&song(false, 10_000), t + Duration::from_secs(30)));
+        }
+
+        #[test]
+        fn a_seek_a_pause_or_another_song_is_shown() {
+            let t = Instant::now();
+            let later = t + Duration::from_secs(1);
+            let shown = Shown::new(&song(true, 10_000), t);
+            assert!(shown.stale(&song(true, 30_000), later));
+            assert!(shown.stale(&song(false, 11_000), later));
+            assert!(shown.stale(&Song { title: "Another", ..song(true, 11_000) }, later));
+            assert!(shown.stale(&Song { duration_ms: 200_000, ..song(true, 11_000) }, later));
+            let paused = Shown::new(&song(false, 10_000), t);
+            assert!(paused.stale(&song(false, 12_000), later));
+        }
+
+        #[test]
+        fn a_song_is_shown_while_it_plays_waits_or_loads() {
+            let mut a = PlayerState {
+                now_playing: Some(Default::default()),
+                playing: true,
+                audio_loading: true,
+                ..PlayerState::default()
+            };
+            assert_eq!(playing(&a), Some(false));
+            a.audio_loading = false;
+            assert_eq!(playing(&a), Some(true));
+            a.paused = true;
+            assert_eq!(playing(&a), Some(false));
+            a.paused = false;
+            a.playing = false;
+            assert_eq!(playing(&a), None);
+            a.now_playing = None;
+            a.paused = true;
+            assert_eq!(playing(&a), None);
+        }
+    }
+}
+
+/// Android: the song that plays goes to the service of
+/// android/app/src/main/java/app/fourify/player/PlaybackService.java, which shows it in a
+/// notification, on the lock screen and to headsets and cars, and keeps the app playing behind
+/// other apps. Their buttons come back through
+/// [`android::Java_app_fourify_player_PlaybackService_command`].
+#[cfg(target_os = "android")]
+mod android {
+    use super::shown::{playing, Shown, Song};
+    use rust_glass::android::jni::{self, objects::{JClass, JObject, JValue}, JNIEnv};
+    use rust_glass::winit::window::Window;
+    use rustify_player::{Player, PlayerState};
+    use std::io::Read;
+    use std::sync::atomic::{AtomicI8, Ordering};
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    // What a button asks, numbered as in PlaybackService.java.
+    const PLAY: i32 = 1;
+    const PAUSE: i32 = 2;
+    const NEXT: i32 = 3;
+    const PREVIOUS: i32 = 4;
+    const SEEK: i32 = 5;
+
+    const SERVICE: &str = "app.fourify.player.PlaybackService";
+    const MAX_ART_BYTES: usize = 8 * 1024 * 1024;
+
+    /// The player that the buttons are for, while there is a [`Media`].
+    static TARGET: Mutex<Option<(Player, Arc<AtomicI8>)>> = Mutex::new(None);
+
+    /// A button of the notification, the lock screen, a headset or a car. Java calls it on its
+    /// main thread, where it must not wait: the player only gets a message.
+    #[no_mangle]
+    pub extern "system" fn Java_app_fourify_player_PlaybackService_command(
+        _env: *mut std::ffi::c_void,
+        _class: *mut std::ffi::c_void,
+        what: i32,
+        arg: i64,
+    ) {
+        // A panic is not to go on into Java.
+        let _ = std::panic::catch_unwind(|| command(what, arg));
+    }
+
+    fn command(what: i32, arg: i64) {
+        let Some((p, direction)) = TARGET.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+            return;
+        };
+        let a = p.snapshot();
+        match what {
+            PLAY if !a.is_playing() && !a.audio_loading && a.now_playing.is_some() => p.toggle_pause(),
+            PAUSE if a.is_playing() => p.toggle_pause(),
+            NEXT => {
+                direction.store(1, Ordering::Relaxed);
+                p.next()
+            }
+            PREVIOUS => {
+                direction.store(-1, Ordering::Relaxed);
+                p.previous()
+            }
+            SEEK => {
+                let end = a.duration_ms.max(a.now_playing.as_ref().map_or(0, |s| s.duration_ms));
+                p.seek_ms((arg.max(0) as u64).min(end))
+            }
+            _ => {}
+        }
+    }
+
+    pub struct Media {
+        shown: Option<Shown>,
+        art_tx: Option<mpsc::Sender<String>>,
+        art_rx: mpsc::Receiver<(String, Vec<u8>)>,
+        /// The cover of the song, and whether Java has it.
+        art: Option<(String, bool)>,
+        pub direction: Arc<AtomicI8>,
+    }
+
+    impl Drop for Media {
+        fn drop(&mut self) {
+            let _ = self.hide();
+            let mut target = TARGET.lock().unwrap_or_else(|e| e.into_inner());
+            if target.as_ref().is_some_and(|(_, d)| Arc::ptr_eq(d, &self.direction)) {
+                *target = None
+            }
+        }
+    }
+
+    impl Media {
+        pub fn start(_w: &Window, player: &Player) -> Option<Self> {
+            let direction = Arc::new(AtomicI8::new(0));
+            *TARGET.lock().unwrap_or_else(|e| e.into_inner()) = Some((player.clone(), direction.clone()));
+            let (art_tx, art_rx) = art_worker();
+            Some(Self { shown: None, art_tx, art_rx, art: None, direction })
+        }
+
+        pub fn sync(&mut self, a: &PlayerState) -> Result<(), ()> {
+            let (Some(song), Some(playing)) = (&a.now_playing, playing(a)) else {
+                return self.hide();
+            };
+            // The song that Fourify opens with, paused, gets no notification until it plays.
+            if self.shown.is_none() && !playing {
+                return Ok(());
+            }
+            // None keeps the cover that Java has, and an empty one takes it away.
+            let mut cover = None;
+            let url = song.art.pick(640).and_then(|raw| crate::session::remote_image_url(&raw));
+            if self.art.as_ref().map(|(u, _)| u) != url.as_ref() {
+                if self.art.take().is_some_and(|(_, sent)| sent) {
+                    cover = Some(Vec::new())
+                }
+                if let Some(url) = url {
+                    if let Some(tx) = &self.art_tx {
+                        let _ = tx.send(url.clone());
+                    }
+                    self.art = Some((url, false))
+                }
+            }
+            while let Ok((url, bytes)) = self.art_rx.try_recv() {
+                if let Some((wanted, sent)) = &mut self.art {
+                    if *wanted == url {
+                        *sent = true;
+                        cover = Some(bytes)
+                    }
+                }
+            }
+            let next = Song {
+                uri: &song.uri,
+                title: &song.title,
+                artist: &song.artist_names,
+                album: song.album.as_ref().map_or("", |x| x.name.as_str()),
+                duration_ms: a.duration_ms.max(song.duration_ms),
+                playing,
+                position_ms: a.position_ms,
+            };
+            let now = Instant::now();
+            if cover.is_none() && self.shown.as_ref().is_some_and(|s| !s.stale(&next, now)) {
+                return Ok(());
+            }
+            // Kept also when Java fails, so that it is not called again every frame.
+            self.shown = Some(Shown::new(&next, now));
+            show(&next, cover.as_deref()).ok_or(())
+        }
+
+        fn hide(&mut self) -> Result<(), ()> {
+            self.art = None;
+            if self.shown.take().is_none() {
+                return Ok(());
+            }
+            service(|env, _, class| env.call_static_method(class, "hide", "()V", &[]).map(drop)).ok_or(())
+        }
+    }
+
+    /// Runs `f` with the application and the class of the service.
+    fn service(f: impl for<'a> FnOnce(&mut JNIEnv<'a>, &JObject, &JClass<'a>) -> jni::errors::Result<()>) -> Option<()> {
+        rust_glass::android::with_context(|env, app| {
+            let loader = env.call_method(app, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+            let name = env.new_string(SERVICE)?;
+            let class = env
+                .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?
+                .l()?;
+            f(env, app, &JClass::from(class))
+        })
+    }
+
+    fn show(s: &Song, cover: Option<&[u8]>) -> Option<()> {
+        service(|env, app, class| {
+            let title = env.new_string(s.title)?;
+            let artist = env.new_string(s.artist)?;
+            let album = env.new_string(s.album)?;
+            let bytes = match cover {
+                Some(b) => Some(env.byte_array_from_slice(b)?),
+                None => None,
+            };
+            let none = JObject::null();
+            let picture: &JObject = bytes.as_deref().unwrap_or(&none);
+            let position = if s.duration_ms > 0 { s.position_ms.min(s.duration_ms) } else { s.position_ms };
+            env.call_static_method(
+                class,
+                "show",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJZ[B)V",
+                &[
+                    JValue::Object(app),
+                    JValue::Object(&title),
+                    JValue::Object(&artist),
+                    JValue::Object(&album),
+                    JValue::Long(s.duration_ms as i64),
+                    JValue::Long(position as i64),
+                    JValue::Bool(s.playing.into()),
+                    JValue::Object(picture),
+                ],
+            )
+            .map(drop)
+        })
+    }
+
+    /// Fetches covers on a thread of its own, the last one asked for.
+    fn art_worker() -> (Option<mpsc::Sender<String>>, mpsc::Receiver<(String, Vec<u8>)>) {
+        let (req_tx, req_rx) = mpsc::channel::<String>();
+        let (res_tx, res_rx) = mpsc::channel::<(String, Vec<u8>)>();
+        let spawned = std::thread::Builder::new().name("android-media-cover".into()).spawn(move || {
+            let Ok(client) = reqwest::blocking::Client::builder().timeout(Duration::from_secs(10)).build() else {
+                return;
+            };
+            while let Ok(mut url) = req_rx.recv() {
+                // Songs skipped quickly need only the cover of the last one.
+                while let Ok(newer) = req_rx.try_recv() {
+                    url = newer;
+                }
+                let Ok(resp) = client.get(&url).send() else { continue };
+                if !resp.status().is_success() || resp.content_length().is_some_and(|len| len > MAX_ART_BYTES as u64) {
+                    continue;
+                }
+                let mut bytes = Vec::new();
+                if resp.take(MAX_ART_BYTES as u64 + 1).read_to_end(&mut bytes).is_err()
+                    || bytes.is_empty()
+                    || bytes.len() > MAX_ART_BYTES
+                {
+                    continue;
+                }
+                if res_tx.send((url, bytes)).is_err() {
+                    break;
+                }
+            }
+        });
+        (spawned.ok().map(|_| req_tx), res_rx)
+    }
+}
+
+#[cfg(target_os = "android")]
+pub use android::Media;
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
 pub struct Media {
     pub direction: Arc<std::sync::atomic::AtomicI8>,
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
 impl Media {
     pub fn start(_w: &Window, _player: &Player) -> Option<Self> {
         None

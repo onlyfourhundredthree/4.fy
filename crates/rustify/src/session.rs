@@ -76,7 +76,7 @@ pub fn iso(ms: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
 }
 
-fn remote_image_url(raw: &str) -> Option<String> {
+pub(crate) fn remote_image_url(raw: &str) -> Option<String> {
     if let Some(id) = raw.strip_prefix("spotify:image:") {
         return Some(format!("https://i.scdn.co/image/{id}"));
     }

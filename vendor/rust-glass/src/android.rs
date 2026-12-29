@@ -10,6 +10,8 @@ use std::sync::Mutex;
 
 /// The app as Android started it.
 pub use winit::platform::android::activity::AndroidApp;
+/// For an app that calls more of Java, with [`with_context`].
+pub use jni;
 
 /// Android can start `android_main` again in the same process, with a new app.
 static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
@@ -23,16 +25,20 @@ pub(crate) fn app() -> Option<AndroidApp> {
     APP.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Runs `f` with the activity, on this thread. A Java exception is cleared and the result lost.
-fn with_activity<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> Option<T> {
+/// Runs `f` with the `android.app.Application` of the app, a Context, on this thread. A Java
+/// exception is cleared and the result lost.
+///
+/// `FindClass` of JNI sees only the classes of Android on a thread that Rust started: the
+/// classes of the app come from `getClassLoader()` of the context.
+pub fn with_context<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> Option<T> {
     let ctx = ndk_context::android_context();
-    // SAFETY: android-activity puts its Java VM and activity into the context before
+    // SAFETY: android-activity puts its Java VM and the application into the context before
     // `android_main`, and they live as long as the process.
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.ok()?;
     let mut env = vm.attach_current_thread().ok()?;
-    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+    let app = unsafe { JObject::from_raw(ctx.context().cast()) };
     // The references made in it go with the frame, as the thread lives on.
-    let done = env.with_local_frame(16, |env| f(env, &activity));
+    let done = env.with_local_frame(16, |env| f(env, &app));
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_describe();
         let _ = env.exception_clear();
@@ -42,7 +48,7 @@ fn with_activity<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result
 
 /// Opens `url` in the app Android has for it: a browser, or the app of the site.
 pub(crate) fn open_url(url: &str) {
-    with_activity(|env, activity| {
+    with_context(|env, activity| {
         let text = env.new_string(url)?;
         let uri = env
             .call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&text)])?
@@ -65,7 +71,7 @@ fn clipboard_manager<'a>(env: &mut JNIEnv<'a>, activity: &JObject) -> jni::error
 
 /// Puts `text` on the clipboard of the system.
 pub(crate) fn set_clipboard(text: &str) {
-    with_activity(|env, activity| {
+    with_context(|env, activity| {
         let manager = clipboard_manager(env, activity)?;
         let label = env.new_string("text")?;
         let text = env.new_string(text)?;
@@ -84,7 +90,7 @@ pub(crate) fn set_clipboard(text: &str) {
 
 /// The text on the clipboard of the system. Android gives it only to the app in front.
 pub(crate) fn clipboard_text() -> Option<String> {
-    with_activity(|env, activity| {
+    with_context(|env, activity| {
         let manager = clipboard_manager(env, activity)?;
         let clip = env.call_method(&manager, "getPrimaryClip", "()Landroid/content/ClipData;", &[])?.l()?;
         if clip.is_null() || env.call_method(&clip, "getItemCount", "()I", &[])?.i()? < 1 {
