@@ -249,6 +249,9 @@ impl Desk {
             extra.language = Some(crate::i18n::Language::detect());
         }
         crate::i18n::set(extra.language.unwrap_or_default());
+        // The Spotify app may have taken its links back since, when it updated.
+        #[cfg(windows)]
+        crate::setup::sync_spotify_links(!extra.no_spotify_links);
         if std::mem::take(&mut extra.no_sweep) {
             extra.lyric_mode = LyricMode::Line;
         }

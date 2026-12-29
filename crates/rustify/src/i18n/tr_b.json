@@ -1092,6 +1092,10 @@
  "Needs {least} songs with lyrics, this has {count}": "Sözü olan en az {least} şarkı gerekiyor, burada {count} tane var",
  "{count} song with lyrics": "Sözü olan {count} şarkı",
  "{count} songs with lyrics": "Sözü olan {count} şarkı",
- "Open profile": "Profili aç"
+ "Open profile": "Profili aç",
+ "Open Spotify links in Fourify": "Spotify bağlantılarını Fourify'da aç",
+ "Spotify links from a browser or Discord open the Spotify app.": "Tarayıcıdan ya da Discord'dan açılan Spotify bağlantıları Spotify uygulamasını açar.",
+ "Spotify links from a browser or Discord open their page here, not in the Spotify app.": "Tarayıcıdan ya da Discord'dan açılan Spotify bağlantıları Spotify uygulamasında değil, burada açılır.",
+ "Fourify can’t open this link": "Fourify bu bağlantıyı açamıyor"
 }
 

@@ -118,6 +118,19 @@ impl Desk {
         }
     }
 
+    /// A `spotify:` link opened in a browser or in Discord opens its page here, where the Spotify
+    /// app would have opened it. A link to the app alone only brings the window forward.
+    fn outside_link(&mut self, ctx: &mut Context, link: &str) {
+        match Route::outside(link) {
+            Some(r) => {
+                self.dj_close();
+                self.go(r)
+            }
+            None if matches!(link.trim().trim_end_matches('/'), "spotify:" | "spotify:home") => {}
+            None => ctx.toast(Some(Icon::Warning), tr("Fourify can’t open this link")),
+        }
+    }
+
     /// A guest's player would go on to songs of its own at the end of each one, or blend into one
     /// before it ends, and leave the host. While following, it waits for the host's next song.
     fn hold_advance(&mut self) {
@@ -143,7 +156,11 @@ impl Desk {
     /// Takes in what the Jam says, and keeps a guest at the song of the host.
     pub fn pump_jam(&mut self, ctx: &mut Context) {
         if let Some(link) = instance::take_link() {
-            self.jam_link(ctx, &link)
+            if link.trim_start().starts_with("spotify:") {
+                self.outside_link(ctx, &link)
+            } else {
+                self.jam_link(ctx, &link)
+            }
         }
         self.hold_advance();
         if let Some(said) = self.v.jam_notice.take() {

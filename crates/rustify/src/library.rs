@@ -1733,6 +1733,19 @@ impl Desk {
         {
             if !searching { group(ui, tr("Startup and window behavior")); }
             self.startup_setting(ui);
+            if self.setting_switch(ui, tr("Open Spotify links in Fourify"), !self.extra.no_spotify_links) {
+                self.extra.no_spotify_links ^= true;
+                self.save();
+                crate::setup::sync_spotify_links(!self.extra.no_spotify_links)
+            }
+            note(
+                ui,
+                if self.extra.no_spotify_links {
+                    tr("Spotify links from a browser or Discord open the Spotify app.")
+                } else {
+                    tr("Spotify links from a browser or Discord open their page here, not in the Spotify app.")
+                },
+            );
         }
         #[cfg(not(windows))]
         if !searching { group(ui, tr("Window")); }

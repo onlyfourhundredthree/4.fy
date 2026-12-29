@@ -113,6 +113,24 @@ impl Route {
             )
         })
     }
+    /// A `spotify:` link opened in a browser or in Discord, as Windows hands it over:
+    /// `spotify:track:<id>`, now and then with `?si=…` or more after the id (`:play`),
+    /// `spotify://track/<id>`, or the old `spotify:user:<name>:playlist:<id>`.
+    pub fn outside(raw: &str) -> Option<Self> {
+        let bare = raw.trim().split(['?', '#']).next()?.trim_end_matches('/');
+        let uri = match bare.strip_prefix("spotify://") {
+            Some(path) => format!("spotify:{}", path.replace('/', ":")),
+            None => bare.to_owned(),
+        };
+        let parts: Vec<&str> = uri.split(':').collect();
+        let uri = match parts.as_slice() {
+            ["spotify", "user", _, "playlist", id, ..] => format!("spotify:playlist:{id}"),
+            ["spotify", "user", ..] => uri.clone(),
+            ["spotify", kind, id, _, ..] => format!("spotify:{kind}:{id}"),
+            _ => uri.clone(),
+        };
+        Self::link(&uri)
+    }
 }
 
 /// The name in a link to a profile. It may hold any letter, which links write as `%C3%A9`.
@@ -615,6 +633,8 @@ pub struct Extras {
     pub translate_lyrics: bool,
     /// No notification of the system when an artist one follows puts out something new.
     pub no_release_alerts: bool,
+    /// `spotify:` links, from a browser or Discord say, open the Spotify app and not Fourify.
+    pub no_spotify_links: bool,
     /// From before there were modes. [`Desk::new`] turns it into one.
     #[serde(skip_serializing)]
     pub no_sweep: bool,
@@ -1442,6 +1462,25 @@ mod tests {
             Route::link("spotify:user:a:folder:b"),
             Some(Route::Library("spotify:user:a:folder:b".into()))
         );
+    }
+    #[test]
+    fn links_from_a_browser_or_discord_open_their_page() {
+        let track = Some(Route::item("spotify:track:6rqhFgbbKwnb9MLmUQDhG6"));
+        for link in [
+            "spotify:track:6rqhFgbbKwnb9MLmUQDhG6",
+            "spotify:track:6rqhFgbbKwnb9MLmUQDhG6?si=a1b2c3",
+            "spotify:track:6rqhFgbbKwnb9MLmUQDhG6:play",
+            "spotify://track/6rqhFgbbKwnb9MLmUQDhG6/",
+            " spotify:track:6rqhFgbbKwnb9MLmUQDhG6#x ",
+        ] {
+            assert_eq!(Route::outside(link), track, "{link}");
+        }
+        assert_eq!(Route::outside("spotify:user:toji:playlist:37i9dQZF1EJGsGJxz09JB2"), Some(Route::item("spotify:playlist:37i9dQZF1EJGsGJxz09JB2")));
+        assert_eq!(Route::outside("spotify:user:toji"), Some(Route::User("spotify:user:toji".into())));
+        assert_eq!(Route::outside("spotify:album:abc?si=x"), Some(Route::item("spotify:album:abc")));
+        for none in ["spotify:", "spotify://", "spotify:track:", "spotify:home", "fourify://jam/abc/"] {
+            assert_eq!(Route::outside(none), None, "{none}");
+        }
     }
     #[test]
     fn frame_rate_limit_defaults_to_adaptive() {

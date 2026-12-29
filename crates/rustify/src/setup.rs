@@ -8,6 +8,14 @@ mod drives;
 mod install;
 pub(crate) use install::{downloads_dir, pictures_dir, same_target, strip_trailer};
 
+/// Lets `spotify:` links open Fourify, or gives them back to the Spotify app, off the window's
+/// thread. On every start too, as the Spotify app may take them back when it updates.
+pub fn sync_spotify_links(on: bool) {
+    std::thread::spawn(move || {
+        let _ = install::spotify_links(on);
+    });
+}
+
 /// Fourify runs only where Setup installed it: every other copy, the downloaded Setup among them,
 /// opens Setup. Debug builds run where they are, for development.
 fn runs_as_player(remove: bool, installed: bool) -> bool {

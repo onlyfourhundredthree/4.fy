@@ -11,11 +11,17 @@ use windows::{
     core::{Interface, GUID, HSTRING},
     Win32::{System::Com::*, UI::Shell::*},
 };
-use windows_registry::{Transaction, CURRENT_USER};
+use windows_registry::{Transaction, CURRENT_USER, LOCAL_MACHINE};
 
 const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Fourify";
 /// Windows opens `fourify://` links, invites to a Jam among them, with what is noted here.
 const LINKS: &str = r"Software\Classes\fourify";
+/// `spotify:` links, as the listener's own. Windows asks these before those of the computer, where
+/// the Spotify app notes itself, and takes from there what is not here.
+const SPOTIFY_LINKS: &str = r"Software\Classes\spotify";
+/// What Fourify added to `SPOTIFY_LINKS` besides the command: the key itself (1), or the value
+/// that makes it a link (2), on a computer without Spotify.
+const SPOTIFY_MARK: &str = "Fourify";
 /// Whether Setup created the folder. One that was there before stays after an uninstall.
 const OWN_FOLDER: &str = "CreatedFolder";
 /// Must stay exactly 16 bytes; the release workflow appends the same text.
@@ -152,6 +158,66 @@ fn sync_links(key: &str, exe: &Path) -> Result<()> {
 fn clear_links(key: &str, exe: &Path) {
     if link_target_of(key).is_some_and(|c| c == link_command(exe)) {
         let _ = CURRENT_USER.remove_tree(key);
+    }
+}
+
+/// Lets `spotify:` links open the installed Fourify, or gives them back to the Spotify app. Only
+/// the installed copy does: a build for development would take them for itself.
+pub fn spotify_links(on: bool) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    if cfg!(test) || !installed(&exe) {
+        return Ok(());
+    }
+    if on {
+        let machine = LOCAL_MACHINE.open(SPOTIFY_LINKS).and_then(|k| k.get_string("URL Protocol")).is_ok();
+        take_spotify_links(SPOTIFY_LINKS, machine, &exe)
+    } else {
+        give_back_spotify_links(SPOTIFY_LINKS, &exe);
+        Ok(())
+    }
+}
+
+/// Only the command is added where the computer knows `spotify:` links already, from the Spotify
+/// app. What was there before, the empty keys some versions of it leave, stays as it was.
+fn take_spotify_links(key: &str, machine: bool, exe: &Path) -> Result<()> {
+    let command = link_command(exe);
+    if link_target_of(key).as_deref() == Some(command.as_str()) {
+        return Ok(());
+    }
+    let fresh = CURRENT_USER.open(key).is_err();
+    let links = CURRENT_USER.create(key)?;
+    if fresh {
+        links.set_u32(SPOTIFY_MARK, 1)?;
+    }
+    if !machine && links.get_string("URL Protocol").is_err() {
+        if !fresh {
+            links.set_u32(SPOTIFY_MARK, 2)?;
+        }
+        links.set_string("URL Protocol", "")?;
+    }
+    links.create(r"shell\open\command")?.set_string("", command)?;
+    Ok(())
+}
+
+/// Takes back what [`take_spotify_links`] added, unless the links open something else by now.
+fn give_back_spotify_links(key: &str, exe: &Path) {
+    if link_target_of(key).is_none_or(|c| c != link_command(exe)) {
+        return;
+    }
+    let Ok(links) = CURRENT_USER.create(key) else { return };
+    match links.get_u32(SPOTIFY_MARK) {
+        Ok(1) => {
+            drop(links);
+            let _ = CURRENT_USER.remove_tree(key);
+        }
+        mark => {
+            let _ = links.remove_tree(r"shell\open\command");
+            if mark.is_ok() {
+                for value in ["URL Protocol", SPOTIFY_MARK] {
+                    let _ = links.remove_value(value);
+                }
+            }
+        }
     }
 }
 
@@ -442,6 +508,7 @@ fn remove_installed() -> Result<()> {
     // Only now, as nothing is taken back any more. Windows passes over an entry without a program.
     let _ = crate::autostart::clear_for(&exe);
     clear_links(LINKS, &exe);
+    give_back_spotify_links(SPOTIFY_LINKS, &exe);
     for path in std::iter::once(&locations.menu).chain(locations.desktop.iter()) {
         let _ = shortcut(path, &exe, false);
     }
@@ -495,6 +562,50 @@ mod tests {
             Ok(())
         })();
         let _ = CURRENT_USER.remove_tree(key.trim_end_matches(r"\fourify"));
+        result
+    }
+
+    #[test]
+    fn spotify_links_open_fourify_and_go_back_as_they_were() -> Result<()> {
+        // Not under Classes: Windows must not take it for a real link.
+        let root = format!(r"Software\RustifyTest-{}", uuid::Uuid::new_v4());
+        let key = format!(r"{root}\spotify");
+        let exe = Path::new(r"C:\Users\a\AppData\Local\Programs\Fourify\Fourify.exe");
+        let other = Path::new(r"D:\Fourify\Fourify.exe");
+        let result = (|| -> Result<()> {
+            // As on a computer with Spotify, whose app left empty keys among the listener's own.
+            CURRENT_USER.create(format!(r"{key}\shell\open"))?;
+            take_spotify_links(&key, true, exe)?;
+            take_spotify_links(&key, true, exe)?;
+            assert_eq!(link_target_of(&key), Some(link_command(exe)));
+            let links = CURRENT_USER.open(&key)?;
+            assert!(links.get_string("URL Protocol").is_err(), "the computer has that");
+            assert!(links.get_u32(SPOTIFY_MARK).is_err());
+            give_back_spotify_links(&key, other);
+            assert_eq!(link_target_of(&key), Some(link_command(exe)), "another copy has no say");
+            give_back_spotify_links(&key, exe);
+            assert_eq!(link_target_of(&key), None);
+            assert!(CURRENT_USER.open(format!(r"{key}\shell\open")).is_ok(), "the empty keys stay");
+            // Without Spotify, the empty key is made a link and taken back to what it was.
+            take_spotify_links(&key, false, exe)?;
+            assert_eq!(CURRENT_USER.open(&key)?.get_string("URL Protocol")?, "");
+            give_back_spotify_links(&key, exe);
+            let links = CURRENT_USER.open(&key)?;
+            assert!(links.get_string("URL Protocol").is_err() && links.get_u32(SPOTIFY_MARK).is_err());
+            drop(links);
+            CURRENT_USER.remove_tree(&key)?;
+            // Without any key, the key is Fourify's and goes as a whole.
+            take_spotify_links(&key, false, exe)?;
+            assert_eq!(CURRENT_USER.open(&key)?.get_u32(SPOTIFY_MARK)?, 1);
+            give_back_spotify_links(&key, exe);
+            assert!(CURRENT_USER.open(&key).is_err());
+            // Links the Spotify app took back by now stay its own.
+            CURRENT_USER.create(format!(r"{key}\shell\open\command"))?.set_string("", r#""Spotify.exe" --protocol-uri="%1""#)?;
+            give_back_spotify_links(&key, exe);
+            assert_eq!(link_target_of(&key).as_deref(), Some(r#""Spotify.exe" --protocol-uri="%1""#));
+            Ok(())
+        })();
+        let _ = CURRENT_USER.remove_tree(&root);
         result
     }
 
