@@ -627,7 +627,7 @@ enum Output {
     Silent,
     #[cfg(target_os = "linux")]
     Server(pulseaudio::Client, Option<String>),
-    Device(cpal::Device, cpal::StreamConfig),
+    Device(cpal::Device, cpal::StreamConfig, Option<Follow>),
 }
 
 /// Keeps an output playing until it is dropped.
@@ -639,7 +639,77 @@ enum Stream {
     Device {
         _stream: cpal::Stream,
         _device: cpal::Device,
+        /// Set when the device was the default one.
+        follow: Option<Follow>,
     },
+}
+
+/// Notices when Windows made another output the default than the one a player opened on, as
+/// cpal's stand-in for the default did (`default_output`). Then the player is lost and the next
+/// one opens on the new default.
+struct Follow {
+    id: cpal::DeviceId,
+    look: Box<dyn Fn() -> Option<cpal::DeviceId> + Send + Sync>,
+    next: Mutex<Instant>,
+    moved: AtomicBool,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+impl Follow {
+    /// Asking is cheap, but the player asks every 25 ms.
+    const EVERY: Duration = Duration::from_secs(1);
+
+    fn new(id: cpal::DeviceId, look: impl Fn() -> Option<cpal::DeviceId> + Send + Sync + 'static) -> Self {
+        Self {
+            id,
+            look: Box::new(look),
+            next: Mutex::new(Instant::now() + Self::EVERY),
+            moved: AtomicBool::new(false),
+        }
+    }
+
+    /// No default at all is for the stream itself to tell.
+    fn moved(&self) -> bool {
+        if self.moved.load(Ordering::Relaxed) {
+            return true;
+        }
+        let Ok(mut next) = self.next.try_lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        if now < *next {
+            return false;
+        }
+        *next = now + Self::EVERY;
+        let moved = (self.look)().is_some_and(|id| id != self.id);
+        self.moved.store(moved, Ordering::Relaxed);
+        moved
+    }
+}
+
+/// The output that is the default now, opened as itself.
+///
+/// cpal's default output is a stand-in for whichever device is the default. Opening it asks
+/// Windows' thread pool (`ActivateAudioInterfaceAsync`), and a stream on it listens for devices
+/// that come and go. A monitor's speakers go whenever the screen turns off, and from then on
+/// every stand-in failed with RPC_E_CHANGED_MODE for minutes: the song playing went on to its
+/// end and the next one did not start. A device itself opens on the calling thread and nothing
+/// listens; tried with the screen turned off, it opened every time.
+#[cfg(target_os = "windows")]
+fn default_output(host: &cpal::Host) -> Option<(cpal::Device, Option<Follow>)> {
+    let stand_in = host.default_output_device()?;
+    if let Some(id) = stand_in.id().ok() {
+        if let Some(device) = host.device_by_id(&id) {
+            let look = || cpal::default_host().default_output_device()?.id().ok();
+            return Some((device, Some(Follow::new(id, look))));
+        }
+    }
+    Some((stand_in, None))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn default_output(host: &cpal::Host) -> Option<(cpal::Device, Option<Follow>)> {
+    host.default_output_device().map(|device| (device, None))
 }
 
 // Only a sound server resamples for us and wants to know what plays.
@@ -657,13 +727,19 @@ impl Output {
                 return Ok(Self::Server(server, sink.map(str::to_owned)));
             }
         }
+        Self::device(id)
+    }
+
+    fn device(id: Option<&str>) -> Result<Self, String> {
         let host = cpal::default_host();
         // A chosen device that is unplugged must not leave the player silent.
-        let device = id
+        let chosen = id
             .and_then(|raw| raw.parse().ok())
-            .and_then(|id| host.device_by_id(&id))
-            .or_else(|| host.default_output_device())
-            .ok_or("audio output device unavailable")?;
+            .and_then(|id| host.device_by_id(&id));
+        let (device, follow) = match chosen {
+            Some(device) => (device, None),
+            None => default_output(&host).ok_or("audio output device unavailable")?,
+        };
         let mut config = device
             .default_output_config()
             .map_err(|e| format!("default output config: {e}"))?
@@ -674,7 +750,7 @@ impl Output {
             // slack keeps late callbacks from reaching the speakers while the PC is busy.
             config.buffer_size = cpal::BufferSize::Fixed(((config.sample_rate as u64 * 80 / 1000) as u32).max(1));
         }
-        Ok(Self::Device(device, config))
+        Ok(Self::Device(device, config, follow))
     }
 
     /// Sample rate and channels to play music of `rate` in.
@@ -685,7 +761,7 @@ impl Output {
             // The equalizer is made for 44.1 kHz and more.
             #[cfg(target_os = "linux")]
             Self::Server(..) => (rate.max(44_100), pulse::CHANNELS),
-            Self::Device(_, config) => (config.sample_rate, config.channels),
+            Self::Device(_, config, _) => (config.sample_rate, config.channels),
         }
     }
 
@@ -721,7 +797,7 @@ impl Output {
             Self::Server(server, sink) => {
                 pulse::play(&server, sink.as_deref(), rate, title, fill).map(Stream::Server)
             }
-            Self::Device(device, config) => {
+            Self::Device(device, config, follow) => {
                 let fill = Arc::new(Mutex::new(fill));
                 let build = |config: cpal::StreamConfig| {
                     let fill = fill.clone();
@@ -760,6 +836,7 @@ impl Output {
                 Ok(Stream::Device {
                     _stream: stream,
                     _device: device,
+                    follow,
                 })
             }
         }
@@ -1360,7 +1437,8 @@ impl Player {
         }
     }
 
-    /// The sound server went away, as when PipeWire restarts. Only a new player will be heard.
+    /// The sound server went away, as when PipeWire restarts, the device was unplugged, or
+    /// another output became the default. Only a new player will be heard.
     pub fn is_lost(&self) -> bool {
         let stream = match &self.inner {
             PlayerInner::Full(f) => &f.stream,
@@ -1371,7 +1449,9 @@ impl Player {
             Stream::Silent { .. } => false,
             #[cfg(target_os = "linux")]
             Stream::Server(stream) => stream.is_lost(),
-            Stream::Device { .. } => self.lost.load(Ordering::Relaxed),
+            Stream::Device { follow, .. } => {
+                self.lost.load(Ordering::Relaxed) || follow.as_ref().is_some_and(Follow::moved)
+            }
         }
     }
 
@@ -1569,6 +1649,69 @@ mod clicks {
             on_stream_error(&flag)(cpal::Error::new(kind));
             assert_eq!(flag.load(Ordering::Relaxed), lost, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_player_on_the_default_is_lost_once_another_output_is_the_default() {
+        let id = |raw: &str| cpal::DeviceId::new(cpal::default_host().id(), raw);
+        let default = Arc::new(Mutex::new(Some(id("headphones"))));
+        let asked = Arc::new(AtomicU32::new(0));
+        let (now, count) = (default.clone(), asked.clone());
+        let follow = Follow::new(id("headphones"), move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            now.lock().unwrap().clone()
+        });
+        let due = || *follow.next.lock().unwrap() = Instant::now();
+        let set = |raw: Option<&str>| *default.lock().unwrap() = raw.map(id);
+
+        assert!(!follow.moved());
+        assert_eq!(asked.load(Ordering::Relaxed), 0, "not asked in the first second");
+        due();
+        assert!(!follow.moved());
+        assert!(!follow.moved());
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "then once a second");
+        set(None);
+        due();
+        assert!(!follow.moved(), "no default at all is for the stream to tell");
+        set(Some("speakers"));
+        due();
+        assert!(follow.moved());
+        set(Some("headphones"));
+        assert!(follow.moved(), "lost stays lost");
+        assert_eq!(asked.load(Ordering::Relaxed), 3);
+    }
+
+    /// Opens the default output again and again, as songs do, and plays silence on it. Turn the
+    /// screen off meanwhile, so that a monitor's speakers go away, and every opening must still
+    /// work: `OPEN_FOR_SECS=120 cargo test -p rustify-audio default_output_opens -- --ignored --nocapture`
+    #[test]
+    #[ignore = "opens the real output"]
+    fn the_default_output_opens_again_and_again() {
+        let secs = std::env::var("OPEN_FOR_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
+        let start = Instant::now();
+        let mut times = 0;
+        while start.elapsed() < Duration::from_secs(secs) {
+            let output = Output::device(None).unwrap_or_else(|e| panic!("after {times} times: {e}"));
+            let Output::Device(_, config, follow) = &output else { unreachable!() };
+            assert!(follow.is_some() || !cfg!(target_os = "windows"), "on Windows the device itself");
+            let rate = config.sample_rate;
+            let lost = Arc::new(AtomicBool::new(false));
+            let asked = Arc::new(AtomicU64::new(0));
+            let count = asked.clone();
+            let stream = output
+                .play(rate, "Fourify test", lost.clone(), move |out: &mut [f32]| {
+                    out.fill(0.);
+                    count.fetch_add(1, Ordering::Relaxed);
+                })
+                .unwrap_or_else(|e| panic!("after {times} times: {e}"));
+            thread::sleep(Duration::from_millis(2100));
+            let Stream::Device { follow, .. } = &stream else { unreachable!() };
+            assert!(asked.load(Ordering::Relaxed) > 0, "the output asks for sound");
+            assert!(!lost.load(Ordering::Relaxed), "the stream went on");
+            assert!(!follow.as_ref().is_some_and(Follow::moved), "the same output is the default");
+            times += 1;
+        }
+        println!("opened {times} times in {secs} s");
     }
 }
 
