@@ -484,6 +484,14 @@ impl App for Fourify {
                 .as_ref()
                 .map_or_else(|| zoom(self.stored_zoom), |d| zoom(d.extra.zoom))
     }
+    fn render_scale(&self) -> f32 {
+        match &self.window {
+            Some(w) if cfg!(target_os = "android") => {
+                phone::render_scale(w.scale_factor(), self.desk.as_ref().is_some_and(|d| d.extra.eco))
+            }
+            _ => 1.,
+        }
+    }
     fn decorations(&self) -> bool {
         !chrome::OWN_FRAME
     }

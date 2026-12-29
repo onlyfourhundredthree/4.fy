@@ -24,6 +24,25 @@ use crate::text::{ATLAS_SIZE, SPRITE_ATLAS_SIZE, TextEngine};
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 const MIPS: u32 = 6;
 const PAD: u32 = 32;
+/// The smallest part of the pixels of a window a frame is drawn with, see
+/// [`Renderer::render`].
+pub const MIN_FILL: f32 = 0.25;
+
+/// `fill` as far as it can go: from [`MIN_FILL`] to 1, and 1 for what is no number.
+pub fn usable_fill(fill: f32) -> f32 {
+    if fill.is_finite() { fill.clamp(MIN_FILL, 1.0) } else { 1.0 }
+}
+
+/// The pixels a frame is drawn with for a target `w` by `h` that it fills `fill` of in each
+/// direction: enough for all of it, so the last ones may be cut.
+pub fn scene_size(w: u32, h: u32, fill: f32) -> (u32, u32) {
+    let fill = usable_fill(fill);
+    if fill >= 1.0 {
+        return (w, h);
+    }
+    let side = |n: u32| ((n as f32 * fill).ceil() as u32).clamp(1, n.max(1));
+    (side(w), side(h))
+}
 const MAX_PROBES: u64 = 512;
 const INFO_STRIDE: u64 = 256;
 const MAX_PASSES: u64 = 64;
@@ -755,6 +774,8 @@ struct Targets {
     scene: wgpu::Texture,
     scene_view: wgpu::TextureView,
     present_group: wgpu::BindGroup,
+    /// The scene for `present_fit`, which stretches it over a larger window.
+    fit_group: wgpu::BindGroup,
     /// The inside of large blurred glass, at half resolution. Glass of one
     /// pass never overlaps, and each pass draws its own before it is read, so
     /// every pass shares it.
@@ -815,15 +836,21 @@ pub struct Renderer {
     half_pipe: wgpu::RenderPipeline,
     blur_pipe: wgpu::RenderPipeline,
     present_pipe: wgpu::RenderPipeline,
+    /// The present of a scene drawn with fewer pixels than the window, see
+    /// [`Renderer::render`].
+    fit_pipe: wgpu::RenderPipeline,
     stats_pipe: wgpu::ComputePipeline,
     shape_layout: wgpu::BindGroupLayout,
     glass_layout: wgpu::BindGroupLayout,
     backdrop_layout: wgpu::BindGroupLayout,
     blur_layout: wgpu::BindGroupLayout,
+    fit_layout: wgpu::BindGroupLayout,
     image_layout: wgpu::BindGroupLayout,
     stats_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     globals: wgpu::Buffer,
+    /// Where the present of a smaller scene reads, see `present_fit` in `blur.wgsl`.
+    fit: wgpu::Buffer,
     shapes: Growable,
     glasses: Growable,
     gshapes: Growable,
@@ -945,6 +972,7 @@ impl Renderer {
         let image_layout = layout("image", &[texture(0, fr)]);
         let backdrop_layout = layout("backdrop", &[texture(0, fr)]);
         let blur_layout = layout("blur", &[texture(0, fr), sampler_entry(1, fr)]);
+        let fit_layout = layout("fit", &[texture(0, fr), sampler_entry(1, fr), uniform(2, fr, false)]);
         let stats_layout = layout(
             "stats",
             &[
@@ -1008,11 +1036,12 @@ impl Renderer {
         let shape_pl = pipe_layout(&[Some(&shape_layout), Some(&atlas_layout), Some(&image_layout)]);
         let glass_pl = pipe_layout(&[Some(&glass_layout), Some(&backdrop_layout)]);
         let blur_pl = pipe_layout(&[Some(&blur_layout)]);
+        let fit_pl = pipe_layout(&[Some(&fit_layout)]);
         // The shader compiler of DX12 takes seconds for the shapes and the two pipelines of glass,
         // and the window waits for them. Each is compiled on a thread of its own, the small ones
         // meanwhile here: as long as the slowest, not all of them.
         let quiet = QUIET.with(std::cell::Cell::get);
-        let (shape_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, stats_pipe) = std::thread::scope(|s| {
+        let (shape_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, fit_pipe, stats_pipe) = std::thread::scope(|s| {
             let pipe = &pipe;
             let (shape_pl, glass_pl, shape_mod, glass_mod) = (&shape_pl, &glass_pl, &shape_mod, &glass_mod);
             let quietly = move || if quiet { lower_priority() };
@@ -1030,6 +1059,7 @@ impl Renderer {
             });
             let blur = pipe("blur", &blur_pl, &blur_mod, ("vs", "fs"), TriangleList, SCENE_FORMAT, None, &[]);
             let present = pipe("present", &blur_pl, &blur_mod, ("vs", "present"), TriangleList, output, None, &[]);
+            let fit = pipe("present fit", &fit_pl, &blur_mod, ("vs", "present_fit"), TriangleList, output, None, &[]);
             let stats = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("stats"),
                 layout: Some(&pipe_layout(&[Some(&stats_layout)])),
@@ -1041,7 +1071,7 @@ impl Renderer {
             let done = |h: std::thread::ScopedJoinHandle<'_, wgpu::RenderPipeline>| {
                 h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
             };
-            (done(shape), done(glass), done(half), blur, present, stats)
+            (done(shape), done(glass), done(half), blur, present, fit, stats)
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1062,6 +1092,7 @@ impl Renderer {
         };
         use wgpu::BufferUsages as U;
         let globals = buffer("globals", std::mem::size_of::<Globals>() as u64, U::UNIFORM | U::COPY_DST);
+        let fit = buffer("fit", 16, U::UNIFORM | U::COPY_DST);
         let shapes = Growable::new(&device, "shapes", 2048 * std::mem::size_of::<ShapeInst>() as u64);
         let glasses = Growable::new(&device, "glasses", 128 * std::mem::size_of::<GlassInst>() as u64);
         let gshapes = Growable::new(&device, "gshapes", 256 * std::mem::size_of::<GShapeInst>() as u64);
@@ -1121,15 +1152,18 @@ impl Renderer {
             half_pipe,
             blur_pipe,
             present_pipe,
+            fit_pipe,
             stats_pipe,
             shape_layout,
             glass_layout,
             backdrop_layout,
             blur_layout,
+            fit_layout,
             image_layout,
             stats_layout,
             sampler,
             globals,
+            fit,
             shapes,
             glasses,
             gshapes,
@@ -1408,6 +1442,15 @@ impl Renderer {
         });
         let scene_view = scene.create_view(&Default::default());
         let present_group = self.blur_group(&scene_view);
+        let fit_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fit"),
+            layout: &self.fit_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.fit.as_entire_binding() },
+            ],
+        });
         // New textures hold nothing yet.
         self.damage.valid = false;
         self.targets = Some(Targets {
@@ -1416,6 +1459,7 @@ impl Renderer {
             scene,
             scene_view,
             present_group,
+            fit_group,
             half: None,
             levels: Vec::new(),
         });
@@ -1720,7 +1764,11 @@ impl Renderer {
         self.readbacks.iter().any(|r| r.state.load(Ordering::Acquire) != 0)
     }
 
-    pub fn render(&mut self, data: &DrawData, target: &wgpu::TextureView, w: u32, h: u32) {
+    /// Draws the frame with `fill` of the pixels of a target `out_w` by `out_h`, in each
+    /// direction, and stretches it over the target. `data` is drawn at its pixels per point
+    /// times `fill`, see [`scene_size`].
+    pub fn render(&mut self, data: &DrawData, target: &wgpu::TextureView, out_w: u32, out_h: u32, fill: f32) {
+        let (w, h) = scene_size(out_w, out_h, fill);
         self.set_quality(data.quality);
         self.ensure_targets(w, h);
         let (dev, q) = (self.device.clone(), self.queue.clone());
@@ -2138,8 +2186,16 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            rp.set_pipeline(&self.present_pipe);
-            rp.set_bind_group(0, &t.present_group, &[]);
+            let fill = usable_fill(fill);
+            if fill >= 1.0 {
+                rp.set_pipeline(&self.present_pipe);
+                rp.set_bind_group(0, &t.present_group, &[]);
+            } else {
+                let fit = [fill / t.tex.0 as f32, fill / t.tex.1 as f32, 0.0, 0.0];
+                q.write_buffer(&self.fit, 0, bytemuck::cast_slice(&fit));
+                rp.set_pipeline(&self.fit_pipe);
+                rp.set_bind_group(0, &t.fit_group, &[]);
+            }
             // The instance index carries the corner radius.
             let corner = self.corner.max(0.0).round() as u32;
             rp.draw(0..3, corner..corner + 1);
@@ -2469,6 +2525,17 @@ mod tests {
     struct Seen {
         area: Px,
         dirty: Vec<bool>,
+    }
+
+    #[test]
+    fn a_smaller_scene_holds_the_whole_window() {
+        assert_eq!(scene_size(1080, 2400, 1.0), (1080, 2400));
+        assert_eq!(scene_size(1080, 2400, 0.5), (540, 1200));
+        assert_eq!(scene_size(1081, 2401, 0.5), (541, 1201), "the last pixel too");
+        assert_eq!(scene_size(1080, 2400, 0.0), (270, 600), "no less than a quarter");
+        assert_eq!(scene_size(1080, 2400, f32::NAN), (1080, 2400));
+        assert_eq!(scene_size(1080, 2400, 7.0), (1080, 2400));
+        assert_eq!(scene_size(1, 1, 0.3), (1, 1));
     }
 
     #[test]

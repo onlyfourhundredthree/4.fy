@@ -74,8 +74,9 @@ impl Headless {
         self.time += dt;
         let ppp = self.ppp * app.zoom();
         let size = vec2(self.size.0 as f32, self.size.1 as f32) / ppp;
+        let fill = crate::gpu::usable_fill(app.render_scale());
         let t0 = std::time::Instant::now();
-        run_ui(&mut self.ctx, app, &self.info, size, ppp, self.time, events);
+        let runs = run_ui(&mut self.ctx, app, &self.info, size, ppp * fill, self.time, events);
         self.info.ui_ms = t0.elapsed().as_secs_f32() * 1000.0;
         for u in self.ctx.uploads.drain(..) {
             self.renderer.upload_image(u);
@@ -86,7 +87,8 @@ impl Headless {
         }
         let view = &self.view;
         let t1 = std::time::Instant::now();
-        self.renderer.render(&self.ctx.paint.data, view, self.size.0, self.size.1);
+        self.renderer.render(&self.ctx.paint.data, view, self.size.0, self.size.1, fill);
+        self.info.drawn = crate::gpu::scene_size(self.size.0, self.size.1, fill);
         self.info.encode_ms = t1.elapsed().as_secs_f32() * 1000.0;
         let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
         let stats = self.renderer.poll_stats();
@@ -97,9 +99,10 @@ impl Headless {
             encode_ms: self.info.encode_ms,
             gpu_ms: self.info.gpu.gpu_ms_last,
             interval_ms: (dt * 1000.0) as f32,
+            runs,
         };
         self.info.last = last;
-        self.info.peak = self.peaks.add(self.time, last);
+        (self.info.peak, self.info.frames) = self.peaks.add(self.time, last);
     }
 
     /// Runs frames of 1/60 second until nothing animates any more, for at most
@@ -138,8 +141,8 @@ impl Headless {
     /// Returns `true` if the last frame was drawn only in part, because the
     /// rest did not change.
     pub fn last_frame_partial(&self) -> bool {
-        let (w, h) = (self.size.0.next_multiple_of(32) as u64, self.size.1.next_multiple_of(32) as u64);
-        self.info.gpu.redrawn_px < w * h
+        let (w, h) = self.info.drawn;
+        self.info.gpu.redrawn_px < w.next_multiple_of(32) as u64 * h.next_multiple_of(32) as u64
     }
 
     /// Returns the pixels of the last frame, row by row, in RGBA order with 8
@@ -210,5 +213,55 @@ mod tests {
         assert!(!host.last_frame_partial(), "the targets came back empty, so all of it has to be drawn");
         let changed = host.pixels().iter().zip(&before).filter(|(a, b)| a != b).count();
         assert_eq!(changed, 0, "the frame drawn on new targets differs");
+    }
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn a_frame_drawn_with_fewer_pixels_fills_the_window_the_same() {
+        struct Scene(f32);
+        impl App for Scene {
+            fn render_scale(&self) -> f32 {
+                self.0
+            }
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                let mut p = ctx.background();
+                p.fill(rect(0., 0., 200., 150.), 0., Color::hex(0x102040));
+                p.fill(rect(50., 25., 100., 75.), 12., Color::WHITE);
+                p.glass(&Glass::new(rect(110., 80., 80., 60.), 16., Material::blur(12.)));
+            }
+        }
+        // 200 by 150 points.
+        let draw = |fill| {
+            let mut host = Headless::new(400, 300, 2.).unwrap();
+            host.step(&mut Scene(fill), 0.016, &[]);
+            assert!(!host.last_frame_partial(), "a first frame is drawn in full");
+            (host.info.drawn, host.ctx.pixels_per_point, host.ctx.screen.size(), host.pixels())
+        };
+        let (drawn, ppp, points, full) = draw(1.);
+        assert_eq!((drawn, ppp, points), ((400, 300), 2., vec2(200., 150.)));
+        let (drawn, ppp, points, small) = draw(0.5);
+        assert_eq!((drawn, ppp, points), ((200, 150), 1., vec2(200., 150.)), "the points stay");
+        // Corner to corner the same picture, softer at the edges only.
+        let block = |px: &[u8], bx: usize, by: usize| {
+            let mut sum = [0u32; 3];
+            for y in by * 20..by * 20 + 20 {
+                for x in bx * 20..bx * 20 + 20 {
+                    let i = (y * 400 + x) * 4;
+                    (0..3).for_each(|c| sum[c] += px[i + c] as u32);
+                }
+            }
+            sum.map(|s| s / 400)
+        };
+        let mut worst = 0;
+        for by in 0..15 {
+            for bx in 0..20 {
+                let (a, b) = (block(&full, bx, by), block(&small, bx, by));
+                worst = worst.max((0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap());
+            }
+        }
+        assert!(worst <= 24, "a block differs by {worst} of 255");
+        // The middle of the white card is white, and the corner of the window is not.
+        let at = |px: &[u8], x: usize, y: usize| px[(y * 400 + x) * 4];
+        assert!(at(&small, 150, 120) > 240 && at(&small, 4, 4) < 40);
     }
 }

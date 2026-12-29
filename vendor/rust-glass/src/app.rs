@@ -43,6 +43,11 @@ pub struct FrameInfo {
     pub last: FrameTimes,
     /// The slowest values of the frames in the last two seconds.
     pub peak: FrameTimes,
+    /// How many frames were drawn in the last two seconds.
+    pub frames: u32,
+    /// The pixels the last frame was drawn with, fewer than those of the window below an
+    /// [`App::render_scale`] of 1.
+    pub drawn: (u32, u32),
 }
 
 /// Timings of one frame, or the largest of several. See [`FrameInfo`].
@@ -57,6 +62,9 @@ pub struct FrameTimes {
     pub gpu_ms: Option<f32>,
     /// Time since the frame before, in milliseconds. 0 after an idle gap.
     pub interval_ms: f32,
+    /// How often the UI code ran for the frame: once, and again for each layout that sizes
+    /// guessed in the run before changed.
+    pub runs: u32,
 }
 
 impl FrameTimes {
@@ -69,6 +77,7 @@ impl FrameTimes {
                 (a, b) => a.or(b),
             },
             interval_ms: self.interval_ms.max(o.interval_ms),
+            runs: self.runs.max(o.runs),
         }
     }
 }
@@ -78,12 +87,14 @@ impl FrameTimes {
 pub(crate) struct Peaks(VecDeque<(f64, FrameTimes)>);
 
 impl Peaks {
-    pub(crate) fn add(&mut self, time: f64, t: FrameTimes) -> FrameTimes {
+    /// Takes a frame. Returns the largest timings of the last two seconds and how many frames
+    /// there were.
+    pub(crate) fn add(&mut self, time: f64, t: FrameTimes) -> (FrameTimes, u32) {
         self.0.push_back((time, t));
         while self.0.front().is_some_and(|(at, _)| time - at > 2.0) {
             self.0.pop_front();
         }
-        self.0.iter().fold(FrameTimes::default(), |m, (_, t)| m.max(*t))
+        (self.0.iter().fold(FrameTimes::default(), |m, (_, t)| m.max(*t)), self.0.len() as u32)
     }
 }
 
@@ -100,6 +111,12 @@ pub trait App {
     /// How much larger than usual the interface is drawn. It stops where the window
     /// would have less room than [`Options::min_size`].
     fn zoom(&self) -> f32 { 1.0 }
+    /// The part of the pixels of the window that frames are drawn with, in each direction: from
+    /// 0.25 to 1. Below 1 the GPU fills fewer pixels and the frame is stretched over the window,
+    /// a little softer. Sizes in points stay, and [`Context::pixels_per_point`] is that much
+    /// smaller. For screens with more pixels than their GPU fills in time, as on many phones.
+    /// The software renderer always draws them all.
+    fn render_scale(&self) -> f32 { 1.0 }
     /// Opt in to servicing background work without drawing a minimized window.
     fn minimized_interval(&self) -> Option<Duration> { None }
     /// Service non-visual work at the interval requested above.
@@ -238,7 +255,7 @@ impl Trace {
     }
 }
 
-/// Runs one frame of UI code, again when sizes were guessed.
+/// Runs one frame of UI code, again when sizes were guessed. Returns how often it ran.
 pub(crate) fn run_ui(
     ctx: &mut Context,
     app: &mut dyn App,
@@ -247,7 +264,7 @@ pub(crate) fn run_ui(
     ppp: f32,
     time: f64,
     events: &[Event],
-) {
+) -> u32 {
     ctx.begin_frame(size, ppp, time, events);
     app.update(ctx, info);
     ctx.end_frame();
@@ -261,6 +278,7 @@ pub(crate) fn run_ui(
     if ctx.wants_relayout() {
         ctx.request_repaint();
     }
+    1 + tries
 }
 
 struct Live {
@@ -594,6 +612,9 @@ struct Host<A: App> {
     error: Option<String>,
     /// When the app asked for a frame with `request_repaint_after`.
     wake_at: Option<Instant>,
+    /// Pixels of the window per point in the last frame. The context has those it was drawn
+    /// with, which may be fewer, see [`App::render_scale`].
+    ppp: f32,
     peaks: Peaks,
     trace: Option<Trace>,
     window_dark: Option<bool>,
@@ -639,6 +660,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         paced: false,
         error: None,
         wake_at: None,
+        ppp: 1.0,
         peaks: Peaks::default(),
         trace: Trace::open(),
         window_dark: None,
@@ -909,6 +931,8 @@ impl<A: App> Host<A> {
         let scale = live.window.scale_factor();
         let ppp = pixels_per_point(PhysicalSize { width, height }, scale, self.app.zoom(), self.options.min_size);
         let size = vec2(width as f32, height as f32) / ppp;
+        // Drawn with fewer pixels, everything keeps its size in points.
+        let fill = if live.renderer.is_some() { crate::gpu::usable_fill(self.app.render_scale()) } else { 1.0 };
         // Content let go in a swipe glides on, slower and slower.
         if let Some(f) = &mut self.fling {
             let dt = (now - f.last).as_secs_f32().min(0.05);
@@ -922,14 +946,14 @@ impl<A: App> Host<A> {
         }
         let mut events = std::mem::take(&mut self.events);
         // A new scale moves everything under a pointer that rests.
-        let old = self.ctx.pixels_per_point;
+        let old = std::mem::replace(&mut self.ppp, ppp);
         if old != ppp
             && let Some(p) = self.ctx.input.pointer
         {
             events.insert(0, Event::PointerMoved(p * (old / ppp)));
         }
         let time = (now - self.start).as_secs_f64();
-        run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp, time, &events);
+        let runs = run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp * fill, time, &events);
         if let Some(t) = &mut self.touch {
             t.seen = true;
         }
@@ -1011,13 +1035,15 @@ impl<A: App> Host<A> {
                 || live.window.is_maximized()
                 || live.window.fullscreen().is_some();
             renderer.corner = if square { 0.0 } else { live.corner * ppp };
-            renderer.render(&self.ctx.paint.data, &view, width, height);
+            renderer.render(&self.ctx.paint.data, &view, width, height, fill);
             self.info.gpu = renderer.frame_stats;
+            self.info.drawn = crate::gpu::scene_size(width, height, fill);
             live.window.pre_present_notify();
             live.gpu.queue.present(frame);
             self.paced = true;
         } else {
             enc = Instant::now();
+            self.info.drawn = (width, height);
             #[cfg(windows)]
             if let Some(raster) = &mut live.raster {
                 let pixels = raster.draw(&self.ctx, width as usize, height as usize);
@@ -1028,16 +1054,16 @@ impl<A: App> Host<A> {
         let encode_ms = enc.elapsed().as_secs_f32() * 1000.0;
         self.info.encode_ms = smooth(self.info.encode_ms, encode_ms);
 
-        let last = FrameTimes { ui_ms, encode_ms, gpu_ms: self.info.gpu.gpu_ms_last, interval_ms: interval };
+        let last = FrameTimes { ui_ms, encode_ms, gpu_ms: self.info.gpu.gpu_ms_last, interval_ms: interval, runs };
         self.info.last = last;
-        self.info.peak = self.peaks.add(time, last);
+        (self.info.peak, self.info.frames) = self.peaks.add(time, last);
         if let Some(t) = &mut self.trace {
             let g = &self.info.gpu;
             let gpu = g.gpu_ms_last.map_or("-".into(), |ms| format!("{ms:.2}"));
             let _ = write!(
                 t.out,
                 "t={time:.3} frame ui {ui_ms:.2} encode {encode_ms:.2} gpu {gpu} interval {interval:.1} ms, \
-                 {} passes, {} kpx redrawn, {} kpx captured",
+                 {runs} runs, {} passes, {} kpx redrawn, {} kpx captured",
                 g.passes,
                 g.redrawn_px / 1000,
                 g.captured_px / 1000,

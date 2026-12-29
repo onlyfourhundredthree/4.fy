@@ -30,12 +30,25 @@ fn fs(in: VOut) -> @location(0) vec4f {
     return c / 8.0;
 }
 
+// From a pixel of the window to where it is in a scene drawn with fewer pixels, in texture
+// coordinates. Only `present_fit` reads it.
+@group(0) @binding(2) var<uniform> fit: vec4f;
+
 // Copy to the swapchain with a dither from 10 to 8 bits. The window corners
 // are rounded by `corner` pixels, in premultiplied alpha.
 @fragment
 fn present(in: VOut) -> @location(0) vec4f {
+    return finish(in, textureLoad(src, vec2i(in.pos.xy), 0).rgb);
+}
+
+// The scene drawn with fewer pixels than the window, stretched over it.
+@fragment
+fn present_fit(in: VOut) -> @location(0) vec4f {
+    return finish(in, textureSampleLevel(src, s, in.pos.xy * fit.xy, 0.0).rgb);
+}
+
+fn finish(in: VOut, c: vec3f) -> vec4f {
     let p = in.pos.xy;
-    let c = textureLoad(src, vec2i(p), 0).rgb;
     let n = fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))) - 0.5;
     let color = vec4f(c + n / 255.0, 1.0);
     // Distance to the nearest edges of the window, which may be smaller than

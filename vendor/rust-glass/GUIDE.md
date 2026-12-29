@@ -96,12 +96,14 @@ fn counter(ui: &mut Ui, n: &mut i32) {
 
 The fields of `Options` are `title`, `size` and `min_size` in points, `vsync`, `low_power`, which prefers the integrated GPU on machines with two (off on Windows, where the system chooses), `visible` (false starts the app hidden), `icon` for the window and task bar, and `title_bar_follows_theme` and `title_bar_colors` for the title bar on Windows.
 
-`FrameInfo` holds timings of recent frames (`ui_ms`, `encode_ms`, `gpu`, `interval_ms`) in case you want to show them. These are smoothed, so one slow frame barely moves them. `info.last` has the last frame as measured and `info.peak` the slowest values of the last two seconds, which is what to look at for a hitch. `gpu.gpu_ms` is `None` where the GPU cannot measure time. `gpu.redrawn_px` tells how much of the window the last frame drew again.
+`FrameInfo` holds timings of recent frames (`ui_ms`, `encode_ms`, `gpu`, `interval_ms`) in case you want to show them. These are smoothed, so one slow frame barely moves them. `info.last` has the last frame as measured and `info.peak` the slowest values of the last two seconds, which is what to look at for a hitch. `info.frames` counts the frames of those two seconds, and `last.runs` how often the UI code ran for the frame, more than once when guessed sizes changed. `gpu.gpu_ms` is `None` where the GPU cannot measure time. `gpu.redrawn_px` tells how much of the window the last frame drew again, and `info.drawn` how many pixels it was drawn with.
+
+A screen with many more pixels than its GPU fills in time, as on many phones, can be drawn with fewer: `App::render_scale` returns the part of the pixels in each direction, from 0.25 to 1. Everything keeps its size in points, `ctx.pixels_per_point` is that much smaller, and the frame is stretched over the window, a little softer. The software renderer draws them all.
 
 Set the environment variable `RUST_GLASS_TRACE` to a file name to have every frame written there, with its timings and the time from input to the frame on screen:
 
 ```text
-t=46.676 frame ui 0.21 encode 0.70 gpu 1.45 interval 16.6 ms, 3 passes, 486 kpx redrawn, 486 kpx captured, press to present 4.3 ms
+t=46.676 frame ui 0.21 encode 0.70 gpu 1.45 interval 16.6 ms, 1 runs, 3 passes, 486 kpx redrawn, 486 kpx captured, press to present 4.3 ms
 ```
 
 All lengths are in points. `ctx.screen` is the window, `ctx.pixels_per_point` the number of pixels per point.

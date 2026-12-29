@@ -33,6 +33,19 @@ const PLACES: [(Icon, &str); 6] = [
     (Icon::Folder, "Local files"),
 ];
 
+/// Pixels per point a phone draws with at most, and with the energy saver. A phone's screen has
+/// about three, more than its GPU fills in time while a page moves. With two text is still
+/// sharp, and the GPU fills about half of them.
+const DRAWN_PPP: f32 = 2.;
+const DRAWN_PPP_SAVER: f32 = 1.5;
+
+/// The part of the pixels of a screen with `scale` pixels per point that Android draws with, see
+/// [`App::render_scale`]. The zoom of the app stays as it is.
+pub fn render_scale(scale: f64, saver: bool) -> f32 {
+    let most = if saver { DRAWN_PPP_SAVER } else { DRAWN_PPP };
+    (most / scale as f32).min(1.)
+}
+
 /// Whether a window of this size gets the phone layout.
 pub fn is_phone(screen: Rect) -> bool {
     screen.width() < NARROW
@@ -340,6 +353,15 @@ mod tests {
         assert!(is_phone(rect(0., 0., 412., 892.)));
         assert!(is_phone(rect(0., 0., 599., 400.)));
         assert!(!is_phone(rect(0., 0., 760., 540.)), "the smallest window is not one");
+    }
+
+    #[test]
+    fn a_dense_phone_draws_with_fewer_pixels() {
+        assert!((render_scale(2.75, false) - 2. / 2.75).abs() < 1e-6);
+        assert!((render_scale(3., true) - 0.5).abs() < 1e-6);
+        assert_eq!(render_scale(2., false), 1.);
+        assert_eq!(render_scale(1.5, true), 1.);
+        assert_eq!(render_scale(1., false), 1., "never more pixels than the screen has");
     }
 
     #[test]

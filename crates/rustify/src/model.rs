@@ -964,6 +964,8 @@ pub struct View {
     pub reconnect: bool,
     /// Settings asked for it. `Fourify::update` has the window and the timings it needs.
     pub copy_debug_info: bool,
+    /// The timings of the last frames, for that.
+    pub frames: crate::debug_info::Frames,
     pub cache_bytes: Option<u64>,
     pub scanning: bool,
     pub rescan: bool,
