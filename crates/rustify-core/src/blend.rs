@@ -134,6 +134,19 @@ pub async fn join(api: &ApiClient, id: &str) -> Result<String, SpotifyError> {
     playlist_uri(&v).ok_or_else(|| unexpected("Spotify sent no Blend"))
 }
 
+/// Makes a new invitation to a Blend of your own, and hands back the link to share. The Blend is
+/// made once someone joins.
+pub async fn invite(api: &ApiClient) -> Result<String, SpotifyError> {
+    let v = api.post_empty(&format!("{SPCLIENT_BASE}/blend-invitation/v1/generate")).await?;
+    invite_link(&v).ok_or_else(|| unexpected("Spotify sent no invite"))
+}
+
+fn invite_link(v: &Value) -> Option<String> {
+    let link = v.get("invite")?.as_str()?.trim();
+    let fine = link.starts_with("https://") && link.len() <= 512 && !link.chars().any(|c| c.is_whitespace() || c.is_control());
+    fine.then(|| link.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,5 +222,14 @@ mod tests {
         assert_eq!(Invitation::parse(&json!({ "title": "x" })), None, "no page_type");
         let odd = Invitation::parse(&json!({ "page_type": "ALREADY_JOINED", "playlist_uri": "spotify:track:x" })).unwrap();
         assert_eq!(odd.playlist, None, "only a playlist is a Blend");
+    }
+
+    #[test]
+    fn a_new_invitation_is_a_link_to_share() {
+        let link = "https://open.spotify.com/blend/taste-match/AbC-12_x?si=1";
+        assert_eq!(invite_link(&json!({ "invite": format!(" {link} ") })).as_deref(), Some(link));
+        for no in [json!({}), json!({ "invite": "" }), json!({ "invite": "spotify:blend:x" }), json!({ "invite": "https://a b" }), json!({ "invite": 3 })] {
+            assert_eq!(invite_link(&no), None, "{no}");
+        }
     }
 }

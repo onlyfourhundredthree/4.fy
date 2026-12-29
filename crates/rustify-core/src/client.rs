@@ -166,10 +166,19 @@ impl ApiClient {
 
     /// Authenticated PUT with nothing to send. An empty answer reads as `null`.
     pub async fn put_json(&self, url: &str) -> Result<Value, SpotifyError> {
+        self.send_empty(Method::PUT, url).await
+    }
+
+    /// Authenticated POST with nothing to send. An empty answer reads as `null`.
+    pub async fn post_empty(&self, url: &str) -> Result<Value, SpotifyError> {
+        self.send_empty(Method::POST, url).await
+    }
+
+    async fn send_empty(&self, method: Method, url: &str) -> Result<Value, SpotifyError> {
         let resp = self
             .send_auth(|token| {
                 let mut req = self.http
-                    .request(Method::PUT, url)
+                    .request(method.clone(), url)
                     .header(AUTHORIZATION, format!("Bearer {token}"))
                     .header(ACCEPT, "application/json")
                     .header(USER_AGENT, SPOTIFY_UA)

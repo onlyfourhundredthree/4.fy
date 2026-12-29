@@ -69,6 +69,8 @@ pub enum Event {
     BlendInvite(String, Result<rustify_core::blend::Invitation, ()>),
     /// The playlist of the Blend that this invitation was joined to.
     BlendJoined(String, Result<String, ()>),
+    /// The link of a new invitation to a Blend of one's own.
+    BlendMade(Result<String, ()>),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -120,6 +122,17 @@ impl Jobs {
                 }
             }
             j.send(Event::BlendJoined(id, res));
+        });
+    }
+    /// Makes an invitation to a new Blend.
+    pub fn blend_invite(&self) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let res = match tokio::time::timeout(Duration::from_secs(20), rustify_core::blend::invite(&j.api)).await {
+                Ok(Ok(link)) => Ok(link),
+                _ => Err(()),
+            };
+            j.send(Event::BlendMade(res));
         });
     }
     /// Changes the display name of the signed-in listener.

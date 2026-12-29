@@ -247,6 +247,8 @@ enum Do {
     Quiz(String, String),
     /// The cleaner of a playlist: its URI and its name.
     Clean(String, String),
+    /// A new invitation to a Blend, whose link is copied to share.
+    MakeBlend,
 }
 use Menu::*;
 
@@ -378,6 +380,10 @@ impl Desk {
         match m {
             Create => {
                 for folder in [false, true] {
+                    // Between the two, as in Spotify's own menu.
+                    if folder {
+                        list.push(Entry::new(Icon::Share, tr("New Blend"), Do::MakeBlend));
+                    }
                     list.push(Entry::new(
                         if folder { Icon::Folder } else { Icon::Music },
                         if folder {
@@ -1763,6 +1769,7 @@ impl Desk {
                     }
                 }
                 Do::EditProfile(u) => self.open_profile_edit(ctx, &u),
+                Do::MakeBlend => self.jobs.blend_invite(),
                 Do::CopyProfile(u) => {
                     ctx.copy_text(profile_link(&u));
                     ctx.toast(Some(Icon::Copy), tr("Link copied"))

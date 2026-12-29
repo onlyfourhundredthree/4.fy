@@ -2260,6 +2260,16 @@ impl Desk {
                     }
                     ctx.request_repaint();
                 }
+                Event::BlendMade(result) => {
+                    match result {
+                        Ok(link) => {
+                            ctx.copy_text(link);
+                            ctx.toast(Some(Icon::Copy), tr("Blend invite link copied. Send it to a friend."))
+                        }
+                        Err(()) => ctx.toast(Some(Icon::Warning), tr("Couldn’t make a Blend invite. Try again.")),
+                    }
+                    ctx.request_repaint();
+                }
                 Event::ProfileSaved(username, name, result) => {
                     match result {
                         Ok(()) => {

@@ -1119,6 +1119,9 @@
  "You joined the Blend": "Blend'e katıldınız",
  "Couldn’t open this invite. Try again.": "Bu davet açılamadı. Tekrar deneyin.",
  "Couldn’t join this Blend. Try again.": "Bu Blend'e katılınamadı. Tekrar deneyin.",
- "This invite can’t be joined.": "Bu davete katılamazsınız."
+ "This invite can’t be joined.": "Bu davete katılamazsınız.",
+ "New Blend": "Yeni Blend",
+ "Blend invite link copied. Send it to a friend.": "Blend davet bağlantısı kopyalandı. Bir arkadaşınıza gönderin.",
+ "Couldn’t make a Blend invite. Try again.": "Blend daveti oluşturulamadı. Tekrar deneyin."
 }
 
