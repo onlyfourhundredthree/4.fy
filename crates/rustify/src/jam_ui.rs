@@ -119,9 +119,19 @@ impl Desk {
     }
 
     /// A `spotify:` link opened in a browser or in Discord opens its page here, where the Spotify
-    /// app would have opened it. A link to the app alone only brings the window forward.
+    /// app would have opened it, and so does a link that the Spotify app on a phone shared. A link
+    /// to the app alone only brings the window forward.
     fn outside_link(&mut self, ctx: &mut Context, link: &str) {
         if self.open_invitation(ctx, link) {
+            return;
+        }
+        let link = link.trim();
+        if rustify_core::short_link::is_short(link) {
+            // Where it leads comes in a moment, as for one pasted into the search.
+            if self.v.short_link.as_deref() != Some(link) {
+                self.v.short_link = Some(link.to_owned());
+                self.jobs.short_link(link.to_owned())
+            }
             return;
         }
         match Route::outside(link) {
@@ -159,10 +169,13 @@ impl Desk {
     /// Takes in what the Jam says, and keeps a guest at the song of the host.
     pub fn pump_jam(&mut self, ctx: &mut Context) {
         if let Some(link) = instance::take_link() {
-            if link.trim_start().starts_with("spotify:") {
+            if instance::is_spotify(&link) {
                 self.outside_link(ctx, &link)
-            } else {
+            } else if instance::is_jam(&link) {
                 self.jam_link(ctx, &link)
+            } else {
+                // Android shares any text with Fourify.
+                ctx.toast(Some(Icon::Warning), tr("Fourify can’t open this link"))
             }
         }
         self.hold_advance();

@@ -37,6 +37,25 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Share: a song, an album, a list or an artist that the Spotify app or a chat
+                 shares with Fourify opens here. MainActivity.java gives it to Rust. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- Links of Spotify, also its short ones. Android 12 and later open them with
+                 Fourify only once its settings allow it (Open by default), as the sites are not
+                 Fourify's own. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="open.spotify.com" />
+                <data android:host="spotify.link" />
+                <data android:host="spotify.app.link" />
+            </intent-filter>
         </activity>
 
         <!-- Shows the song that plays in a notification and on the lock screen, with its

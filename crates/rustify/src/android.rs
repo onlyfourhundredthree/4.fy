@@ -1,10 +1,12 @@
 //! Fourify on Android: how Android starts it, where it keeps its files, what it leaves behind
-//! when something goes wrong, and how a new version is installed.
+//! when something goes wrong, how a new version is installed, and the links other apps share
+//! with it.
 //!
 //! Android has no console. What Fourify says goes to logcat, and a panic or a failed start is
 //! also written to `fourify-errors.txt` in the folder of the app on the phone's storage,
 //! `Android/data/<package>/files`, which a computer sees over USB.
-use rust_glass::android::jni::objects::{JClass, JValue};
+use rust_glass::android::jni::objects::{JClass, JString, JValue};
+use rust_glass::android::jni::JNIEnv;
 use rust_glass::android::AndroidApp;
 use std::ffi::{c_char, c_int, CString};
 use std::io::Write;
@@ -114,6 +116,24 @@ pub fn install_apk(path: &Path) -> Result<(), String> {
     } else {
         Err(crate::i18n::tr("Android couldn’t open its installer").into())
     }
+}
+
+/// What an app shared with Fourify, or a link of Spotify that Android opened it with
+/// (MainActivity.java). Java calls it on its main thread, also before the window is there. The
+/// window takes the link as it takes one on Windows; with no link of Spotify or of a Jam in it, it
+/// says that it can't open it.
+#[no_mangle]
+pub extern "system" fn Java_app_fourify_player_MainActivity_link<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    text: JString<'local>,
+) {
+    // A panic is not to go on into Java.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(text) = env.get_string(&text) else { return };
+        let link = crate::instance::shared_link(&String::from(text)).unwrap_or_default();
+        crate::instance::keep_link(link)
+    }));
 }
 
 /// What the libraries log, to logcat.
