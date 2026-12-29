@@ -147,7 +147,7 @@
   - Her dinleme `%LOCALAPPDATA%\fourify\stats\` içinde ayının dosyasına (ör. `2026-12.jsonl`) bir satır olarak eklenir. Satırda başladığı an, dinlenen süre, saat dilimi, şarkı, sanatçılar, albüm ve kapak adresi durur. Günü o anki saat dilimi belirler. Bozuk satır atlanır. Veriler hiçbir yere gönderilmez; silmek için klasörü silmek yeter.
   - Sayfada Gün/Hafta/Ay/Yıl seçimi ve öncekilere giden oklar var. Gösterilenler:
     - dinlenen dakika, dinlenme, şarkı ve sanatçı sayısı;
-    - bir önceki döneme göre değişim;
+    - bir önceki döneme göre değişim. Dönem sürüyorsa önceki dönemin yalnız aynı noktaya kadarki kısmıyla karşılaştırılır: bugün 12:00'de dünün 12:00'ye kadarı, haftanın çarşamba öğleninde geçen haftanın çarşamba öğlenine kadarı. Önceki ay ya da yıl daha kısaysa tamamı alınır. Karşılaştırma gün için 5 dakikada, hafta için 30 dakikada, ay için 2 saatte, yıl için günde bir yenilenir. Geçmiş dönemler tam hâlleriyle karşılaştırılır;
     - saatlere, günlere ya da aylara göre grafik. Uzun bir dinleme (ör. tekrarda kalan şarkı) sürdüğü her saate, güne ya da aya bölünür; bir saat en fazla 60 dakika gösterir. Dönemin sonunu aşan kısım grafiğe girmez ama toplam dakikada sayılır. Gün grafiğinde dinleme olan bir saate tıklanınca altında o saatte çalanlar açılır: başladığı saat, kapak, şarkı, sanatçılar ve o saat içinde çalınan süre. Aynı saate tekrar tıklamak ya da çarpı kapatır, başka güne geçince kapanır;
     - en çok dinlenen 10 şarkı ve 10 sanatçı (dinlenme sayısına, eşitse süreye göre).
   - Hafta pazartesi başlar. Sanatçının resmi yerine en son dinlenen şarkısının kapağı görünür.

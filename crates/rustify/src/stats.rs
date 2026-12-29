@@ -299,9 +299,13 @@ pub fn utc_offset() -> i32 {
     0
 }
 
+/// Now on the clock of this computer, in milliseconds since 1970.
+fn now_local() -> i64 {
+    session::now_ms() as i64 + i64::from(utc_offset()) * 60_000
+}
 /// Today on the calendar of this computer, counted from 1970-01-01.
 pub fn today() -> i64 {
-    (session::now_ms() as i64 + i64::from(utc_offset()) * 60_000).div_euclid(DAY)
+    now_local().div_euclid(DAY)
 }
 
 /// How long a summary looks back.
@@ -321,6 +325,16 @@ impl Span {
             Span::Week => "Week",
             Span::Month => "Month",
             Span::Year => "Year",
+        }
+    }
+    /// How often the summary of a span still going on is worked out again, for the span before
+    /// to be compared up to the same point of it.
+    fn step(self) -> i64 {
+        match self {
+            Span::Day => 5 * 60_000,
+            Span::Week => 30 * 60_000,
+            Span::Month => 2 * HOUR,
+            Span::Year => DAY,
         }
     }
     /// The days of the span that is `back` spans before the one of `today`: the first one, and the
@@ -481,6 +495,8 @@ struct Key {
     back: i64,
     today: i64,
     kept: u64,
+    /// The step of time a span still going on is at.
+    step: i64,
 }
 
 /// The choice of the page, and its summary, which is worked out away from the window.
@@ -500,7 +516,9 @@ impl Board {
     /// The summary of the choice, and whether a newer one is on its way. The old one stays on
     /// screen until then.
     pub fn summary(&mut self) -> (Option<Arc<Summary>>, bool) {
-        let key = Key { span: self.span, back: self.back, today: today(), kept: KEPT.load(Ordering::Relaxed) };
+        let now = now_local();
+        let step = if self.back == 0 { now.div_euclid(self.span.step()) } else { 0 };
+        let key = Key { span: self.span, back: self.back, today: now.div_euclid(DAY), kept: KEPT.load(Ordering::Relaxed), step };
         match self.asked.as_ref().map(|(k, rx)| (*k, rx.try_recv())) {
             Some((k, Ok(s))) => {
                 self.shown = Some((k, Arc::new(s)));
@@ -524,8 +542,22 @@ impl Board {
 fn work(dir: &Path, k: Key) -> Summary {
     let (from, to) = k.span.days(k.today, k.back);
     let (was, _) = k.span.days(k.today, k.back + 1);
-    let before = plays(dir, was, from).iter().map(|p| p.ms).sum();
+    let now = (k.back == 0).then(now_local);
+    let before = heard_before(&plays(dir, was, from), was, from, now);
     summarize(k.span, from, to, &plays(dir, from, to), before)
+}
+
+/// How long was heard in the span of the days from `was` up to `from`, to compare with the span
+/// after it. When that one is still going on at `now`, only what was heard up to the same point
+/// of the span before counts: this morning goes with yesterday morning, not with all of it.
+fn heard_before(plays: &[Play], was: i64, from: i64, now: Option<i64>) -> u64 {
+    // A shorter month or year before is whole once its length is past.
+    let cut = now.map(|now| (was * DAY + (now - from * DAY)).min(from * DAY));
+    let heard = |p: &Play| match cut {
+        Some(cut) => u64::try_from(p.end().min(cut) - p.local()).unwrap_or(0),
+        None => p.ms,
+    };
+    plays.iter().map(heard).sum()
 }
 
 /// A day as the app writes dates.
@@ -1051,6 +1083,30 @@ mod tests {
         assert_eq!(week.bars[5], 840_000);
         let year = summarize(Span::Year, model::days_from_civil(2026, 1, 1), model::days_from_civil(2027, 1, 1), &plays, 0);
         assert_eq!(year.bars[11], 840_000);
+    }
+
+    #[test]
+    fn a_span_going_on_is_compared_up_to_the_same_point() {
+        const MINUTE: u64 = 60_000;
+        let today = model::days_from_civil(2027, 3, 31);
+        let yesterday = today - 1;
+        let mut noon = play("b", &["Bo"], yesterday, 11, 20 * MINUTE);
+        noon.at += 50 * MINUTE;
+        let plays = [play("a", &["Ada"], yesterday, 8, 10 * MINUTE), noon, play("c", &["Cy"], yesterday, 15, 30 * MINUTE)];
+        // At noon today: yesterday's morning, and the ten minutes of 11:50 before noon.
+        let now = today * DAY + 12 * HOUR;
+        assert_eq!(heard_before(&plays, yesterday, today, Some(now)), 20 * MINUTE);
+        assert_eq!(heard_before(&plays, yesterday, today, None), 60 * MINUTE, "a day gone by is whole");
+        assert_eq!(heard_before(&plays, yesterday, today, Some(today * DAY)), 0, "at midnight nothing is yet");
+        // On the 31st of March all of February goes with March, which has more days.
+        let (from, _) = Span::Month.days(today, 0);
+        let (was, _) = Span::Month.days(today, 1);
+        let february = [play("a", &["Ada"], model::days_from_civil(2027, 2, 28), 23, 30 * MINUTE)];
+        assert_eq!(heard_before(&february, was, from, Some(now)), 30 * MINUTE);
+        // On the 15th, February up to its 15th.
+        let ides = model::days_from_civil(2027, 3, 15) * DAY + 12 * HOUR;
+        let early = [play("a", &["Ada"], model::days_from_civil(2027, 2, 14), 9, 10 * MINUTE), february[0].clone()];
+        assert_eq!(heard_before(&early, was, from, Some(ides)), 10 * MINUTE);
     }
 
     #[test]
