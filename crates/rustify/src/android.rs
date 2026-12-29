@@ -1,9 +1,10 @@
-//! Fourify on Android: how Android starts it, where it keeps its files, and what it leaves
-//! behind when something goes wrong.
+//! Fourify on Android: how Android starts it, where it keeps its files, what it leaves behind
+//! when something goes wrong, and how a new version is installed.
 //!
 //! Android has no console. What Fourify says goes to logcat, and a panic or a failed start is
 //! also written to `fourify-errors.txt` in the folder of the app on the phone's storage,
 //! `Android/data/<package>/files`, which a computer sees over USB.
+use rust_glass::android::jni::objects::{JClass, JValue};
 use rust_glass::android::AndroidApp;
 use std::ffi::{c_char, c_int, CString};
 use std::io::Write;
@@ -87,6 +88,32 @@ fn keep_panics() {
         report(&format!("{info}\n{}", std::backtrace::Backtrace::force_capture()));
         before(info)
     }));
+}
+
+/// Opens the installer of Android for the APK at `path`, which the updater downloaded and checked
+/// (Updates.java). It asks, and ends Fourify to install the new version.
+pub fn install_apk(path: &Path) -> Result<(), String> {
+    let opened = rust_glass::android::with_context(|env, app| {
+        // The classes of the app come from its class loader, not from FindClass on this thread.
+        let loader = env.call_method(app, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+        let name = env.new_string("app.fourify.player.Updates")?;
+        let class = env
+            .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?
+            .l()?;
+        let apk = env.new_string(path.to_string_lossy())?;
+        env.call_static_method(
+            &JClass::from(class),
+            "install",
+            "(Landroid/content/Context;Ljava/lang/String;)Z",
+            &[JValue::Object(app), JValue::Object(&apk)],
+        )?
+        .z()
+    });
+    if opened == Some(true) {
+        Ok(())
+    } else {
+        Err(crate::i18n::tr("Android couldn’t open its installer").into())
+    }
 }
 
 /// What the libraries log, to logcat.

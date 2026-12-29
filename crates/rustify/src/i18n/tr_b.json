@@ -1126,6 +1126,8 @@
  "On tour": "Turnede",
  "Show all upcoming concerts ({count})": "Yaklaşan tüm konserleri göster ({count})",
  "Top albums": "En çok dinlenen albümler",
- "To count what your other devices play while Fourify is closed, sign out and sign in again.": "Fourify kapalıyken diğer cihazlarınızda çalınanların da sayılması için çıkış yapıp yeniden giriş yapın."
+ "To count what your other devices play while Fourify is closed, sign out and sign in again.": "Fourify kapalıyken diğer cihazlarınızda çalınanların da sayılması için çıkış yapıp yeniden giriş yapın.",
+ "Install Update": "Güncellemeyi Yükle",
+ "Android couldn’t open its installer": "Android yükleyiciyi açamadı"
 }
 
