@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod artist_modal;
+mod concerts;
 #[cfg(windows)]
 mod autostart;
 mod chrome;

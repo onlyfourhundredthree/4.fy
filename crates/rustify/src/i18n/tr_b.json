@@ -1122,6 +1122,8 @@
  "This invite can’t be joined.": "Bu davete katılamazsınız.",
  "New Blend": "Yeni Blend",
  "Blend invite link copied. Send it to a friend.": "Blend davet bağlantısı kopyalandı. Bir arkadaşınıza gönderin.",
- "Couldn’t make a Blend invite. Try again.": "Blend daveti oluşturulamadı. Tekrar deneyin."
+ "Couldn’t make a Blend invite. Try again.": "Blend daveti oluşturulamadı. Tekrar deneyin.",
+ "On tour": "Turnede",
+ "Show all upcoming concerts ({count})": "Yaklaşan tüm konserleri göster ({count})"
 }
 

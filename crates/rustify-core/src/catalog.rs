@@ -415,6 +415,95 @@ pub struct ArtistCity {
     pub listeners: u64,
 }
 
+/// A concert to come, as an artist's page on Spotify lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Concert {
+    /// `spotify:concert:<id>`.
+    pub uri: String,
+    pub title: String,
+    pub city: String,
+    pub venue: String,
+    /// When it begins, in the time of its place: `2027-01-28T20:30-08:00`.
+    pub start: String,
+    pub festival: bool,
+}
+
+/// The day and hour of a concert, in the time of its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConcertDay {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    /// Monday is 0.
+    pub weekday: u32,
+    pub time: Option<(u32, u32)>,
+}
+
+impl Concert {
+    /// Its page on open.spotify.com, as Fourify has none of its own.
+    pub fn link(&self) -> Option<String> {
+        let id = self.uri.strip_prefix("spotify:concert:")?;
+        Some(format!("https://open.spotify.com/concert/{id}"))
+    }
+    pub fn day(&self) -> Option<ConcertDay> {
+        let (date, rest) = self.start.split_once('T').unwrap_or((self.start.as_str(), ""));
+        let mut parts = date.split('-');
+        let year: i32 = parts.next()?.parse().ok()?;
+        let month: u32 = parts.next()?.parse().ok()?;
+        let day: u32 = parts.next()?.parse().ok()?;
+        if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+            return None;
+        }
+        let time = rest.get(..5).and_then(|hm| {
+            let (h, m) = hm.split_once(':')?;
+            let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+            (h < 24 && m < 60).then_some((h, m))
+        });
+        // Days since 1970-01-01, which was a Thursday.
+        let y = i64::from(year) - i64::from(month <= 2);
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let mp = (i64::from(month) + 9) % 12;
+        let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146_097 + doe - 719_468;
+        let weekday = (days + 3).rem_euclid(7) as u32;
+        Some(ConcertDay { year, month, day, weekday, time })
+    }
+}
+
+fn parse_concerts(a: &Value) -> (Vec<Concert>, u64) {
+    let c = a.pointer("/goods/concerts").unwrap_or(&Value::Null);
+    let items: Vec<Concert> = c
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|it| {
+                    let d = it.get("data").unwrap_or(it);
+                    let text = |p: &str| d.pointer(p).and_then(Value::as_str).unwrap_or_default().trim().to_owned();
+                    let uri = text("/uri");
+                    let id = uri.strip_prefix("spotify:concert:")?;
+                    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+                        return None;
+                    }
+                    Some(Concert {
+                        title: text("/title"),
+                        city: text("/location/city"),
+                        venue: text("/location/name"),
+                        start: text("/startDateIsoString"),
+                        festival: d.get("festival").and_then(Value::as_bool).unwrap_or(false),
+                        uri,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let total = c.get("totalCount").and_then(Value::as_u64).unwrap_or(0).max(items.len() as u64);
+    (items, total)
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ArtistPage {
     pub uri: String,
@@ -439,6 +528,9 @@ pub struct ArtistPage {
     pub release_count: u64,
     pub early_year: Option<u32>,
     pub editorial_playlists: Vec<String>,
+    /// The first of the concerts to come, and how many there are in all.
+    pub concerts: Vec<Concert>,
+    pub concerts_total: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1847,6 +1939,7 @@ pub fn parse_artist(v: &Value, uri: &str) -> ArtistPage {
         })
         .unwrap_or_default();
     let color = deep_color(a);
+    let (concerts, concerts_total) = parse_concerts(a);
     let mut top_tracks = Vec::new();
     if let Some(items) = a
         .pointer("/discography/topTracks/items")
@@ -1926,6 +2019,8 @@ pub fn parse_artist(v: &Value, uri: &str) -> ArtistPage {
         release_count,
         early_year,
         editorial_playlists,
+        concerts,
+        concerts_total,
     }
 }
 
@@ -3940,6 +4035,37 @@ mod tests {
             s.art.pick(640).as_deref(),
             Some("https://misc.scdn.co/liked-songs/liked-songs-640.png")
         );
+    }
+
+    #[test]
+    fn an_artist_tells_of_the_concerts_to_come() {
+        // As queryArtistOverview has them, with the names changed.
+        let v = json!({ "data": { "artistUnion": { "profile": { "name": "Band" }, "goods": { "concerts": {
+            "totalCount": 22,
+            "items": [
+                { "data": { "__typename": "ConcertV2", "festival": false, "location": { "city": "Las Vegas", "name": "Sphere" },
+                    "startDateIsoString": "2027-01-28T20:30-08:00", "title": "Band", "uri": "spotify:concert:5L4a6Ebadmd8dZGc2nhj44" } },
+                { "data": { "__typename": "ConcertV2", "festival": true, "location": { "city": "İstanbul" },
+                    "startDateIsoString": "2027-07-03", "title": "Summer Fest", "uri": "spotify:concert:abc" } },
+                { "data": { "uri": "spotify:concert:" } },
+                { "data": { "uri": "spotify:track:x" } },
+            ],
+        }, "merch": { "items": [] } } } } });
+        let a = parse_artist(&v, "spotify:artist:x");
+        assert_eq!(a.concerts_total, 22);
+        assert_eq!(a.concerts.len(), 2, "only concerts with an id");
+        let first = &a.concerts[0];
+        assert_eq!((first.city.as_str(), first.venue.as_str(), first.title.as_str()), ("Las Vegas", "Sphere", "Band"));
+        assert_eq!(first.link().as_deref(), Some("https://open.spotify.com/concert/5L4a6Ebadmd8dZGc2nhj44"));
+        assert_eq!(first.day(), Some(ConcertDay { year: 2027, month: 1, day: 28, weekday: 3, time: Some((20, 30)) }), "a Thursday, at the time of the place");
+        let fest = &a.concerts[1];
+        assert!(fest.festival && fest.venue.is_empty());
+        assert_eq!(fest.day(), Some(ConcertDay { year: 2027, month: 7, day: 3, weekday: 5, time: None }));
+        for bad in ["", "2027-13-01", "2027-02", "soon", "2027-02-30-1"] {
+            assert_eq!(Concert { start: bad.into(), ..Default::default() }.day(), None, "{bad}");
+        }
+        let none = parse_artist(&json!({ "data": { "artistUnion": { "goods": { "concerts": { "items": [], "totalCount": 0 } } } } }), "spotify:artist:y");
+        assert!(none.concerts.is_empty() && none.concerts_total == 0);
     }
 
     #[test]

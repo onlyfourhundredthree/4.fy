@@ -414,6 +414,7 @@ impl Desk {
                 }
                 self.shelf_strip(ui, "Albums", &a.albums);
                 self.shelf_strip(ui, "Singles & EPs", &a.singles);
+                self.concerts(ui, a);
                 let bio = strip_html(&a.bio);
                 if !bio.is_empty() {
                     ui.space(24.);
