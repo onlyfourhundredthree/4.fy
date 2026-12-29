@@ -164,6 +164,30 @@ impl ApiClient {
         decode_json(resp).await
     }
 
+    /// Authenticated PUT with nothing to send. An empty answer reads as `null`.
+    pub async fn put_json(&self, url: &str) -> Result<Value, SpotifyError> {
+        let resp = self
+            .send_auth(|token| {
+                let mut req = self.http
+                    .request(Method::PUT, url)
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .header(ACCEPT, "application/json")
+                    .header(USER_AGENT, SPOTIFY_UA)
+                    .header("App-Platform", "Win32")
+                    .header("Spotify-App-Version", SPOTIFY_DESKTOP_VERSION);
+                if let Some(lang) = accept_language() {
+                    req = req.header(reqwest::header::ACCEPT_LANGUAGE, lang);
+                }
+                req.body(Vec::new())
+            })
+            .await?;
+        let bytes = decode_bytes(resp).await?;
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Value::Null);
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
     /// Authenticated POST with raw bytes and caller-provided headers. A
     /// `User-Agent` in `headers` overrides the default desktop UA.
     pub async fn post_bytes_with_headers(

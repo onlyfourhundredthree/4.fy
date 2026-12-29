@@ -2195,6 +2195,10 @@ impl Desk {
                     // Another link may have been put in since, or the search left.
                     if self.v.short_link.as_ref() == Some(&link) {
                         self.v.short_link = None;
+                        if to.as_deref().is_some_and(|to| self.open_invitation(ctx, to)) {
+                            ctx.request_repaint();
+                            continue;
+                        }
                         match to.as_deref().and_then(Route::outside) {
                             Some(r) => {
                                 self.dj_close();
@@ -2204,6 +2208,57 @@ impl Desk {
                         }
                         ctx.request_repaint();
                     }
+                }
+                Event::BlendInvite(id, result) => {
+                    use crate::menus::Menu;
+                    if self.invite_shown(&id) {
+                        let joined = result
+                            .as_ref()
+                            .ok()
+                            .filter(|i| i.stage == rustify_core::blend::Stage::Joined)
+                            .and_then(|i| i.playlist.clone());
+                        if let Some(uri) = joined {
+                            // Someone already in it is taken to the Blend, as on Spotify's own pages.
+                            self.v.menu = None;
+                            ctx.set_focus(None);
+                            self.go(Route::item(&uri));
+                        } else if let Some(Menu::Invite { invitation, error, .. }) = self.v.menu.as_mut() {
+                            match result {
+                                Ok(i) => *invitation = Some(i),
+                                Err(()) => *error = true,
+                            }
+                        }
+                        ctx.request_repaint();
+                    }
+                }
+                Event::BlendJoined(id, result) => {
+                    use crate::menus::Menu;
+                    let shown = self.invite_shown(&id);
+                    match result {
+                        Ok(uri) => {
+                            self.v.membership.insert(uri.clone(), true);
+                            let lists: Vec<Route> = self.pages.keys().filter(|r| matches!(r, Route::Library(_))).cloned().collect();
+                            for r in lists {
+                                self.reload(r)
+                            }
+                            self.v.library_read = Some(Instant::now());
+                            if shown {
+                                self.v.menu = None;
+                                ctx.set_focus(None);
+                                self.dj_close();
+                                self.go(Route::item(&uri));
+                            }
+                            ctx.toast(Some(Icon::Check), tr("You joined the Blend"));
+                        }
+                        Err(()) if shown => {
+                            if let Some(Menu::Invite { joining, error, .. }) = self.v.menu.as_mut() {
+                                *joining = false;
+                                *error = true;
+                            }
+                        }
+                        Err(()) => ctx.toast(Some(Icon::Warning), tr("Couldn’t join this Blend. Try again.")),
+                    }
+                    ctx.request_repaint();
                 }
                 Event::ProfileSaved(username, name, result) => {
                     match result {

@@ -121,6 +121,9 @@ impl Desk {
     /// A `spotify:` link opened in a browser or in Discord opens its page here, where the Spotify
     /// app would have opened it. A link to the app alone only brings the window forward.
     fn outside_link(&mut self, ctx: &mut Context, link: &str) {
+        if self.open_invitation(ctx, link) {
+            return;
+        }
         match Route::outside(link) {
             Some(r) => {
                 self.dj_close();

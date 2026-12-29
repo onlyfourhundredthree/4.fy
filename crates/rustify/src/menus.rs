@@ -41,6 +41,13 @@ pub enum Menu {
         saving: bool,
         error: bool,
     },
+    /// An invitation to a Blend, opened from its link. What Spotify says of it comes in a moment.
+    Invite {
+        id: String,
+        invitation: Option<rustify_core::blend::Invitation>,
+        joining: bool,
+        error: bool,
+    },
 }
 impl Menu {
     pub fn track(t: Track, src: Option<(String, String)>) -> Self {
@@ -82,13 +89,14 @@ impl Menu {
             Clear => "clear".into(),
             Profile { username, .. } => format!("profile:{username}"),
             ProfileEdit { username, .. } => format!("profile-edit:{username}"),
+            Invite { id, .. } => format!("invite:{id}"),
         }
     }
     pub fn same_target(&self, other: &Self) -> bool {
         self.key() == other.key()
     }
     fn dialog(&self) -> bool {
-        matches!(self, Edit { .. } | Delete(..) | Clear | Logout | ProfileEdit { .. })
+        matches!(self, Edit { .. } | Delete(..) | Clear | Logout | ProfileEdit { .. } | Invite { .. })
     }
 }
 
@@ -346,6 +354,24 @@ impl Desk {
                 error: false,
             },
         );
+    }
+
+    /// Opens the invitation to a Blend that `link` names, as the Spotify app would, if it names
+    /// one. What Spotify says of it fills the dialog once it comes.
+    pub fn open_invitation(&mut self, ctx: &mut Context, link: &str) -> bool {
+        let Some(id) = rustify_core::blend::invitation(link) else {
+            return false;
+        };
+        if !self.invite_shown(&id) {
+            self.dj_close();
+            self.popup(ctx, Invite { id: id.clone(), invitation: None, joining: false, error: false });
+            self.jobs.blend_view(id);
+        }
+        true
+    }
+    /// Whether the dialog of the invitation `id` is open, and not on its way out.
+    pub fn invite_shown(&self, id: &str) -> bool {
+        self.v.menu_exit.is_none() && matches!(&self.v.menu, Some(Invite { id: shown, .. }) if shown == id)
     }
     fn options(&self, m: &Menu, ctx: &Context) -> Vec<Entry> {
         let mut list = Vec::new();
@@ -899,7 +925,7 @@ impl Desk {
     }
 
     fn menu_dims(&self, ctx: &Context, m: &Menu, entries: &[Entry]) -> (f32, f32, f32) {
-        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | ProfileEdit { .. });
+        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | ProfileEdit { .. } | Invite { .. });
         let w = if matches!(m, ProfileEdit { .. }) {
             448.
         } else if dialog {
@@ -920,6 +946,12 @@ impl Desk {
             Edit { .. } => 200.,
             ProfileEdit { .. } => 330.,
             Delete(..) | Clear => 206.,
+            Invite { invitation, error, .. } => {
+                let footnote = invitation.as_ref().is_some_and(|i| !i.footnote.is_empty());
+                // Unread, the error stands where the words would.
+                let error = *error && invitation.is_some();
+                206. + if footnote { 46. } else { 0. } + if error { 26. } else { 0. }
+            }
             _ => (content + pad * 2. + 2.).clamp(62., (ctx.screen.height() - 24.).max(62.)),
         };
         (w, h, pad)
@@ -1307,6 +1339,47 @@ impl Desk {
                             ui,
                             tr("By proceeding, you agree to give Spotify access to the image you choose to upload. Please make sure you have the right to upload the image."),
                         );
+                    }
+                    Invite { id, invitation, joining, error } => {
+                        use rustify_core::blend::Stage;
+                        let blank = |s: &str, or: &str| if s.is_empty() { or.to_owned() } else { s.to_owned() };
+                        let (title, body, footnote, join) = match invitation.as_ref() {
+                            Some(i) => (
+                                ellipsize(&blank(&i.title, tr("Blend invite")), 40),
+                                ellipsize(&blank(&i.subtitle, if i.stage == Stage::Ready { "" } else { tr("This invite can’t be joined.") }), 120),
+                                ellipsize(&i.footnote, 120),
+                                (i.stage == Stage::Ready).then(|| ellipsize(&blank(&i.button, tr("Join")), 24)),
+                            ),
+                            None => (tr("Blend invite").to_owned(), if *error { String::new() } else { tr("Loading…").to_owned() }, String::new(), None),
+                        };
+                        heading(ui, &title);
+                        para(ui, &body);
+                        if !footnote.is_empty() {
+                            ui.space(10.);
+                            para(ui, &footnote);
+                        }
+                        if *error {
+                            ui.space(8.);
+                            let line = row(ui, 20.);
+                            let said = if invitation.is_some() { tr("Couldn’t join this Blend. Try again.") } else { tr("Couldn’t open this invite. Try again.") };
+                            text(ui, line, said, 13., Weight::Regular, PINK);
+                        }
+                        match join {
+                            Some(label) => {
+                                let label = if *joining { tr("Joining…") } else { label.as_str() };
+                                if buttons(ui, a, label, Tone::Main, &mut close) && !*joining && !close {
+                                    *joining = true;
+                                    *error = false;
+                                    self.jobs.blend_join(id.clone());
+                                    ui.ctx.request_repaint();
+                                }
+                            }
+                            None => {
+                                if close_button(ui, a) {
+                                    close = true
+                                }
+                            }
+                        }
                     }
                     _ => {
                         if entries.is_empty() {
@@ -2080,4 +2153,74 @@ fn buttons(ui: &mut Ui, a: Rect, ok: &str, tone: Tone, close: &mut bool) -> bool
         *close = true
     }
     button(ui, "confirm", b, ok, None, 14., tone, true)
+}
+/// The one button of a dialog that only tells something.
+fn close_button(ui: &mut Ui, a: Rect) -> bool {
+    let label = tr("Close");
+    let w = button_width(ui, label, 14., 32., 114.);
+    button(ui, "confirm", rect(a.right() - w, a.bottom() - 39., w, 39.), label, None, 14., Tone::Main, true)
+}
+
+#[cfg(all(test, feature = "lab"))]
+mod invite_frames {
+    use super::*;
+    use rust_glass::headless::Headless;
+    use rustify_core::blend::{Invitation, Stage};
+
+    struct Demo(Desk, ImageId);
+    impl App for Demo {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            background(ctx, self.1, 0x8056fa);
+            self.0.menu(ctx);
+        }
+    }
+
+    /// The dialog of an invitation as it loads, can be joined, fails, or cannot be joined.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+    async fn invite_frames() {
+        assert!(crate::lab::fixture::active());
+        std::env::set_var("SPOTIFY_ACCESS_TOKEN", "fixture");
+        let out = PathBuf::from(std::env::var_os("LAB_OUT").unwrap());
+        std::fs::create_dir_all(&out).unwrap();
+        let ready = Invitation {
+            stage: Stage::Ready,
+            title: "Ayşe invited you to a Blend".into(),
+            subtitle: "Combine your tastes into a playlist that updates daily with songs you both like.".into(),
+            button: "Join Blend".into(),
+            footnote: "Joining lets Ayşe see some of your listening, like your top artists.".into(),
+            playlist: None,
+        };
+        let full = Invitation {
+            stage: Stage::Full,
+            title: "This Blend is full".into(),
+            subtitle: "A Blend can have up to 10 people.".into(),
+            ..Default::default()
+        };
+        for (tag, skin) in [("glass", Skin::Glass), ("spotify", Skin::Spotify)] {
+            css::set_skin(skin);
+            let (w, h) = (900u32, 640u32);
+            let mut host = Headless::new(w, h, 1.).unwrap();
+            host.ctx.theme.dark = true;
+            Look::of(skin, &Default::default()).apply(&mut host.ctx);
+            let desk = Desk::new(AuthSession::from_default().await.unwrap());
+            let g = glow(&mut host.ctx);
+            let mut app = Demo(desk, g);
+            for (name, invitation, joining, error) in [
+                ("loading", None, false, false),
+                ("ready", Some(ready.clone()), false, false),
+                ("joining", Some(ready.clone()), true, false),
+                ("failed", Some(ready.clone()), false, true),
+                ("unread", None, false, true),
+                ("full", Some(full.clone()), false, false),
+            ] {
+                app.0.popup(&mut host.ctx, Invite { id: "AbC12".into(), invitation, joining, error });
+                for _ in 0..30 {
+                    host.step(&mut app, 1. / 60., &[]);
+                }
+                let frame = image::RgbaImage::from_raw(w, h, host.pixels()).unwrap();
+                frame.save(out.join(format!("invite-{tag}-{name}.png"))).unwrap();
+            }
+        }
+    }
 }

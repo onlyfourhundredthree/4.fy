@@ -756,6 +756,8 @@ impl Desk {
         if let Some(route) = Route::link(&q) {
             ui.ctx.set_focus(None);
             self.go(route)
+        } else if self.open_invitation(ui.ctx, &q) {
+            // A link to join a Blend asks first, in a dialog.
         } else if rustify_core::short_link::is_short(&q) {
             // The phone app shares these. Where they lead comes in a moment.
             if self.v.short_link.as_deref() != Some(q.as_str()) {

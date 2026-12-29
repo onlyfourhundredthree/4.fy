@@ -1113,6 +1113,12 @@
  "A song is added once you hear half of it, or 4 minutes of a longer one. Podcasts aren’t added.": "Bir şarkı, yarısını ya da uzun bir şarkının 4 dakikasını dinlediğinizde eklenir. Podcast'ler eklenmez.",
  "Songs waiting to be sent: {count}": "Gönderilmeyi bekleyen şarkı: {count}",
  "{percent}% in common": "%{percent} ortak zevk",
- "Songs from each: {list}.": "Kimden kaç şarkı geldi: {list}."
+ "Songs from each: {list}.": "Kimden kaç şarkı geldi: {list}.",
+ "Blend invite": "Blend daveti",
+ "Joining…": "Katılınıyor…",
+ "You joined the Blend": "Blend'e katıldınız",
+ "Couldn’t open this invite. Try again.": "Bu davet açılamadı. Tekrar deneyin.",
+ "Couldn’t join this Blend. Try again.": "Bu Blend'e katılınamadı. Tekrar deneyin.",
+ "This invite can’t be joined.": "Bu davete katılamazsınız."
 }
 

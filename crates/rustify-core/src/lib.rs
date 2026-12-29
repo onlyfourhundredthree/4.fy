@@ -3,6 +3,7 @@
 
 pub mod actions;
 pub mod auth;
+pub mod blend;
 pub mod cache;
 pub mod catalog;
 pub mod client;

@@ -60,6 +60,10 @@ impl Route {
                 .filter(|(kind, _)| *kind != rustify_core::youtube::Kind::Artist)
                 .map(|_| Self::item(&uri));
         }
+        // A Blend's own link to its playlist.
+        if let Some(uri) = rustify_core::blend::playlist(raw) {
+            return Some(Self::item(&uri));
+        }
         let uri = if let Some(link) = raw.strip_prefix("https://open.spotify.com/") {
             let mut parts = link
                 .split(['?', '#'])
@@ -117,6 +121,9 @@ impl Route {
     /// `spotify:track:<id>`, now and then with `?si=…` or more after the id (`:play`),
     /// `spotify://track/<id>`, or the old `spotify:user:<name>:playlist:<id>`.
     pub fn outside(raw: &str) -> Option<Self> {
+        if let Some(uri) = rustify_core::blend::playlist(raw) {
+            return Some(Self::item(&uri));
+        }
         let bare = raw.trim().split(['?', '#']).next()?.trim_end_matches('/');
         let uri = match bare.strip_prefix("spotify://") {
             Some(path) => format!("spotify:{}", path.replace('/', ":")),
@@ -1490,6 +1497,12 @@ mod tests {
         for none in ["spotify:", "spotify://", "spotify:track:", "spotify:home", "fourify://jam/abc/"] {
             assert_eq!(Route::outside(none), None, "{none}");
         }
+        // A Blend's link to its playlist opens the playlist. Its invitation has a dialog of its own.
+        let blend = Some(Route::item("spotify:playlist:37i9dQZF1EJxyz"));
+        assert_eq!(Route::outside("spotify:blend:ci:37i9dQZF1EJxyz"), blend);
+        assert_eq!(Route::link("https://open.spotify.com/intl-tr/blend/ci/37i9dQZF1EJxyz?si=a"), blend);
+        assert_eq!(Route::outside("spotify:blend:taste-match:AbC12"), None);
+        assert_eq!(Route::link("https://open.spotify.com/blend/taste-match/AbC12"), None);
     }
     #[test]
     fn frame_rate_limit_defaults_to_adaptive() {

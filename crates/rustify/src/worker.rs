@@ -65,6 +65,10 @@ pub enum Event {
     PickedCover(String, Option<String>),
     /// Where a short link of Spotify (`spotify.link/…`) leads, on open.spotify.com.
     ShortLink(String, Option<String>),
+    /// What Spotify says of the invitation to a Blend with this id.
+    BlendInvite(String, Result<rustify_core::blend::Invitation, ()>),
+    /// The playlist of the Blend that this invitation was joined to.
+    BlendJoined(String, Result<String, ()>),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -85,6 +89,37 @@ impl Jobs {
         tokio::spawn(async move {
             let to = rustify_core::short_link::resolve(&link).await;
             j.send(Event::ShortLink(link, to));
+        });
+    }
+    /// Asks Spotify what the invitation to a Blend `id` is.
+    pub fn blend_view(&self, id: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let asked = rustify_core::blend::view(&j.api, &id);
+            let res = match tokio::time::timeout(Duration::from_secs(20), asked).await {
+                Ok(Ok(invitation)) => Ok(invitation),
+                _ => Err(()),
+            };
+            j.send(Event::BlendInvite(id, res));
+        });
+    }
+    /// Joins the Blend of the invitation `id`, and keeps its playlist in the library.
+    pub fn blend_join(&self, id: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let res = match tokio::time::timeout(Duration::from_secs(30), rustify_core::blend::join(&j.api, &id)).await {
+                Ok(Ok(uri)) => Ok(uri),
+                _ => Err(()),
+            };
+            if let Ok(uri) = &res {
+                let uris = std::slice::from_ref(uri);
+                // Spotify may have put the Blend in the library already. If not, it goes at the top.
+                let kept = actions::are_in_library(&j.api, uris).await.ok().and_then(|v| v.first().map(|(_, saved)| *saved));
+                if kept == Some(false) {
+                    let _ = actions::add_to_rootlist(&j.api, &j.user, uris, actions::RootlistPosition::Top).await;
+                }
+            }
+            j.send(Event::BlendJoined(id, res));
         });
     }
     /// Changes the display name of the signed-in listener.
