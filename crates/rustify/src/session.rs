@@ -2416,7 +2416,8 @@ impl Desk {
     }
     pub fn windows(&mut self, win: Option<&Window>) {
         let Some(w) = win else { return };
-        if self.extra.no_keys {
+        // On a phone it is the notification that keeps the song playing, so it stays on there.
+        if self.extra.no_keys && !cfg!(target_os = "android") {
             self.media = None;
             self.v.media_tried = false
         } else if !self.v.media_tried {

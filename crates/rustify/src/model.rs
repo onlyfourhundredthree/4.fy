@@ -347,9 +347,11 @@ pub struct ArtistModal {
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FpsLimit {
+    /// A phone starts here: its screen may run at 120 Hz, which is twice the glass to draw.
+    #[cfg_attr(target_os = "android", default)]
     Fps60,
     Fps90,
-    #[default]
+    #[cfg_attr(not(target_os = "android"), default)]
     #[serde(alias = "Monitor")]
     Adaptive,
 }

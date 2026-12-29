@@ -300,6 +300,9 @@ pub struct Context {
     /// Caret of the focused text field, where an input method shows its
     /// candidates. The field sets it every frame it has focus.
     pub ime_area: Option<Rect>,
+    /// How far below the top of the window the first toast is, in points.
+    /// An app with controls along the top edge puts toasts below them.
+    pub toast_top: f32,
     next_image: u32,
     /// State by id: the value, and the frame and time it was last used.
     states: HashMap<(Id, TypeId), Stored>,
@@ -371,6 +374,9 @@ impl Default for Context {
 }
 
 impl Context {
+    /// Where toasts start without [`Self::toast_top`] set otherwise.
+    pub const TOAST_TOP: f32 = 24.0;
+
     /// Creates the state of a window with the default theme.
     pub fn new() -> Self {
         Self {
@@ -391,6 +397,7 @@ impl Context {
             uploads: Vec::new(),
             removed_images: Vec::new(),
             ime_area: None,
+            toast_top: Self::TOAST_TOP,
             next_image: 1,
             states: HashMap::new(),
             retention: 300.0,

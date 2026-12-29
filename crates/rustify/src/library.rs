@@ -1659,11 +1659,13 @@ impl Desk {
             self.player.set_auto_advance(!self.audio.auto_advance)
         }
         ui.enabled = enabled;
-        if self.setting_switch(ui, tr("Media keys"), !self.extra.no_keys) {
+        // A phone has no media keys, and its notification stays on (`Desk::windows`).
+        let keys = !cfg!(target_os = "android");
+        if keys && self.setting_switch(ui, tr("Media keys"), !self.extra.no_keys) {
             self.extra.no_keys ^= true;
             self.save()
         }
-        if !self.extra.no_keys {
+        if keys && !self.extra.no_keys {
             note(
                 ui,
                 if self.media.is_some() && !self.v.media_error {
@@ -1959,8 +1961,9 @@ impl Desk {
                 self.v.reconnect = self.v.proxy.apply(ui.ctx)
             }
         }
-        if !searching { group(ui, tr("Keyboard")); }
-        let mut actions: Vec<_> = shortcuts::Action::all().collect();
+        // A phone has no keyboard for shortcuts.
+        let mut actions: Vec<_> = shortcuts::Action::all().filter(|_| !cfg!(target_os = "android")).collect();
+        if !searching && !actions.is_empty() { group(ui, tr("Keyboard")); }
         if searching {
             actions.retain(|a| settings_hit_any(&q, &[a.label(), &self.extra.shortcuts.label(*a), "Keyboard", "Keyboard shortcuts"]));
         }
@@ -2046,7 +2049,8 @@ impl Desk {
         let w = ui.available_width();
         let [larger, smaller, usual] = [shortcuts::Action::Larger, shortcuts::Action::Smaller, shortcuts::Action::UsualSize].map(|a| self.extra.shortcuts.caps(a).join(" "));
         let keys = [("larger", larger.as_str()), ("smaller", &smaller), ("usual", &usual)];
-        let hint = if keys.iter().all(|k| !k.1.is_empty()) { tf("{larger} and {smaller} change it anywhere, {usual} goes back to 100%.", &keys) } else { String::new() };
+        // A phone has no keys for it.
+        let hint = if !cfg!(target_os = "android") && keys.iter().all(|k| !k.1.is_empty()) { tf("{larger} and {smaller} change it anywhere, {usual} goes back to 100%.", &keys) } else { String::new() };
         let hint = ui.layout_text(&hint, &TextStyle::new(13.).wrap(w - 122.));
         let a = row(ui, hint.size.y + 224.);
         ui.painter().fill(a, 13., Color::white(0.044));
@@ -2153,15 +2157,22 @@ impl Desk {
     /// Which places the menu on the left has. Each one opens from here, in the menu or not.
     fn menu_settings(&mut self, ui: &mut Ui, q: &str) {
         let searching = !q.is_empty();
-        // The Spotify look keeps its search field and has Liked Songs in the library.
+        // The Spotify look keeps its search field and has Liked Songs in the library. A phone has
+        // Search in its tabs, and the other places in the line on top.
+        let phone = phone::on();
         let places: Vec<_> = self
             .places()
             .into_iter()
-            .filter(|(_, label, _)| OPTIONAL_PLACES.contains(label) && !(css::spotify() && matches!(*label, "Search" | "Liked Songs")))
+            .filter(|(_, label, _)| OPTIONAL_PLACES.contains(label) && !(css::spotify() && matches!(*label, "Search" | "Liked Songs")) && !(phone && *label == "Search"))
             .collect();
         if !searching {
             group(ui, tr("Menu"));
-            ui.styled_text(tr("Turned off, a place leaves the menu on the left and opens from here."), TextStyle::new(14.).wrap(ui.available_width()), muted_color());
+            let note = if phone {
+                tr("Turned off, a place leaves the line at the top and opens from here.")
+            } else {
+                tr("Turned off, a place leaves the menu on the left and opens from here.")
+            };
+            ui.styled_text(note, TextStyle::new(14.).wrap(ui.available_width()), muted_color());
         }
         let open = button_width(ui, tr("Open"), 14., 32., 64.);
         for (_, label, route) in places {

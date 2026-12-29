@@ -15,6 +15,8 @@ pub const MARGIN: f32 = 16.;
 static ON: AtomicBool = AtomicBool::new(false);
 /// Height of the line above the page.
 const HEAD: f32 = 52.;
+/// Where toasts start: below that line, whose buttons they would cover.
+pub const TOAST_TOP: f32 = HEAD + 6.;
 /// Height of the tabs at the bottom.
 const TABS: f32 = 58.;
 /// Height of the song that plays, above the tabs.

@@ -248,6 +248,8 @@ impl Desk {
         let show_news = self.begin(ctx);
         self.apply_look(ctx);
         let phone = phone::begin(ctx.screen);
+        // On a phone the search and the profile are in the line on top, so toasts come below it.
+        ctx.toast_top = if phone { phone::TOAST_TOP } else { Context::TOAST_TOP };
         if css::spotify() {
             let all = ctx.screen;
             ctx.background().fill(all, 0., css::active().bg_top.unwrap_or(Color::BLACK));

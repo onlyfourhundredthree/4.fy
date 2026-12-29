@@ -1130,6 +1130,7 @@
  "Install Update": "Güncellemeyi Yükle",
  "Android couldn’t open its installer": "Android yükleyiciyi açamadı",
  "Android couldn’t save the song in Music": "Android şarkıyı Müzik klasörüne kaydedemedi",
- "Choose songs on your phone: MP3, M4A, AAC, FLAC, Ogg, WAV": "Telefonunuzdan şarkı seçin: MP3, M4A, AAC, FLAC, Ogg, WAV"
+ "Choose songs on your phone: MP3, M4A, AAC, FLAC, Ogg, WAV": "Telefonunuzdan şarkı seçin: MP3, M4A, AAC, FLAC, Ogg, WAV",
+ "Turned off, a place leaves the line at the top and opens from here.": "Kapattığınız yer üstteki satırdan kalkar ve buradan açılır."
 }
 

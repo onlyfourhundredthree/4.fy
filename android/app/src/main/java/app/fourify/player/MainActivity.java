@@ -3,6 +3,10 @@ package app.fourify.player;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Process;
+import android.view.View;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import com.google.androidgamesdk.GameActivity;
 
 /**
@@ -21,6 +25,7 @@ public class MainActivity extends GameActivity {
         // It loads librustify.so, which link() is in.
         super.onCreate(savedInstanceState);
         current = this;
+        clearOfBars();
         // A share or a link that started Fourify. Not again when Android makes the window anew
         // from what it kept, or when it comes back from the recent apps.
         Intent intent = getIntent();
@@ -29,6 +34,26 @@ public class MainActivity extends GameActivity {
         if (!again) {
             shared(intent);
         }
+    }
+
+    /**
+     * Keeps the page clear of the status bar, the navigation bar and a camera cutout. Android lays
+     * the window out between them (themes.xml), and then they reach this view used up, so the
+     * padding is nothing. Where Android draws the window under them anyway, the view gets their
+     * size and pads by it, and Rust draws into the rest. The insets go on to GameActivity as they
+     * were.
+     */
+    private void clearOfBars() {
+        View content = findViewById(android.R.id.content);
+        if (content == null) {
+            return;
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(content, (view, insets) -> {
+            Insets bars = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            return insets;
+        });
     }
 
     /** A share or a link while Fourify is open: the window stays, singleTask in the manifest. */

@@ -777,7 +777,10 @@ impl<A: App> Host<A> {
         let cpu = cfg!(windows) && software;
         config.present_mode =
             if self.options.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
-        config.desired_maximum_frame_latency = 1;
+        // Android's compositor keeps a shown frame until the next refresh. With one image waiting
+        // the next frame stalls for it and a late one costs a whole refresh, so a phone stutters:
+        // there the GPU draws one frame while the next one is made.
+        config.desired_maximum_frame_latency = if cfg!(target_os = "android") { 2 } else { 1 };
         let corner = round_corners(&window, &caps, &mut config, self.app.corner_radius());
         if !cpu { surface.configure(&gpu.device, &config); }
         let raster = cpu.then(crate::raster::Raster::default);
