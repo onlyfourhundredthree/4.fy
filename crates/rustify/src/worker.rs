@@ -63,6 +63,8 @@ pub enum Event {
     ProfileSaved(String, String, Result<(), ()>),
     PickedDownloadFolder(Option<String>),
     PickedCover(String, Option<String>),
+    /// Where a short link of Spotify (`spotify.link/…`) leads, on open.spotify.com.
+    ShortLink(String, Option<String>),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -76,6 +78,14 @@ pub struct Jobs {
 impl Jobs {
     pub fn send(&self, event: Event) {
         let _ = self.tx.send(event);
+    }
+    /// Asks spotify.link where the short link `link` leads.
+    pub fn short_link(&self, link: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let to = rustify_core::short_link::resolve(&link).await;
+            j.send(Event::ShortLink(link, to));
+        });
     }
     /// Changes the display name of the signed-in listener.
     pub fn set_profile_name(&self, username: String, name: String) {

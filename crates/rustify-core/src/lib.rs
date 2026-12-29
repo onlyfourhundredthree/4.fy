@@ -20,6 +20,7 @@ pub mod playplay;
 pub mod podcast;
 pub mod proxy;
 pub mod releases;
+pub mod short_link;
 pub mod spclient;
 pub mod time_zone;
 pub mod translation;

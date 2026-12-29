@@ -2186,6 +2186,20 @@ impl Desk {
                 Event::PickedDownloadFolder(path) => {
                     self.picked_download_folder(ctx, path);
                 }
+                Event::ShortLink(link, to) => {
+                    // Another link may have been put in since, or the search left.
+                    if self.v.short_link.as_ref() == Some(&link) {
+                        self.v.short_link = None;
+                        match to.as_deref().and_then(Route::outside) {
+                            Some(r) => {
+                                self.dj_close();
+                                self.go(r)
+                            }
+                            None => ctx.toast(Some(Icon::Warning), tr("Fourify can’t open this link")),
+                        }
+                        ctx.request_repaint();
+                    }
+                }
                 Event::ProfileSaved(username, name, result) => {
                     match result {
                         Ok(()) => {

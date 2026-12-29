@@ -861,6 +861,9 @@ pub struct View {
     pub library_read: Option<std::time::Instant>,
     /// The window had the keyboard in the frame before.
     pub had_focus: bool,
+    /// The short link of Spotify that was put in the search, while spotify.link is asked where it
+    /// leads.
+    pub short_link: Option<String>,
     /// The library shows covers only.
     pub rail: bool,
     /// The window is narrow enough to fold the library by itself, and the listener opened it.
@@ -1481,6 +1484,9 @@ mod tests {
         assert_eq!(Route::outside("spotify:user:toji:playlist:37i9dQZF1EJGsGJxz09JB2"), Some(Route::item("spotify:playlist:37i9dQZF1EJGsGJxz09JB2")));
         assert_eq!(Route::outside("spotify:user:toji"), Some(Route::User("spotify:user:toji".into())));
         assert_eq!(Route::outside("spotify:album:abc?si=x"), Some(Route::item("spotify:album:abc")));
+        // Where a short link from the phone leads.
+        let long = "https://open.spotify.com/track/6rqhFgbbKwnb9MLmUQDhG6?si=k&utm_source=copy-link&nd=1&_branch_match_id=link-1";
+        assert_eq!(Route::outside(long), track);
         for none in ["spotify:", "spotify://", "spotify:track:", "spotify:home", "fourify://jam/abc/"] {
             assert_eq!(Route::outside(none), None, "{none}");
         }
