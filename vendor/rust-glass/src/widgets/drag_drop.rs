@@ -103,6 +103,7 @@ impl Ui<'_> {
         let ((), rect) = self.scope_id(id.with("slot"), &mut f);
         self.opacity = old;
         let mut r = self.interact(id, rect, Sense::Drag);
+        self.ctx.lift(id);
         if r.hovered && !dragging {
             self.ctx.cursor = Cursor::Grab;
         }

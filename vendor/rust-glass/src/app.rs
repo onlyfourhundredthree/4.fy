@@ -18,7 +18,7 @@ use winit::window::{CursorIcon, Window, WindowId};
 use crate::clipboard::Clipboard;
 use crate::color::Color;
 use crate::context::{Context, Cursor, HostCommand, Waker};
-use crate::geometry::{Rect, vec2};
+use crate::geometry::{Rect, Vec2, vec2};
 pub use crate::gpu::{FrameStats, Quality};
 use crate::gpu::{Gpu, Renderer};
 use crate::input::{Event, Key, Modifiers};
@@ -493,8 +493,87 @@ fn zoom_leaves_room_for_the_smallest_window() {
     assert_eq!(ppp(400, 300, 1.0, 0.5), 0.5);
 }
 
+/// How far a finger moves before it swipes rather than presses, in points.
+const TOUCH_SLOP: f32 = 8.0;
+/// How long a finger rests on something before that is a long press, the secondary click of a
+/// phone.
+const LONG_PRESS: Duration = Duration::from_millis(500);
+/// How quickly the content gliding after a swipe slows down, per second: as on a phone.
+const FLING_FRICTION: f32 = 2.0;
+/// Slower than this, in points per second, a swipe that is let go stops where it is.
+const FLING_MIN: f32 = 120.0;
+const FLING_MAX: f32 = 8000.0;
+/// How far back the speed of a swipe that is let go is measured.
+const FLING_WINDOW: Duration = Duration::from_millis(90);
+
+/// What a finger on the screen does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gesture {
+    /// It presses what is under it, until it moves.
+    Press,
+    /// What it pressed follows it, as a slider does.
+    Drag,
+    /// It moves the content under where it went down, along one axis: 0 sideways, 1 up and down.
+    Swipe(usize),
+    /// It rested long enough for the secondary click, and does nothing more.
+    Long,
+    /// It stopped content that was gliding, and presses nothing.
+    Stop,
+}
+
+/// The finger that went down first, see [`Gesture`]. Others while it is down are left alone.
+struct Touch {
+    id: u64,
+    start: Vec2,
+    last: Vec2,
+    since: Instant,
+    gesture: Gesture,
+    /// A frame has seen the press, and so knows what it pressed.
+    seen: bool,
+    /// Where it was lately, for how fast it was let go.
+    track: VecDeque<(Instant, Vec2)>,
+}
+
+/// The content going on after a swipe was let go, slower and slower.
+struct Fling {
+    speed: Vec2,
+    last: Instant,
+}
+
+/// `d` along `axis` only.
+fn along(d: Vec2, axis: usize) -> Vec2 {
+    if axis == 0 { vec2(d.x, 0.0) } else { vec2(0.0, d.y) }
+}
+
+/// How fast a finger moved at the end of `track`, in points per second, or nothing when it
+/// rested before it was let go.
+fn swipe_speed(track: &VecDeque<(Instant, Vec2)>, now: Instant) -> Vec2 {
+    let (Some(&(t0, p0)), Some(&(t1, p1))) = (track.front(), track.back()) else { return Vec2::ZERO };
+    let span = (t1 - t0).as_secs_f32();
+    if now - t1 > Duration::from_millis(60) || span < 0.008 {
+        return Vec2::ZERO;
+    }
+    let v = (p1 - p0) * (1.0 / span);
+    if v.length() > FLING_MAX { v * (FLING_MAX / v.length()) } else { v }
+}
+
+#[test]
+fn a_swipe_let_go_in_motion_glides_and_one_that_rested_does_not() {
+    let t = Instant::now();
+    let at = |ms: u64, y: f32| (t + Duration::from_millis(ms), vec2(0.0, y));
+    let track: VecDeque<_> = [at(0, 0.0), at(50, 50.0), at(80, 80.0)].into();
+    let v = swipe_speed(&track, t + Duration::from_millis(85));
+    assert!((v.y - 1000.0).abs() < 1.0, "{v:?}");
+    assert_eq!(swipe_speed(&track, t + Duration::from_millis(300)), Vec2::ZERO);
+    let fast: VecDeque<_> = [at(0, 0.0), at(10, 500.0)].into();
+    assert_eq!(swipe_speed(&fast, t + Duration::from_millis(10)).y, FLING_MAX);
+}
+
 struct Host<A: App> {
     app: A,
+    /// The finger on the screen, see [`Gesture`].
+    touch: Option<Touch>,
+    fling: Option<Fling>,
     ctx: Context,
     options: Options,
     live: Option<Live>,
@@ -533,6 +612,8 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
     let el = EventLoop::<HostEvent>::with_user_event().build().map_err(|e| e.to_string())?;
     let mut host = Host {
         app,
+        touch: None,
+        fling: None,
         ctx: Context::new(),
         options,
         live: None,
@@ -809,6 +890,17 @@ impl<A: App> Host<A> {
         let scale = live.window.scale_factor();
         let ppp = pixels_per_point(PhysicalSize { width, height }, scale, self.app.zoom(), self.options.min_size);
         let size = vec2(width as f32, height as f32) / ppp;
+        // Content let go in a swipe glides on, slower and slower.
+        if let Some(f) = &mut self.fling {
+            let dt = (now - f.last).as_secs_f32().min(0.05);
+            f.last = now;
+            self.events.push(Event::Swipe(f.speed * dt));
+            f.speed = f.speed * (-FLING_FRICTION * dt).exp();
+            if f.speed.length() < FLING_MIN * 0.3 {
+                self.fling = None;
+                self.events.push(Event::PointerLeft);
+            }
+        }
         let mut events = std::mem::take(&mut self.events);
         // A new scale moves everything under a pointer that rests.
         let old = self.ctx.pixels_per_point;
@@ -819,6 +911,9 @@ impl<A: App> Host<A> {
         }
         let time = (now - self.start).as_secs_f64();
         run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp, time, &events);
+        if let Some(t) = &mut self.touch {
+            t.seen = true;
+        }
         if self.ctx.accessibility() {
             let (ctx, title) = (&self.ctx, &self.options.title);
             live.access.update_if_active(|| ctx.access_update(title));
@@ -944,7 +1039,7 @@ impl<A: App> Host<A> {
             });
         }
         self.was_animating = self.ctx.wants_repaint();
-        self.redraw |= self.was_animating || !self.ctx.uploads.is_empty();
+        self.redraw |= self.was_animating || !self.ctx.uploads.is_empty() || self.fling.is_some();
         self.wake_at =
             self.ctx.repaint_deadline().map(|at| self.start + Duration::from_secs_f64(at.max(0.0)));
         self.sync_window_theme();
@@ -1001,6 +1096,98 @@ impl<A: App> Host<A> {
                 }
             }
         }
+    }
+
+    /// A finger on the screen, see [`Gesture`].
+    fn touched(&mut self, id: u64, phase: winit::event::TouchPhase, p: Vec2) {
+        use winit::event::TouchPhase as P;
+        let now = Instant::now();
+        let e = &mut self.events;
+        match phase {
+            P::Started => {
+                if self.touch.is_some() {
+                    return;
+                }
+                // A finger on content that glides stops it, and presses nothing.
+                let gesture = if self.fling.take().is_some() { Gesture::Stop } else { Gesture::Press };
+                e.push(Event::PointerMoved(p));
+                if gesture == Gesture::Press {
+                    e.push(Event::PointerDown);
+                }
+                let track = [(now, p)].into();
+                self.touch = Some(Touch { id, start: p, last: p, since: now, gesture, seen: false, track });
+            }
+            P::Moved => {
+                let Some(t) = self.touch.as_mut().filter(|t| t.id == id) else { return };
+                t.track.push_back((now, p));
+                while t.track.len() > 2 && t.track.front().is_some_and(|&(at, _)| now - at > FLING_WINDOW) {
+                    t.track.pop_front();
+                }
+                let moved = p - t.start;
+                let far = moved.length() > TOUCH_SLOP;
+                let axis = if moved.x.abs() > moved.y.abs() { 0 } else { 1 };
+                match t.gesture {
+                    // Until a frame tells what was pressed, the press stays where it is.
+                    Gesture::Press if far && !t.seen => return,
+                    Gesture::Press if far && self.ctx.press_follows_finger() => {
+                        t.gesture = Gesture::Drag;
+                        e.push(Event::PointerMoved(p))
+                    }
+                    Gesture::Press if far => {
+                        // It is no click then. The distance to here is part of the swipe.
+                        t.gesture = Gesture::Swipe(axis);
+                        e.push(Event::PointerCanceled);
+                        e.push(Event::Swipe(along(moved, axis)))
+                    }
+                    Gesture::Stop if far => {
+                        t.gesture = Gesture::Swipe(axis);
+                        e.push(Event::Swipe(along(moved, axis)))
+                    }
+                    Gesture::Press | Gesture::Drag => e.push(Event::PointerMoved(p)),
+                    // The pointer stays where the finger went down, over what it swipes.
+                    Gesture::Swipe(axis) => e.push(Event::Swipe(along(p - t.last, axis))),
+                    Gesture::Long | Gesture::Stop => {}
+                }
+                t.last = p;
+            }
+            P::Ended | P::Cancelled => {
+                let Some(t) = self.touch.take_if(|t| t.id == id) else { return };
+                match t.gesture {
+                    Gesture::Press | Gesture::Drag if phase == P::Ended => {
+                        e.push(Event::PointerMoved(p));
+                        e.push(Event::PointerUp)
+                    }
+                    Gesture::Press | Gesture::Drag => e.push(Event::PointerCanceled),
+                    Gesture::Swipe(axis) if phase == P::Ended => {
+                        let speed = along(swipe_speed(&t.track, now), axis);
+                        if speed.length() >= FLING_MIN {
+                            // It leaves the pointer when it stops.
+                            self.fling = Some(Fling { speed, last: now });
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+                e.push(Event::PointerLeft)
+            }
+        }
+    }
+
+    /// A finger that rests on something long enough opens what a secondary click would, and the
+    /// press is no click then. Returns when to look again.
+    fn long_press(&mut self, now: Instant) -> Option<Instant> {
+        let t = self.touch.as_mut().filter(|t| t.gesture == Gesture::Press && t.seen)?;
+        let at = t.since + LONG_PRESS;
+        if now < at {
+            return Some(at);
+        }
+        if !self.ctx.press_follows_finger() {
+            t.gesture = Gesture::Long;
+            self.events.push(Event::SecondaryDown);
+            self.events.push(Event::PointerCanceled);
+            self.redraw = true;
+        }
+        None
     }
 
     fn key(&mut self, k: &WKey, physical: PhysicalKey) -> Option<Key> {
@@ -1224,19 +1411,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             },
             WindowEvent::Touch(t) => {
                 let p = t.location.to_logical::<f32>(ppp);
-                self.events.push(Event::PointerMoved(vec2(p.x, p.y)));
-                match t.phase {
-                    winit::event::TouchPhase::Started => self.events.push(Event::PointerDown),
-                    winit::event::TouchPhase::Moved => {}
-                    winit::event::TouchPhase::Ended => {
-                        self.events.push(Event::PointerUp);
-                        self.events.push(Event::PointerLeft);
-                    }
-                    winit::event::TouchPhase::Cancelled => {
-                        self.events.push(Event::PointerCanceled);
-                        self.events.push(Event::PointerLeft);
-                    }
-                }
+                self.touched(t.id, t.phase, vec2(p.x, p.y));
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta {
@@ -1312,6 +1487,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             return;
         }
         let now = Instant::now();
+        let long_press = self.long_press(now);
         let hidden = match &self.live {
             Some(l) => l.window.is_minimized() == Some(true) || l.window.is_visible() == Some(false),
             None => self.parked.is_some() || self.bare.is_some(),
@@ -1353,8 +1529,12 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             el.set_control_flow(ControlFlow::Wait);
             return;
         }
-        // Nothing to draw, but measurements may still be on their way.
-        let mut until = self.wake_at;
+        // Nothing to draw, but measurements may still be on their way, or a finger may be about
+        // to rest long enough.
+        let mut until = match (self.wake_at, long_press) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         if let Some(renderer)=&mut live.renderer && renderer.stats_pending() {
             let stats = renderer.poll_stats();
             if self.ctx.apply_stats(stats) {

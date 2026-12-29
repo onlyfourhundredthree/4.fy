@@ -337,6 +337,8 @@ pub struct Context {
     morphs: HashMap<Id, Morph>,
     /// Drawing a lifted drag copy: register no hits, focus targets or scroll areas.
     pub(crate) ghost: bool,
+    /// The drag sources of this frame, which a finger swipes past rather than picks up.
+    lifts: Vec<Id>,
 }
 
 /// A widget's state, with the frame and time it was last used.
@@ -421,6 +423,7 @@ impl Context {
             drag: None,
             morphs: HashMap::new(),
             ghost: false,
+            lifts: Vec::new(),
         }
     }
 
@@ -460,6 +463,7 @@ impl Context {
 
         std::mem::swap(&mut self.hits, &mut self.prev_hits);
         self.hits.clear();
+        self.lifts.clear();
         self.hovered = None;
         self.scroll_target = [None; 2];
         if let Some(p) = self.input.pointer {
@@ -1020,6 +1024,16 @@ impl Context {
     /// Returns `true` while any widget is being pressed or dragged.
     pub fn any_active(&self) -> bool {
         self.active.is_some()
+    }
+    /// Marks `id` as a drag source this frame. See [`Self::press_follows_finger`].
+    pub(crate) fn lift(&mut self, id: Id) {
+        self.lifts.push(id);
+    }
+    /// Whether the widget pressed in the last frame follows a finger that moves, as a slider or
+    /// a switch does. A finger moves other things by swiping the content they are on, items
+    /// that can be dragged elsewhere too.
+    pub(crate) fn press_follows_finger(&self) -> bool {
+        self.active.is_some_and(|id| !self.lifts.contains(&id) && self.hits.iter().any(|h| h.id == id && h.sense == Sense::Drag))
     }
 
     // ----- glass -----

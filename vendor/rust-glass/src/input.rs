@@ -67,6 +67,9 @@ pub enum Event {
     Forward,
     /// The wheel or touchpad scrolled by this many points.
     Scroll(Vec2),
+    /// A finger moved the content under it by this many points, or the content glides on after
+    /// it was let go. It scrolls as the wheel does, but follows at once.
+    Swipe(Vec2),
     /// A key was pressed.
     Key(Key),
     /// The same key again, because it is held.
@@ -133,6 +136,8 @@ pub struct Input {
     pub press_origin: Vec2,
     /// Wheel movement this frame. Shift turns vertical movement sideways.
     pub scroll: Vec2,
+    /// The movement of this frame came from a finger, which the content follows without delay.
+    pub swiped: bool,
     /// Keys pressed this frame. Widgets remove the ones they handle with
     /// [`Input::take_key`].
     pub keys: Vec<(Key, Modifiers)>,
@@ -170,6 +175,7 @@ impl Input {
         self.forward = false;
         self.double_clicked = false;
         self.scroll = Vec2::ZERO;
+        self.swiped = false;
         self.keys.clear();
         self.repeat = false;
         self.text.clear();
@@ -210,6 +216,10 @@ impl Input {
                 Event::Back => self.back = true,
                 Event::Forward => self.forward = true,
                 Event::Scroll(d) => self.scroll += d,
+                Event::Swipe(d) => {
+                    self.scroll += d;
+                    self.swiped = true
+                }
                 Event::Key(k) => self.push_key(k, self.modifiers),
                 Event::Repeat(k) => {
                     self.repeat = true;
@@ -232,7 +242,7 @@ impl Input {
         }
         self.waiting = events;
         // Shift turns a mouse wheel sideways.
-        if self.modifiers.shift && self.scroll.x == 0.0 {
+        if self.modifiers.shift && !self.swiped && self.scroll.x == 0.0 {
             self.scroll = vec2(self.scroll.y, 0.0);
         }
     }
