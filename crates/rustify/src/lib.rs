@@ -104,6 +104,45 @@ enum Auth {
     Ready(AuthSession),
     Approved(login::StoredSession),
 }
+/// A code to approve on Spotify's page, the page with the code in it and without, and until
+/// when it is good.
+pub(crate) struct Code {
+    pub code: String,
+    pub url: String,
+    pub base: String,
+    pub end: Instant,
+}
+/// Asks Spotify for a code, tells `shown` of it, and waits until it is approved on Spotify's
+/// page: the new sign-in with the name of its account, or why not.
+pub(crate) async fn approval(shown: impl FnOnce(Code)) -> Result<login::StoredSession, &'static str> {
+    let Ok(d) = login::start_device_login(login::DEFAULT_SCOPES).await else {
+        return Err(tr("Couldn’t request a code. Try again."));
+    };
+    let end = Instant::now() + Duration::from_secs(d.expires_in.min(3600));
+    let url = if d.verification_uri_complete.is_empty() { d.verification_uri.clone() } else { d.verification_uri_complete };
+    shown(Code { code: d.user_code, url, base: d.verification_uri, end });
+    let mut wait = Duration::from_secs(d.interval.clamp(1, 60));
+    loop {
+        tokio::time::sleep(wait).await;
+        if Instant::now() >= end {
+            break;
+        }
+        match login::poll_device_token(&d.device_code).await {
+            Ok(login::DevicePoll::Pending) => (),
+            Ok(login::DevicePoll::SlowDown) => wait += login::SLOW_DOWN,
+            Ok(login::DevicePoll::Denied) => return Err(tr("Request declined. You can try again.")),
+            Ok(login::DevicePoll::Expired) => break,
+            Ok(login::DevicePoll::Approved(mut session)) => {
+                session.username = login::fetch_current_username(&session.access_token).await;
+                return Ok(session);
+            }
+            // One lost request must not throw away a code that is still valid.
+            Err(e) if login::poll_retryable(&e) => (),
+            Err(_) => return Err(tr("Couldn't verify this code. Check your connection.")),
+        }
+    }
+    Err(tr("Your code expired. Request a new one."))
+}
 struct Fourify {
     #[cfg(windows)]
     start_minimized: bool,
@@ -282,45 +321,13 @@ impl Fourify {
         }));
     }
     async fn pair(tx: &mpsc::Sender<Auth>) -> Auth {
-        let Ok(d) = login::start_device_login(login::DEFAULT_SCOPES).await else {
-            return Auth::Start(tr("Couldn’t request a code. Try again."));
+        let shown = |c: Code| {
+            let _ = tx.send(Auth::Waiting { code: c.code, url: c.url, base: c.base, end: c.end });
         };
-        let end = Instant::now() + Duration::from_secs(d.expires_in.min(3600));
-        let _ = tx.send(Auth::Waiting {
-            code: d.user_code,
-            url: if d.verification_uri_complete.is_empty() {
-                d.verification_uri.clone()
-            } else {
-                d.verification_uri_complete
-            },
-            base: d.verification_uri,
-            end,
-        });
-        let mut wait = Duration::from_secs(d.interval.clamp(1, 60));
-        loop {
-            tokio::time::sleep(wait).await;
-            if Instant::now() >= end {
-                break;
-            }
-            match login::poll_device_token(&d.device_code).await {
-                Ok(login::DevicePoll::Pending) => (),
-                Ok(login::DevicePoll::SlowDown) => wait += login::SLOW_DOWN,
-                Ok(login::DevicePoll::Denied) => {
-                    return Auth::Start(tr("Request declined. You can try again."))
-                }
-                Ok(login::DevicePoll::Expired) => break,
-                Ok(login::DevicePoll::Approved(mut session)) => {
-                    session.username = login::fetch_current_username(&session.access_token).await;
-                    return Auth::Approved(session);
-                }
-                // One lost request must not throw away a code that is still valid.
-                Err(e) if login::poll_retryable(&e) => (),
-                Err(_) => {
-                    return Auth::Start(tr("Couldn't verify this code. Check your connection."))
-                }
-            }
+        match approval(shown).await {
+            Ok(session) => Auth::Approved(session),
+            Err(why) => Auth::Start(why),
         }
-        Auth::Start(tr("Your code expired. Request a new one."))
     }
     fn login_screen(&mut self, ctx: &mut Context) {
         use updater::{update_primary, update_secondary};

@@ -2298,6 +2298,22 @@ impl Desk {
                     }
                     ctx.request_repaint();
                 }
+                Event::Grant(ask, grant) if ask == stats::GRANT.load(std::sync::atomic::Ordering::Relaxed) => {
+                    match &grant {
+                        // Spotify's page opens by itself, the way a sign-in opens it with a press.
+                        stats::Grant::Waiting { url, .. } if url.starts_with("https://") => {
+                            ctx.host_commands.push(rust_glass::context::HostCommand::OpenUrl(url.clone()))
+                        }
+                        stats::Grant::Done => ctx.toast(Some(Icon::Check), tr("Fourify now counts what your other devices play.")),
+                        _ => {}
+                    }
+                    if matches!(grant, stats::Grant::Done | stats::Grant::Failed(_)) {
+                        self.v.stats.asking = None
+                    }
+                    self.v.stats.grant = if grant == stats::Grant::Done { stats::Grant::Idle } else { grant };
+                    ctx.request_repaint();
+                }
+                Event::Grant(..) => {}
                 Event::ArtistSongs(uri, request, songs) => {
                     let all = Arc::new(songs);
                     if !all.is_empty() {

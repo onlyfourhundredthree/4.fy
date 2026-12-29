@@ -106,6 +106,26 @@ pub fn set_recent_denied(denied: bool) {
     RECENT_DENIED.store(denied, Ordering::Relaxed)
 }
 
+/// Where the ask of Spotify to allow them is, without signing out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Grant {
+    #[default]
+    Idle,
+    Asking,
+    Waiting { code: String, url: String, end: Instant },
+    Failed(&'static str),
+    Done,
+}
+/// The newest ask. Replies of those before it are late.
+pub static GRANT: AtomicU64 = AtomicU64::new(0);
+/// Ends the ask that it holds when it is dropped, with the page or the account.
+pub struct Asking(pub tokio::task::AbortHandle);
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.abort()
+    }
+}
+
 /// `ms` since 1970 of a time the way Spotify writes it, as `2026-12-29T10:15:30.123Z`.
 fn parse_time(s: &str) -> Option<u64> {
     let (date, time) = s.split_once('T')?;
@@ -885,6 +905,9 @@ pub struct Board {
     asked: Option<(Key, mpsc::Receiver<Summary>)>,
     /// The calendar, and what the listener had of artists, from all that was heard.
     pub index: history::Cache,
+    /// Asking Spotify to tell of the plays of the other devices.
+    pub grant: Grant,
+    pub asking: Option<Asking>,
 }
 impl Board {
     /// The summary of the choice, and whether a newer one is on its way. The old one stays on
@@ -1071,11 +1094,55 @@ impl Desk {
         }
         ui.space(30.);
         para(ui, tr("Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. These stats stay on this computer."));
-        if RECENT_DENIED.load(Ordering::Relaxed) {
+        if RECENT_DENIED.load(Ordering::Relaxed) || self.v.stats.grant != Grant::Idle {
             ui.space(10.);
-            para(ui, tr("To count what your other devices play while Fourify is closed, sign out and sign in again."))
+            para(ui, tr("To count what your other devices play while Fourify is closed, Spotify has to allow it once."));
+            ui.space(10.);
+            self.stats_grant(ui)
         }
         ui.space(12.)
+    }
+    /// The ask of Spotify to allow the plays of other devices, without signing out.
+    fn stats_grant(&mut self, ui: &mut Ui) {
+        let cancel = |board: &mut Board| {
+            GRANT.fetch_add(1, Ordering::Relaxed);
+            board.asking = None;
+            board.grant = Grant::Idle
+        };
+        match self.v.stats.grant.clone() {
+            Grant::Asking => {
+                para(ui, tr("Asking Spotify for a code…"));
+                ui.space(8.);
+                if action(ui, tr("Cancel"), Icon::Close, false) {
+                    cancel(&mut self.v.stats)
+                }
+            }
+            Grant::Waiting { code, url, end } => {
+                let secs = end.saturating_duration_since(Instant::now()).as_secs();
+                let time = format!("{}:{:02}", secs / 60, secs % 60);
+                para(ui, &tf("Approve on the Spotify page that opened. Code: {code}  ·  {time}", &[("code", &code), ("time", &time)]));
+                ui.space(8.);
+                ui.horizontal(|ui| {
+                    if action(ui, tr("Open in browser"), Icon::Link, true) && url.starts_with("https://") {
+                        ui.ctx.host_commands.push(rust_glass::context::HostCommand::OpenUrl(url.clone()))
+                    }
+                    if action(ui, tr("Cancel"), Icon::Close, false) {
+                        cancel(&mut self.v.stats)
+                    }
+                });
+                ui.ctx.request_repaint_after(Duration::from_millis(500))
+            }
+            grant => {
+                if let Grant::Failed(why) = grant {
+                    para(ui, why);
+                    ui.space(8.);
+                }
+                if action(ui, tr("Allow on Spotify"), Icon::Check, true) {
+                    self.v.stats.grant = Grant::Asking;
+                    self.v.stats.asking = Some(self.jobs.grant())
+                }
+            }
+        }
     }
     /// The span on show, the way to those before it and back, and to share `shown` of it.
     fn stats_period(&mut self, ui: &mut Ui, shown: Option<&Summary>) {

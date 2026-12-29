@@ -1131,6 +1131,13 @@
  "Android couldn’t open its installer": "Android yükleyiciyi açamadı",
  "Android couldn’t save the song in Music": "Android şarkıyı Müzik klasörüne kaydedemedi",
  "Choose songs on your phone: MP3, M4A, AAC, FLAC, Ogg, WAV": "Telefonunuzdan şarkı seçin: MP3, M4A, AAC, FLAC, Ogg, WAV",
- "Turned off, a place leaves the line at the top and opens from here.": "Kapattığınız yer üstteki satırdan kalkar ve buradan açılır."
+ "Turned off, a place leaves the line at the top and opens from here.": "Kapattığınız yer üstteki satırdan kalkar ve buradan açılır.",
+ "To count what your other devices play while Fourify is closed, Spotify has to allow it once.": "Fourify kapalıyken diğer cihazlarınızda çalınanların da sayılması için Spotify'ın bir kez izin vermesi gerekir.",
+ "Allow on Spotify": "Spotify'da izin ver",
+ "Asking Spotify for a code…": "Spotify'dan kod isteniyor…",
+ "Approve on the Spotify page that opened. Code: {code}  ·  {time}": "Açılan Spotify sayfasında onaylayın. Kod: {code}  ·  {time}",
+ "That is another Spotify account. Approve with the one signed in here.": "Bu başka bir Spotify hesabı. Burada giriş yapılmış hesapla onaylayın.",
+ "Spotify didn’t give the permission. Try again.": "Spotify izni vermedi. Tekrar deneyin.",
+ "Fourify now counts what your other devices play.": "Fourify artık diğer cihazlarınızda çalınanları da sayıyor."
 }
 

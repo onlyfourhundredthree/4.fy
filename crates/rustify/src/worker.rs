@@ -74,6 +74,8 @@ pub enum Event {
     /// All the songs of this artist, for the play of this `radio_seq`. Empty when they did not
     /// come.
     ArtistSongs(String, u64, Vec<Track>),
+    /// Where the ask of Spotify with this number to tell of the plays of other devices is.
+    Grant(u64, stats::Grant),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -173,6 +175,48 @@ impl Jobs {
                 tokio::time::sleep(Duration::from_secs(30 * 60)).await;
             }
         });
+    }
+    /// Asks Spotify, without signing out, to tell Fourify of what the other devices play: a new
+    /// sign-in of the same account, whose tokens take the place of those before. Ends when what
+    /// it gives back is dropped.
+    pub fn grant(&self) -> stats::Asking {
+        use stats::Grant;
+        let me = stats::GRANT.fetch_add(1, Ordering::Relaxed) + 1;
+        let j = self.clone();
+        let task = tokio::spawn(async move {
+            let shown = |c: crate::Code| j.send(Event::Grant(me, Grant::Waiting { code: c.code, url: c.url, end: c.end }));
+            let grant = match crate::approval(shown).await {
+                Ok(s) => j.take_grant(s).await,
+                Err(why) => Grant::Failed(why),
+            };
+            j.send(Event::Grant(me, grant));
+        });
+        stats::Asking(task.abort_handle())
+    }
+    /// The new sign-in `s` in place of the one before, if it is of the same account and Spotify
+    /// allowed it to tell of the plays of other devices.
+    async fn take_grant(&self, s: login::StoredSession) -> stats::Grant {
+        use stats::Grant;
+        if let Some(why) = grant_refused(&s, &self.user) {
+            return Grant::Failed(tr(why));
+        }
+        let denied = tr("Spotify didn’t give the permission. Try again.");
+        // Saved first, so that a refresh of the new tokens is kept on disk as well.
+        if login::save_stored_session(&s).is_err() {
+            return Grant::Failed(tr("Can’t save the session. Check disk permissions."));
+        }
+        // A sign-in of the desktop app keeps its own tokens. Spotify tells whether they do.
+        self.api.adopt(&s).await;
+        match tokio::time::timeout(Duration::from_secs(30), self.api.get_json(stats::RECENT)).await {
+            Ok(Err(SpotifyError::Status { status: 401 | 403, .. })) => return Grant::Failed(denied),
+            Ok(Ok(v)) => {
+                let _ = tokio::task::spawn_blocking(move || stats::keep_recent(&stats::folder(), &v)).await;
+            }
+            // Out of reach for now. The ask every half an hour tells.
+            _ => {}
+        }
+        stats::set_recent_denied(false);
+        Grant::Done
     }
     /// Once, a minute after Fourify starts: splits the plays of songs on repeat that were kept as
     /// one play, before each turn was a play, by the lengths of the songs that Spotify tells.
@@ -1073,9 +1117,41 @@ pub(crate) fn resized(img: &image::DynamicImage, w: u32, h: u32, filter: fast_im
     })
 }
 
+/// Why the new sign-in `s` may not take the place of that of `user`, in English: its account is
+/// not known, is another, or Spotify did not allow it the plays of other devices.
+fn grant_refused(s: &login::StoredSession, user: &str) -> Option<&'static str> {
+    let Some(name) = s.username.as_deref() else {
+        return Some("Couldn't verify this code. Check your connection.");
+    };
+    if user.is_empty() || !name.eq_ignore_ascii_case(user) {
+        return Some("That is another Spotify account. Approve with the one signed in here.");
+    }
+    // Spotify may leave out what it allowed. Then the ask of the plays tells.
+    let allowed = |scope: &str| scope.split_whitespace().any(|s| s == "user-read-recently-played");
+    s.scope.as_deref().is_some_and(|scope| !allowed(scope)).then_some("Spotify didn’t give the permission. Try again.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_sign_in_of_the_same_account_with_the_plays_takes_the_place_of_the_old() {
+        let sign_in = |name: Option<&str>, scope: Option<&str>| login::StoredSession {
+            username: name.map(Into::into),
+            scope: scope.map(Into::into),
+            ..Default::default()
+        };
+        let full = Some(login::DEFAULT_SCOPES);
+        assert_eq!(grant_refused(&sign_in(Some("Mira"), full), "mira"), None);
+        assert_eq!(grant_refused(&sign_in(Some("mira"), None), "mira"), None);
+        let other = Some("That is another Spotify account. Approve with the one signed in here.");
+        assert_eq!(grant_refused(&sign_in(Some("someone"), full), "mira"), other);
+        assert_eq!(grant_refused(&sign_in(Some("mira"), full), ""), other);
+        assert_eq!(grant_refused(&sign_in(None, full), "mira"), Some("Couldn't verify this code. Check your connection."));
+        let without = sign_in(Some("mira"), Some("streaming user-read-private user-read-recently-playedx"));
+        assert_eq!(grant_refused(&without, "mira"), Some("Spotify didn’t give the permission. Try again."));
+    }
 
     #[test]
     fn a_cover_comes_ready_for_the_gpu() {
