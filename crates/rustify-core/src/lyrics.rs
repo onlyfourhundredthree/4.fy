@@ -82,6 +82,17 @@ pub struct Lyrics {
     pub is_rtl: bool,
 }
 
+impl Lyrics {
+    /// Gives lyrics the language their words are in, where whoever wrote them down did not say
+    /// it. LRCLIB never does, so Turkish lyrics went to the translator to find out.
+    pub fn heard(mut self) -> Self {
+        if self.language.as_deref().is_none_or(|l| l.trim().is_empty()) {
+            self.language = crate::translation::language_of(self.lines.iter().map(|l| l.words.as_str()))
+        }
+        self
+    }
+}
+
 fn xml_name(name: &[u8]) -> &[u8] {
     name.rsplit(|b| *b == b':').next().unwrap_or(name)
 }
@@ -479,7 +490,7 @@ pub async fn load_youtube_lyrics(api: &ApiClient, track_uri: &str) -> Result<Lyr
     if t.duration_ms == 0 {
         t.duration_ms = crate::youtube::known_duration(track_uri).unwrap_or(0);
     }
-    lrclib_for(api, &t).await.ok_or_else(|| SpotifyError::Status { status: 404, body: "LRCLIB has no lyrics for this track".into() })
+    lrclib_for(api, &t).await.map(Lyrics::heard).ok_or_else(|| SpotifyError::Status { status: 404, body: "LRCLIB has no lyrics for this track".into() })
 }
 
 async fn lrclib_for(api: &ApiClient, t: &crate::catalog::Track) -> Option<Lyrics> {
@@ -523,8 +534,13 @@ fn precision(l: &Lyrics) -> u8 {
     }
 }
 
-/// Loads the lyrics of a track (`spotify:track:<id>`) from whoever has them timed more closely.
+/// Loads the lyrics of a track (`spotify:track:<id>`) from whoever has them timed more closely,
+/// with the language they are in.
 pub async fn load_lyrics(api: &ApiClient, track_uri: &str) -> Result<Lyrics, SpotifyError> {
+    closest_lyrics(api, track_uri).await.map(Lyrics::heard)
+}
+
+async fn closest_lyrics(api: &ApiClient, track_uri: &str) -> Result<Lyrics, SpotifyError> {
     let (spotify, lrclib) = (load_spotify(api, track_uri), load_lrclib(api, track_uri));
     tokio::pin!(spotify, lrclib);
     let (spotify, early) = tokio::select! {
@@ -729,5 +745,19 @@ mod tests {
     #[test]
     fn missing_lyrics_field_returns_none() {
         assert!(parse_lyrics(&json!({"error": "not found"})).is_none());
+    }
+
+    #[test]
+    fn lyrics_that_do_not_say_their_language_are_heard() {
+        let plain = "Bu akşam eve erken dönmek istiyorum\nYağmur yağarken pencereden dışarı bakıyorum\nKahvemi içip kitabımı okuyacağım\nYarın sabah hep birlikte denize gideceğiz";
+        let lrclib = || parse_lrclib(&json!({"plainLyrics": plain})).unwrap();
+        assert_eq!(lrclib().language, None, "LRCLIB does not say");
+        assert_eq!(lrclib().heard().language.as_deref(), Some("tr"));
+        let said = Lyrics { language: Some("en".into()), ..lrclib() };
+        assert_eq!(said.heard().language.as_deref(), Some("en"), "what Spotify says stays");
+        let blank = Lyrics { language: Some(" ".into()), ..lrclib() };
+        assert_eq!(blank.heard().language.as_deref(), Some("tr"));
+        let few = parse_lrclib(&json!({"plainLyrics": "Oh oh\nYeah"})).unwrap();
+        assert_eq!(few.heard().language, None);
     }
 }

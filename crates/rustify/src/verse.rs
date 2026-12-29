@@ -121,6 +121,8 @@ pub enum Translated {
     Loading,
     Ready(Arc<translation::Translation>),
     Failed,
+    /// The translators were asked too often and are left alone for a few minutes.
+    Busy,
 }
 /// Lyrics that can be shown in `lang` as well: they have words in another language, as far as
 /// Spotify or the translator knows.
@@ -258,16 +260,15 @@ impl Desk {
     pub fn picking_lyrics(&self, frame: u64) -> bool {
         self.v.lyric_pick.as_ref().is_some_and(|p| p.shown(frame))
     }
-    /// Who wrote the lyrics down, and how the translation under them goes. `room` at the right end
-    /// stays free.
-    fn verse_foot(&mut self, ui: &mut Ui, a: Rect, l: &lyrics::Lyrics, flat: bool, note: Option<&str>, room: f32) {
-        let provider = l.provider_display_name.as_deref().or(l.provider.as_deref()).unwrap_or(tr("Lyrics"));
-        let said = note.map_or_else(|| provider.to_string(), |n| format!("{provider} · {n}"));
+    /// How the translation under the lyrics goes, while there is one. Who wrote them down is not
+    /// said. `room` at the right end stays free.
+    fn verse_foot(ui: &mut Ui, a: Rect, flat: bool, note: Option<&str>, room: f32) {
+        let Some(said) = note else { return };
         let (size, color) = if flat { (13., Color::white(0.7)) } else { (12., MUTED) };
         let free = a.width() - 12. - if flat { room } else { room * 2. };
-        let wide = (ui.ctx.measure(&said, size, Weight::Medium).x + 2.).min(free.max(0.));
+        let wide = (ui.ctx.measure(said, size, Weight::Medium).x + 2.).min(free.max(0.));
         let x = if flat { 6. } else { (a.width() - wide) * 0.5 };
-        text(ui, sub(a, x, 0., wide, a.height()), &said, size, Weight::Medium, color);
+        text(ui, sub(a, x, 0., wide, a.height()), said, size, Weight::Medium, color);
     }
     /// The translation to show under the lines of `l`, the lyrics of `uri`. It is asked for once it
     /// is wanted and not there yet, or there for other lines or another language.
@@ -277,7 +278,7 @@ impl Desk {
         }
         match self.v.translations.get(uri) {
             Some(Translated::Ready(t)) if t.lines.len() == l.lines.len() && t.to == lang => return Some(t.clone()),
-            Some(Translated::Loading | Translated::Failed) => return None,
+            Some(Translated::Loading | Translated::Failed | Translated::Busy) => return None,
             _ => (),
         }
         if self.v.translations.len() >= 64 {
@@ -291,33 +292,26 @@ impl Desk {
     pub fn toggle_translation(&mut self, uri: &str) {
         self.extra.translate_lyrics ^= true;
         if self.extra.translate_lyrics {
-            // Asked again, what failed is tried again.
-            if matches!(self.v.translations.get(uri), Some(Translated::Failed)) {
+            // Asked again, what failed is tried again. While the translators rest, the answer
+            // comes at once and without asking them.
+            if matches!(self.v.translations.get(uri), Some(Translated::Failed | Translated::Busy)) {
                 self.v.translations.remove(uri);
             }
             self.v.translate_asked = Some(uri.into())
         }
     }
-    pub fn translated(&mut self, ctx: &mut Context, uri: String, done: Result<Arc<translation::Translation>, ()>) {
+    pub fn translated(&mut self, ctx: &mut Context, uri: String, state: Translated) {
         // Only who just asked hears of it. Songs that come later say it under their lyrics.
         let asked = self.v.translate_asked.as_deref() == Some(uri.as_str());
         if asked {
             self.v.translate_asked = None
         }
-        let state = match done {
-            Ok(t) => {
-                if asked && t.is_in(&t.to) {
-                    ctx.toast(Some(Icon::Info), tr("These lyrics are already in your language"))
-                }
-                Translated::Ready(t)
-            }
-            Err(()) => {
-                if asked {
-                    ctx.toast(Some(Icon::Warning), tr("Couldn’t translate the lyrics"))
-                }
-                Translated::Failed
-            }
-        };
+        match &state {
+            Translated::Ready(t) if asked && t.is_in(&t.to) => ctx.toast(Some(Icon::Info), tr("These lyrics are already in your language")),
+            Translated::Failed if asked => ctx.toast(Some(Icon::Warning), tr("Couldn’t translate the lyrics")),
+            Translated::Busy if asked => ctx.toast(Some(Icon::Warning), tr("Translation is unavailable right now. Try again in a few minutes.")),
+            _ => (),
+        }
         self.v.translations.insert(uri, state);
     }
     pub fn verse(&mut self, ui: &mut Ui, a: Rect, song: &Track, pos: u64, big: bool) {
@@ -602,10 +596,11 @@ impl Desk {
         let note = on.then(|| match self.v.translations.get(&song.uri) {
             Some(Translated::Ready(_)) => tr("Machine translation"),
             Some(Translated::Failed) => tr("Couldn’t translate"),
+            Some(Translated::Busy) => tr("Translation is unavailable right now"),
             _ => tr("Translating…"),
         });
         let room = if can_translate { 74. } else if words { 40. } else { 0. };
-        self.verse_foot(ui, foot, l, flat, note, room);
+        Self::verse_foot(ui, foot, flat, note, room);
         // Beside who wrote them down, under the lyrics, where nothing else is.
         let card = rect(foot.right() - 32., foot.center().y - 15., 30., 30.);
         if words && icon(ui, "lyric-card", card, Icon::Share, tr("Make a card from lyrics"), false) {
@@ -694,12 +689,15 @@ mod translating {
         let l = lyrics::Lyrics { language: Some("en".into()), lines: vec![line("Hello"), line("World")], ..Default::default() };
         assert!(translatable(&l, "tr", None));
         assert!(!translatable(&l, "en", None), "Spotify says they are in English");
-        // LRCLIB does not say, the translator does.
+        // Where neither LRCLIB nor the words say it surely, the translator does.
         let unknown = lyrics::Lyrics { language: None, ..l.clone() };
         assert!(translatable(&unknown, "tr", None));
         let heard = Translated::Ready(Arc::new(translated("tr", &[])));
         assert!(!translatable(&unknown, "tr", Some(&heard)));
         assert!(translatable(&unknown, "tr", Some(&Translated::Failed)), "the button stays, to try again");
+        assert!(translatable(&unknown, "tr", Some(&Translated::Busy)), "and while the translators rest");
+        let turkish = lyrics::Lyrics { language: None, lines: ["Bu akşam eve erken dönmek istiyorum", "Yağmur yağarken pencereden dışarı bakıyorum", "Kahvemi içip kitabımı okuyacağım"].map(line).to_vec(), ..Default::default() };
+        assert!(!translatable(&turkish.heard(), "tr", None), "Turkish lyrics from LRCLIB are not sent");
         let silent = lyrics::Lyrics { lines: vec![line("♪"), line("")], ..Default::default() };
         assert!(!translatable(&silent, "tr", None));
     }

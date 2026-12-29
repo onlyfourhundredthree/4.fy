@@ -1045,6 +1045,8 @@
  "Translating…": "Çevriliyor…",
  "These lyrics are already in your language": "Bu sözler zaten sizin dilinizde",
  "Couldn’t translate the lyrics": "Sözler çevrilemedi",
+ "Translation is unavailable right now": "Çeviri şu an kullanılamıyor",
+ "Translation is unavailable right now. Try again in a few minutes.": "Çeviri şu an kullanılamıyor. Birkaç dakika sonra yeniden deneyin.",
  "Clean up playlist": "Listeyi temizle",
  "Duplicate songs": "Yinelenen şarkılar",
  "Unavailable songs": "Çalınamayan şarkılar",

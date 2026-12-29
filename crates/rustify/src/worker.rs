@@ -41,8 +41,8 @@ pub enum Event {
     Unimported(Vec<String>, Result<usize, ()>),
     /// The songs added through Fourify to this playlist changed, and what to say of it.
     Extras(String, Result<&'static str, ()>),
-    /// The lyrics of this song in the language of the app, or that they could not be translated.
-    Translated(String, Result<Arc<translation::Translation>, ()>),
+    /// The lyrics of this song in the language of the app, or why they could not be translated.
+    Translated(String, verse::Translated),
     /// New releases of artists one follows, with the name of the artist, that the system could not
     /// tell of.
     Releases(Vec<(String, releases::Release)>),
@@ -406,8 +406,12 @@ impl Jobs {
     pub fn translate(&self, uri: String, lines: Vec<String>, lang: String) {
         let j = self.clone();
         tokio::spawn(async move {
-            let done = tokio::time::timeout(Duration::from_secs(30), translation::translate(&j.api, &uri, &lines, &lang)).await;
-            j.send(Event::Translated(uri, done.ok().and_then(Result::ok).map(Arc::new).ok_or(())))
+            let state = match tokio::time::timeout(Duration::from_secs(30), translation::translate(&j.api, &uri, &lines, &lang)).await {
+                Ok(Ok(t)) => verse::Translated::Ready(Arc::new(t)),
+                Ok(Err(e)) if translation::is_busy(&e) => verse::Translated::Busy,
+                _ => verse::Translated::Failed,
+            };
+            j.send(Event::Translated(uri, state))
         });
     }
     pub fn pick_download_folder(&self) {

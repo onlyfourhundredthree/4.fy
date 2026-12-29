@@ -680,6 +680,7 @@ pub fn lyrics(path: &Path) -> Option<Lyrics> {
     rustify_audio::local::read_lyric_sidecar(path, |timed, bytes| {
         parse_lrc(timed, rustify_audio::text::decode(&bytes).as_bytes()).filter(|l| !l.lines.is_empty())
     })
+    .map(Lyrics::heard)
 }
 
 /// True for local-file URIs handled without any Spotify network request.

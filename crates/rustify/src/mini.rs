@@ -610,11 +610,11 @@ fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->Option<MiniAction>{
         });
         return retry.then_some(MiniAction::LoadLyrics);
     };
-    let source=if snapshot.lyrics.local{tr("Local lyrics")}else{
-        l.provider_display_name.as_deref().or(l.provider.as_deref()).unwrap_or(tr("Lyrics"))
-    };
-    let src=rect(a.right()-160.,a.top()+5.,150.,21.);
-    center(ui,src,source,10.,Weight::Medium,MUTED);
+    // Who wrote the lyrics down is not said, only that they come from a file beside the song.
+    if snapshot.lyrics.local{
+        let src=rect(a.right()-160.,a.top()+5.,150.,21.);
+        center(ui,src,tr("Local lyrics"),10.,Weight::Medium,MUTED);
+    }
     let page_id=Arc::as_ptr(page.unwrap()) as usize;
     let synced=l.sync_type!="UNSYNCED";
     let reduce=ui.ctx.theme.reduce_motion;
