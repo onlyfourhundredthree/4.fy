@@ -2456,6 +2456,10 @@ fn group(ui: &mut Ui, s: &str) {
 /// Last.fm, which keeps a list of the songs one hears.
 fn lastfm_settings(ui: &mut Ui, q: &str) {
     use crate::lastfm::{self, Link};
+    // A build without the key has nothing to show here.
+    if !rustify_core::lastfm::available() {
+        return;
+    }
     let searching = !q.is_empty();
     if searching {
         if !settings_hit_any(q, &["Last.fm", "scrobble", "Scrobble to Last.fm"]) {
@@ -2470,10 +2474,6 @@ fn lastfm_settings(ui: &mut Ui, q: &str) {
             ui.styled_text(s, TextStyle::new(14.).wrap(ui.available_width()), muted_color());
         }
     };
-    if !rustify_core::lastfm::available() {
-        note(ui, tr("This copy of Fourify was built without Last.fm."));
-        return;
-    }
     let s = lastfm::status();
     match &s.link {
         Link::Off | Link::Failed => {
