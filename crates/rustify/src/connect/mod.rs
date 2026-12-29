@@ -1107,9 +1107,6 @@ impl Receiver {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    pub fn status(&self) -> String {
-        self.state.borrow().status.clone()
-    }
     pub fn snapshot(&self) -> ConnectState {
         self.state.borrow().clone()
     }

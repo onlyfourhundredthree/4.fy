@@ -930,11 +930,8 @@ impl Updater {
                 );
             }
         }
-        if self.status.is_empty() {
-            tr("Updates arrive through GitHub Releases").into()
-        } else {
-            self.status.clone()
-        }
+        // Until it has checked it has nothing to say.
+        self.status.clone()
     }
 
     pub fn dismiss(&mut self, now: f64) {
