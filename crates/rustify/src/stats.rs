@@ -387,6 +387,7 @@ pub struct Summary {
     pub artists: usize,
     pub top_songs: Vec<Ranked>,
     pub top_artists: Vec<Ranked>,
+    pub top_albums: Vec<Ranked>,
     /// The time heard in each hour of the day, each day of the week or the month, or each month
     /// of the year.
     pub bars: Vec<u64>,
@@ -413,6 +414,12 @@ fn bar_at(span: Span, from: i64, t: i64) -> (usize, i64) {
 }
 
 pub fn summarize(span: Span, from: i64, to: i64, plays: &[Play], before: u64) -> Summary {
+    summary_of(span, from, to, plays, &[], before)
+}
+
+/// The summary of the `plays` of a span. The plays in `spill` began before it and went on into
+/// it: they belong to the span before, but what was heard of them in this one is on its chart.
+fn summary_of(span: Span, from: i64, to: i64, plays: &[Play], spill: &[Play], before: u64) -> Summary {
     let n = match span {
         Span::Day => 24,
         Span::Year => 12,
@@ -421,15 +428,12 @@ pub fn summarize(span: Span, from: i64, to: i64, plays: &[Play], before: u64) ->
     let mut bars = vec![0; n];
     let mut songs: HashMap<&str, Ranked> = HashMap::new();
     let mut artists: HashMap<String, Ranked> = HashMap::new();
+    let mut albums: HashMap<String, Ranked> = HashMap::new();
     let mut ms = 0;
-    // The latest play of a song leaves its name and cover.
-    let mut order: Vec<&Play> = plays.iter().collect();
-    order.sort_by_key(|p| p.at);
-    let heard = if span == Span::Day { order.iter().map(|p| (*p).clone()).collect() } else { Vec::new() };
-    for p in order {
-        ms += p.ms;
-        // A long play, or a song on repeat, is heard in each hour or day it went on in, up to the
-        // end of the span: the bar of an hour holds an hour at most.
+    let spill: Vec<&Play> = spill.iter().filter(|p| p.local() < from * DAY && p.end() > from * DAY).collect();
+    // A long play, or a song on repeat, is heard in each hour or day it went on in, up to the end
+    // of the span: the bar of an hour holds an hour at most.
+    for p in plays.iter().chain(spill.iter().copied()) {
         let (mut t, stop) = (p.local().max(from * DAY), p.end().min(to * DAY));
         while t < stop {
             let (bar, next) = bar_at(span, from, t);
@@ -438,6 +442,33 @@ pub fn summarize(span: Span, from: i64, to: i64, plays: &[Play], before: u64) ->
                 *b += (next - t) as u64
             }
             t = next
+        }
+    }
+    // The latest play of a song leaves its name and cover.
+    let mut order: Vec<&Play> = plays.iter().collect();
+    order.sort_by_key(|p| p.at);
+    let heard = if span == Span::Day {
+        let mut all: Vec<Play> = spill.iter().chain(order.iter()).map(|p| (*p).clone()).collect();
+        all.sort_by_key(|p| p.at);
+        all
+    } else {
+        Vec::new()
+    };
+    for p in order {
+        ms += p.ms;
+        if let Some(album) = p.album.as_ref().filter(|a| !a.name.is_empty()) {
+            let key = if album.uri.is_empty() { album.name.to_lowercase() } else { album.uri.clone() };
+            let r = albums.entry(key).or_default();
+            r.uri.clone_from(&album.uri);
+            r.name.clone_from(&album.name);
+            if r.detail.is_empty() {
+                r.detail = p.artists.first().map(|a| a.name.clone()).unwrap_or_default()
+            }
+            if !p.art.is_empty() {
+                r.art.clone_from(&p.art)
+            }
+            r.plays += 1;
+            r.ms += p.ms;
         }
         let song = songs.entry(p.uri.as_str()).or_default();
         song.uri.clone_from(&p.uri);
@@ -475,6 +506,7 @@ pub fn summarize(span: Span, from: i64, to: i64, plays: &[Play], before: u64) ->
         artists: artists.len(),
         top_songs: top(songs.into_values().collect()),
         top_artists: top(artists.into_values().collect()),
+        top_albums: top(albums.into_values().collect()),
         bars,
         before,
         heard,
@@ -543,8 +575,9 @@ fn work(dir: &Path, k: Key) -> Summary {
     let (from, to) = k.span.days(k.today, k.back);
     let (was, _) = k.span.days(k.today, k.back + 1);
     let now = (k.back == 0).then(now_local);
-    let before = heard_before(&plays(dir, was, from), was, from, now);
-    summarize(k.span, from, to, &plays(dir, from, to), before)
+    let earlier = plays(dir, was, from);
+    let before = heard_before(&earlier, was, from, now);
+    summary_of(k.span, from, to, &plays(dir, from, to), &earlier, before)
 }
 
 /// How long was heard in the span of the days from `was` up to `from`, to compare with the span
@@ -591,6 +624,19 @@ fn percent(n: u64) -> String {
         format!("%{n}")
     } else {
         format!("{n}%")
+    }
+}
+/// The span a bar of the chart opens, and how many spans before the one of `today` it is: a day
+/// of a week or a month, or a month of a year. A bar of a day is an hour, and opens none.
+fn bar_span(s: &Summary, i: usize, today: i64) -> Option<(Span, i64)> {
+    match s.span {
+        Span::Day => None,
+        Span::Week | Span::Month => Some((Span::Day, (today - (s.from + i as i64)).max(0))),
+        Span::Year => {
+            let (y, m, _) = model::civil_from_days(today);
+            let year = model::civil_from_days(s.from).0;
+            Some((Span::Month, (y * 12 + m - 1 - (year * 12 + i as i64)).max(0)))
+        }
     }
 }
 /// What a bar of the chart stands for, under it.
@@ -658,17 +704,28 @@ impl Desk {
             ui.space(30.);
             section_title(ui, tr("When you listened"));
             ui.space(10.);
-            // An hour pressed shows what was heard in it; pressed again, it is put away.
+            // An hour pressed shows what was heard in it; pressed again, it is put away. A day of
+            // a week or a month pressed is the day shown, and a month of a year the month.
             let mut picked = self.v.stats.hour.filter(|&(day, _)| s.span == Span::Day && day == s.from).map(|(_, h)| h);
             if let Some(i) = stats_chart(ui, &s, picked) {
-                picked = (picked != Some(i)).then_some(i);
-                self.v.stats.hour = picked.map(|h| (s.from, h))
+                match bar_span(&s, i, today) {
+                    Some((span, back)) => {
+                        self.v.stats.span = span;
+                        self.v.stats.back = back;
+                        self.v.stats.hour = None
+                    }
+                    None => {
+                        picked = (picked != Some(i)).then_some(i);
+                        self.v.stats.hour = picked.map(|h| (s.from, h))
+                    }
+                }
             }
             if let Some(hour) = picked {
                 self.stats_hour(ui, &s, hour)
             }
-            self.stats_top(ui, tr("Top songs"), &s.top_songs, false);
-            self.stats_top(ui, tr("Top artists"), &s.top_artists, true);
+            self.stats_top(ui, "songs", tr("Top songs"), &s.top_songs);
+            self.stats_top(ui, "artists", tr("Top artists"), &s.top_artists);
+            self.stats_top(ui, "albums", tr("Top albums"), &s.top_albums);
         }
         ui.space(30.);
         para(ui, tr("Fourify counts what this computer plays from Spotify, YouTube Music and your files, once a song has played for 30 seconds. These stats stay on this computer."));
@@ -753,10 +810,12 @@ impl Desk {
             }
         }
     }
-    fn stats_top(&mut self, ui: &mut Ui, title: &str, list: &[Ranked], artists: bool) {
+    /// A top list, of the songs, the artists or the albums `kind` names.
+    fn stats_top(&mut self, ui: &mut Ui, kind: &'static str, title: &str, list: &[Ranked]) {
         if list.is_empty() {
             return;
         }
+        let artists = kind == "artists";
         ui.space(30.);
         section_title(ui, title);
         ui.space(8.);
@@ -765,7 +824,7 @@ impl Desk {
             let w = a.width();
             let link = Route::link(&r.uri);
             if let Some(route) = link {
-                let (hit, h) = hit_line(ui, ("stats-top", artists, n), a, &r.name);
+                let (hit, h) = hit_line(ui, ("stats-top", kind, n), a, &r.name);
                 ui.painter().fill(a, 10., Color::white(0.07 * h));
                 if hit.clicked() {
                     self.go(route)
@@ -822,8 +881,8 @@ fn stats_tiles(ui: &mut Ui, s: &Summary) {
     }
 }
 
-/// The time heard in each part of the span, as bars. An hour of a day with something heard in it
-/// can be pressed, and the one `picked` stands out. Returns the one pressed.
+/// The time heard in each part of the span, as bars. A bar with something heard in it can be
+/// pressed, and the hour `picked` stands out. Returns the one pressed.
 fn stats_chart(ui: &mut Ui, s: &Summary, picked: Option<usize>) -> Option<usize> {
     const HIGH: f32 = 170.;
     let a = row(ui, HIGH);
@@ -840,7 +899,7 @@ fn stats_chart(ui: &mut Ui, s: &Summary, picked: Option<usize>) -> Option<usize>
         let bar = rect(x, base - h, w, h);
         let column = rect(x, a.top(), w + gap, base - a.top());
         let tip = format!("{} · {}", bar_name(s, i), format_duration_long(ms));
-        let (r, t) = if s.span == Span::Day && ms > 0 {
+        let (r, t) = if ms > 0 {
             hit(ui, ("stats-bar", i), column, &tip)
         } else {
             let id = ui.make_id(("stats-bar", i));
@@ -848,7 +907,7 @@ fn stats_chart(ui: &mut Ui, s: &Summary, picked: Option<usize>) -> Option<usize>
             let t = ui.ctx.animate_bool(id.with("hover"), r.hovered, Tuning::SNAP);
             (r, t)
         };
-        if r.clicked() && s.span == Span::Day && ms > 0 {
+        if r.clicked() && ms > 0 {
             pressed = Some(i)
         }
         let lit = match picked {
@@ -1137,6 +1196,74 @@ mod tests {
         new_year.at += 30 * MINUTE;
         let year = summarize(Span::Year, model::days_from_civil(2026, 1, 1), model::days_from_civil(2027, 1, 1), &[new_year], 0);
         assert_eq!(&year.bars[..3], [30 * MINUTE, 30 * MINUTE, 0]);
+    }
+
+    #[test]
+    fn a_play_past_midnight_is_on_the_chart_of_the_day_after() {
+        const MINUTE: u64 = 60_000;
+        let today = model::days_from_civil(2026, 12, 28);
+        // From 23:30 yesterday for an hour and a quarter, and one that ended before midnight.
+        let mut late = play("spotify:track:late", &["Bo"], today - 1, 23, 75 * MINUTE);
+        late.at += 30 * MINUTE;
+        let early = play("spotify:track:early", &["Cy"], today - 1, 22, 20 * MINUTE);
+        let now = play("spotify:track:now", &["Ada"], today, 9, 4 * MINUTE);
+        let s = summary_of(Span::Day, today, today + 1, &[now], &[early, late.clone()], 0);
+        assert_eq!((s.bars[0], s.bars[9]), (45 * MINUTE, 4 * MINUTE));
+        assert_eq!((s.ms, s.plays, s.songs), (4 * MINUTE, 1, 1), "the play belongs to the day it began");
+        assert_eq!(s.top_songs.len(), 1);
+        let at0: Vec<_> = heard_in(&s, 0).into_iter().map(|(p, ms)| (p.uri.as_str(), ms / MINUTE)).collect();
+        assert_eq!(at0, [("spotify:track:late", 45)]);
+        assert_eq!(s.heard.first().map(|p| p.uri.as_str()), Some("spotify:track:late"), "in the order they began");
+        // The first day of a week has what went on into it from the week before.
+        let monday = Span::Week.days(today, 0).0;
+        let mut sunday = play("spotify:track:late", &["Bo"], monday - 1, 23, 90 * MINUTE);
+        sunday.at += 30 * MINUTE;
+        let week = summary_of(Span::Week, monday, monday + 7, &[], &[sunday], 0);
+        assert_eq!((week.bars[0], week.ms, week.plays), (60 * MINUTE, 0, 0));
+    }
+
+    #[test]
+    fn a_summary_ranks_albums() {
+        let today = model::days_from_civil(2026, 12, 26);
+        let on = |uri: &str, album: Option<(&str, &str)>, ms| {
+            let mut p = play(uri, &["Ada"], today, 10, ms);
+            p.album = album.map(|(uri, name)| AlbumRef { uri: uri.into(), name: name.into() });
+            p
+        };
+        let plays = [
+            on("a", Some(("spotify:album:x", "First")), 60_000),
+            on("b", Some(("spotify:album:x", "First")), 60_000),
+            on("c", Some(("spotify:album:y", "Second")), 300_000),
+            on("d", Some(("", "Tape")), 60_000),
+            on("e", Some(("", "tape")), 60_000),
+            on("f", None, 60_000),
+            on("g", Some(("spotify:album:z", "")), 60_000),
+        ];
+        let s = summarize(Span::Day, today, today + 1, &plays, 0);
+        let albums: Vec<_> = s.top_albums.iter().map(|r| (r.name.as_str(), r.plays, r.detail.as_str())).collect();
+        assert_eq!(albums, [("First", 2, "Ada"), ("tape", 2, "Ada"), ("Second", 1, "Ada")]);
+        assert_eq!(s.top_albums[0].uri, "spotify:album:x");
+    }
+
+    #[test]
+    fn a_bar_opens_its_day_or_month() {
+        let day = |y, m, d| model::days_from_civil(y, m, d);
+        let today = day(2026, 12, 29);
+        let (from, to) = Span::Week.days(today, 0);
+        let week = summarize(Span::Week, from, to, &[], 0);
+        assert_eq!(bar_span(&week, 1, today), Some((Span::Day, 0)), "Tuesday is today");
+        assert_eq!(bar_span(&week, 0, today), Some((Span::Day, 1)));
+        let (from, to) = Span::Month.days(today, 1);
+        let november = summarize(Span::Month, from, to, &[], 0);
+        assert_eq!(bar_span(&november, 29, today), Some((Span::Day, 29)), "30 November");
+        let (from, to) = Span::Year.days(today, 1);
+        let last_year = summarize(Span::Year, from, to, &[], 0);
+        assert_eq!(bar_span(&last_year, 11, today), Some((Span::Month, 12)), "December 2025");
+        let this_year = summarize(Span::Year, Span::Year.days(today, 0).0, Span::Year.days(today, 0).1, &[], 0);
+        assert_eq!(bar_span(&this_year, 0, today), Some((Span::Month, 11)));
+        assert_eq!(Span::Month.days(today, 11).0, day(2026, 1, 1));
+        let s = summarize(Span::Day, today, today + 1, &[], 0);
+        assert_eq!(bar_span(&s, 5, today), None, "an hour opens none");
     }
 
     #[test]
