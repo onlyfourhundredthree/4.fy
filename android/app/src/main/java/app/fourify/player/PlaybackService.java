@@ -5,15 +5,21 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -29,6 +35,12 @@ import android.util.Log;
  * {@link #hide} when nothing does, and gets the buttons through {@link #command}. The service runs
  * in front while there is a song, paused or not: Android lets an app in the background start no
  * such service, so it is not to end at a pause and be needed again at the next play.
+ *
+ * <p>While the song plays, it has the sound of the phone, the audio focus of Android. A call, or
+ * an app that wants the sound for a moment, pauses it, and it plays on after that. An app that
+ * plays music of its own pauses it for good. A notification or the voice of a map mostly only make
+ * it quieter, which Android does by itself. When headphones come out, or Bluetooth goes, it pauses
+ * before the phone's speaker plays it.
  */
 public class PlaybackService extends Service {
     /** What a button asks of the player. media.rs has the same numbers. */
@@ -68,6 +80,27 @@ public class PlaybackService extends Service {
     private boolean inFront;
     /** The last start, which stopSelf has to be the end of. */
     private int lastStart;
+
+    private AudioManager audio;
+    private AudioFocusRequest focus;
+    /** Android has the request for the sound, given or taken away only for now. */
+    private boolean held;
+    /** Taken away for now, by a call, say. */
+    private boolean lostForNow;
+    /** The song was paused for that, and plays on when it is over. */
+    private boolean resumeOnGain;
+    /** {@link #noisy} is registered. */
+    private boolean listening;
+    /** The sound is about to come out of the phone's speaker: headphones came out. */
+    private final BroadcastReceiver noisy = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                resumeOnGain = false;
+                command(PAUSE, 0);
+            }
+        }
+    };
 
     /** A song as Rust told it, with where it was at {@code at} on the clock of the phone. */
     private static final class Song {
@@ -166,32 +199,32 @@ public class PlaybackService extends Service {
         session.setCallback(new MediaSession.Callback() {
             @Override
             public void onPlay() {
-                command(PLAY, 0);
+                press(PLAY, 0);
             }
 
             @Override
             public void onPause() {
-                command(PAUSE, 0);
+                press(PAUSE, 0);
             }
 
             @Override
             public void onStop() {
-                command(PAUSE, 0);
+                press(PAUSE, 0);
             }
 
             @Override
             public void onSkipToNext() {
-                command(NEXT, 0);
+                press(NEXT, 0);
             }
 
             @Override
             public void onSkipToPrevious() {
-                command(PREVIOUS, 0);
+                press(PREVIOUS, 0);
             }
 
             @Override
             public void onSeekTo(long positionMs) {
-                command(SEEK, positionMs);
+                press(SEEK, positionMs);
             }
         });
         session.setSessionActivity(openApp());
@@ -199,6 +232,99 @@ public class PlaybackService extends Service {
         awake = getSystemService(PowerManager.class)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Fourify:playback");
         awake.setReferenceCounted(false);
+        audio = getSystemService(AudioManager.class);
+        focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build())
+                .setOnAudioFocusChangeListener(this::focusChanged, MAIN)
+                .build();
+    }
+
+    /** A button that someone pressed. A pause of theirs stays, after a call too. */
+    private void press(int what, long arg) {
+        if (what == PAUSE) {
+            resumeOnGain = false;
+        }
+        command(what, arg);
+    }
+
+    private void focusChanged(int change) {
+        switch (change) {
+            case AudioManager.AUDIOFOCUS_GAIN:
+                lostForNow = false;
+                if (resumeOnGain) {
+                    resumeOnGain = false;
+                    command(PLAY, 0);
+                }
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                lostForNow = true;
+                if (song != null && song.playing) {
+                    resumeOnGain = true;
+                    command(PAUSE, 0);
+                }
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS:
+                // Another app plays now, and the sound does not come back by itself.
+                held = false;
+                lostForNow = false;
+                resumeOnGain = false;
+                audio.abandonAudioFocusRequest(focus);
+                command(PAUSE, 0);
+                break;
+            default:
+                // AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK: Android makes the song quieter by itself.
+                break;
+        }
+    }
+
+    /** Asks Android for the sound when the song plays, and gives it back at a pause. */
+    private void sound(boolean playing) {
+        if (playing) {
+            if (!held || lostForNow) {
+                held = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+                lostForNow = false;
+                if (!held) {
+                    // In a call, say. A press plays it again once that is over.
+                    resumeOnGain = false;
+                    command(PAUSE, 0);
+                }
+            }
+        } else if (held && !resumeOnGain) {
+            audio.abandonAudioFocusRequest(focus);
+            held = false;
+        }
+    }
+
+    /** Listens for headphones that come out while the song plays. */
+    private void listen(boolean playing) {
+        if (playing && !listening) {
+            IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            // Only Android sends it, and it reaches a receiver that is not exported all the same.
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(noisy, filter, RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(noisy, filter);
+            }
+            listening = true;
+        } else if (!playing && listening) {
+            unregisterReceiver(noisy);
+            listening = false;
+        }
+    }
+
+    /** Lets go of what the song needed while it played. */
+    private void quiet() {
+        if (awake.isHeld()) {
+            awake.release();
+        }
+        listen(false);
+        audio.abandonAudioFocusRequest(focus);
+        held = false;
+        lostForNow = false;
+        resumeOnGain = false;
     }
 
     @Override
@@ -207,7 +333,7 @@ public class PlaybackService extends Service {
         running = this;
         lastStart = startId;
         if (intent != null && PRESS.equals(intent.getAction())) {
-            command(intent.getIntExtra(WHAT, 0), 0);
+            press(intent.getIntExtra(WHAT, 0), 0);
         }
         if (song != null) {
             update();
@@ -255,6 +381,8 @@ public class PlaybackService extends Service {
         } else if (awake.isHeld()) {
             awake.release();
         }
+        sound(s.playing);
+        listen(s.playing);
     }
 
     /** Puts the service in front with its notification, which Android may refuse in the background. */
@@ -314,9 +442,7 @@ public class PlaybackService extends Service {
 
     /** Takes the notification away and ends the service, unless it was started again since. */
     private void end() {
-        if (awake.isHeld()) {
-            awake.release();
-        }
+        quiet();
         stopForeground(STOP_FOREGROUND_REMOVE);
         inFront = false;
         if (running == this) {
@@ -327,9 +453,7 @@ public class PlaybackService extends Service {
 
     @Override
     public void onDestroy() {
-        if (awake.isHeld()) {
-            awake.release();
-        }
+        quiet();
         session.release();
         if (running == this) {
             running = null;
