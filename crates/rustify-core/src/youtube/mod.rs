@@ -25,6 +25,10 @@ pub const PREFIX: &str = "ytm:";
 /// The chip of the home page that shows YouTube Music instead of Spotify.
 pub const HOME: &str = "ytm";
 
+/// Whether its songs play here. yt-dlp is a Python program on Android, which has no Python, so
+/// Fourify leaves YouTube Music out there.
+pub const PLAYS: bool = !cfg!(target_os = "android");
+
 /// The format of YouTube audio in the player and the audio cache: AAC in ADTS frames.
 pub const FORMAT: u32 = 102;
 

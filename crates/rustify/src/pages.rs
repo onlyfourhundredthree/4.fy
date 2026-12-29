@@ -937,7 +937,9 @@ impl Desk {
         if !chips.iter().any(|c| c.0.is_empty()) {
             chips.insert(0, (String::new(), tr("All").into()))
         }
-        chips.push((youtube::HOME.into(), tr("YouTube Music").into()));
+        if youtube::PLAYS {
+            chips.push((youtube::HOME.into(), tr("YouTube Music").into()));
+        }
         let labels: Vec<_> = chips.iter().map(|c| c.1.as_str()).collect();
         let active = chips.iter().position(|c| c.0 == id).unwrap_or(0);
         if let Some(n) = self.choices(ui, "facets", &labels, active) {

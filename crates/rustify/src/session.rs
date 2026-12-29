@@ -384,7 +384,9 @@ impl Desk {
             crate::lastfm::start();
             d.jobs.dj_access();
             // YouTube Music is always on, so its first song, or a Jam's, need not wait for yt-dlp.
-            d.jobs.youtube_ready();
+            if youtube::PLAYS {
+                d.jobs.youtube_ready();
+            }
             d.v.fill_presence = d.extra.fill_presence();
             if d.extra.own_presence() {
                 d.presence = discord::spawn();

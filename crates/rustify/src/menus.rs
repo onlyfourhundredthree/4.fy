@@ -471,15 +471,18 @@ impl Desk {
                             Do::DownloadTrack(Box::new(track.clone())),
                         ));
                     }
-                    list.push(Entry::new(
-                        Icon::Folder,
-                        tr("Download to…"),
-                        Do::Export {
-                            tracks: vec![track.clone()],
-                            source: String::new(),
-                            pick: true,
-                        },
-                    ));
+                    // Android saves files of songs in one folder, `offline::PHONE_FOLDER`.
+                    if !cfg!(target_os = "android") {
+                        list.push(Entry::new(
+                            Icon::Folder,
+                            tr("Download to…"),
+                            Do::Export {
+                                tracks: vec![track.clone()],
+                                source: String::new(),
+                                pick: true,
+                            },
+                        ));
+                    }
                 }
                 let sleep =
                     Entry::submenu(Icon::Clock, tr("Sleep timer"), SubKind::Sleep).divider();
@@ -841,15 +844,17 @@ impl Desk {
                                 pick: false,
                             },
                         ));
-                        list.push(Entry::new(
-                            Icon::Folder,
-                            tr("Download all to…"),
-                            Do::Export {
-                                tracks: tracks.clone(),
-                                source: u.clone(),
-                                pick: true,
-                            },
-                        ));
+                        if !cfg!(target_os = "android") {
+                            list.push(Entry::new(
+                                Icon::Folder,
+                                tr("Download all to…"),
+                                Do::Export {
+                                    tracks: tracks.clone(),
+                                    source: u.clone(),
+                                    pick: true,
+                                },
+                            ));
+                        }
                         if tracks.len() > 1 {
                             list.push(Entry::new(
                                 Icon::CheckCircle,

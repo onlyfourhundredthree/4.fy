@@ -1,5 +1,5 @@
 //! Native platform services: the folder and image pickers.
-//! Windows uses the shell dialog; other desktops use their own dialogs.
+//! Windows uses the shell dialog; other desktops use their own dialogs, Android its chooser.
 #[cfg(windows)]
 use windows::Win32::{System::Com::*, UI::Shell::*};
 
@@ -30,14 +30,31 @@ pub fn can_pick() -> bool {
 }
 
 /// The path a file dialog has printed. A name can end with a space, or even with an empty line.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 fn printed(out: &[u8]) -> Option<String> {
     let out = String::from_utf8_lossy(out);
     let path = out.strip_suffix('\n').unwrap_or(&out);
     (!path.is_empty()).then(|| path.to_owned())
 }
 
-#[cfg(all(not(windows), not(target_os = "macos")))]
+/// Android's own chooser, which hands over copies of the songs: it gives no paths.
+#[cfg(target_os = "android")]
+pub fn pick_songs() -> Vec<String> {
+    crate::android::pick(crate::android::Pick::Songs)
+}
+
+#[cfg(target_os = "android")]
+pub fn pick_image() -> Option<String> {
+    crate::android::pick(crate::android::Pick::Image).into_iter().next()
+}
+
+/// Android saves downloaded songs in one folder, `offline::PHONE_FOLDER`, so nothing asks for one.
+#[cfg(target_os = "android")]
+pub fn pick_folder() -> Option<String> {
+    None
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
 fn dialog(zenity: &[&str], kdialog: &[&str]) -> Option<String> {
     for (bin, args) in [("zenity", zenity), ("kdialog", kdialog)] {
         let Ok(out) = std::process::Command::new(bin).args(args).output() else {
@@ -53,24 +70,24 @@ fn dialog(zenity: &[&str], kdialog: &[&str]) -> Option<String> {
     None
 }
 
-#[cfg(all(not(windows), not(target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
 pub fn pick_folder() -> Option<String> {
     dialog(&["--file-selection", "--directory"], &["--getexistingdirectory", "."])
 }
 
 /// The patterns of the audio files Fourify plays, for the file dialogs.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 fn audio_patterns() -> String {
     ["mp3", "m4a", "aac", "flac", "ogg", "oga", "wav"].map(|e| format!("*.{e} *.{}", e.to_uppercase())).join(" ")
 }
 
 /// The paths a dialog printed one to a line.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 fn lines(out: &[u8]) -> Vec<String> {
     String::from_utf8_lossy(out).lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()
 }
 
-#[cfg(all(not(windows), not(target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
 pub fn pick_songs() -> Vec<String> {
     let (filter, patterns) = (format!("--file-filter={} | {}", crate::i18n::tr("Audio files"), audio_patterns()), audio_patterns());
     let zenity: [&str; 4] = ["--file-selection", "--multiple", "--separator=\n", filter.as_str()];
@@ -239,7 +256,7 @@ pub fn pick_image() -> Option<String> {
     .flatten()
 }
 
-#[cfg(all(not(windows), not(target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
 pub fn pick_image() -> Option<String> {
     dialog(
         &["--file-selection", "--file-filter=Images | *.png *.jpg *.jpeg"],

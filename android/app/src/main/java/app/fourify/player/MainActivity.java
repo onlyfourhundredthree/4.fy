@@ -13,10 +13,14 @@ public class MainActivity extends GameActivity {
     /** Longer is no link: the rest of a long text is left out. */
     private static final int MOST = 4096;
 
+    /** The window, which Android's chooser opens over (Files.java). */
+    static volatile MainActivity current;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         // It loads librustify.so, which link() is in.
         super.onCreate(savedInstanceState);
+        current = this;
         // A share or a link that started Fourify. Not again when Android makes the window anew
         // from what it kept, or when it comes back from the recent apps.
         Intent intent = getIntent();
@@ -41,6 +45,13 @@ public class MainActivity extends GameActivity {
         PlaybackService.resumed(this);
     }
 
+    /** Android's chooser closed: Files.java gives Rust what was picked. */
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        Files.result(this, requestCode, resultCode, data);
+    }
+
     /**
      * The window goes for good: Fourify was swiped away, or Android ends it. GameActivity would
      * wait here until the Rust side is over, and that lives as long as the process, so the process
@@ -48,6 +59,7 @@ public class MainActivity extends GameActivity {
      */
     @Override
     protected void onDestroy() {
+        current = null;
         Process.killProcess(Process.myPid());
         super.onDestroy();
     }

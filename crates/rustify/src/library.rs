@@ -940,7 +940,8 @@ impl Desk {
         let to_label = tr("Download to…");
         let to_w = (ui.ctx.measure(to_label, 13.5, Weight::Semibold).x + 44.).max(112.);
         let mut to_folder = false;
-        if x - to_w > a.left() + 90. {
+        // Android saves them in one folder, `offline::PHONE_FOLDER`.
+        if x - to_w > a.left() + 90. && !cfg!(target_os = "android") {
             let to_rect = rect(x - to_w, a.top() + 6., to_w, 32.);
             ui.enabled = old && can;
             to_folder = pill(ui, "select-download-to", to_rect, to_label, Some(Icon::Folder), false);
@@ -1199,7 +1200,11 @@ impl Desk {
         let scanned = !folders.is_empty() || files > 0;
         let adding = if self.v.importing { tr("Adding…") } else { tr("Add songs") };
         if !scanned && ts.is_empty() {
-            let hint = tr("Choose songs on your computer or drop them here: MP3, M4A, AAC, FLAC, Ogg, WAV");
+            let hint = if cfg!(target_os = "android") {
+                tr("Choose songs on your phone: MP3, M4A, AAC, FLAC, Ogg, WAV")
+            } else {
+                tr("Choose songs on your computer or drop them here: MP3, M4A, AAC, FLAC, Ogg, WAV")
+            };
             if state(ui, Icon::Music, tr("No songs yet"), hint, Some((adding, Icon::Plus))) && !self.v.importing && self.can_pick(ui.ctx) {
                 self.jobs.pick_songs()
             }
@@ -1578,12 +1583,17 @@ impl Desk {
         }
         note(ui, tr(self.extra.download_quality.detail()));
         if let Some(a) = self.setting(ui, tr("Download folder")) {
-            if pill(ui, "download-folder", a, tr("Change…"), Some(Icon::Folder), false) {
+            // Android has one folder for them.
+            if !cfg!(target_os = "android") && pill(ui, "download-folder", a, tr("Change…"), Some(Icon::Folder), false) {
                 self.pick_download_folder(ui.ctx, None);
             }
         }
         if !searching {
-            let folder = self.download_dir().display().to_string();
+            let folder = if cfg!(target_os = "android") {
+                offline::PHONE_FOLDER.to_owned()
+            } else {
+                self.download_dir().display().to_string()
+            };
             let a = row(ui, 24.);
             let l = clamp(ui, &folder, 12.5, Weight::Regular, a.width(), 1);
             ui.painter().text(vec2(a.left(), a.center().y - l.size.y * 0.5), &l, MUTED);
@@ -1781,21 +1791,24 @@ impl Desk {
                 },
             );
         }
-        #[cfg(not(windows))]
-        if !searching { group(ui, tr("Window")); }
-        let minimize = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
-        if self.setting_switch(ui, tr("Close button should minimize the Fourify window"), minimize) {
-            self.extra.close_behavior = if minimize { CloseBehavior::Quit } else { CloseBehavior::MinimizeToTray };
-            self.save();
+        // A phone has no close button and no tray.
+        if !cfg!(target_os = "android") {
+            #[cfg(not(windows))]
+            if !searching { group(ui, tr("Window")); }
+            let minimize = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
+            if self.setting_switch(ui, tr("Close button should minimize the Fourify window"), minimize) {
+                self.extra.close_behavior = if minimize { CloseBehavior::Quit } else { CloseBehavior::MinimizeToTray };
+                self.save();
+            }
+            note(
+                ui,
+                match (tray::enabled(), minimize) {
+                    (false, _) => tr("This desktop has no tray, so closing the window quits Fourify."),
+                    (true, true) => tr("Fourify keeps playing and waits in the tray."),
+                    (true, false) => tr("Closing the window quits Fourify."),
+                },
+            );
         }
-        note(
-            ui,
-            match (tray::enabled(), minimize) {
-                (false, _) => tr("This desktop has no tray, so closing the window quits Fourify."),
-                (true, true) => tr("Fourify keeps playing and waits in the tray."),
-                (true, false) => tr("Closing the window quits Fourify."),
-            },
-        );
         if !searching { group(ui, tr("Lyrics")); }
         if let Some(b) = self.setting(ui, tr("Text size")) {
             let lyric_sizes = [tr("Small"), tr("Normal"), tr("Large")];
@@ -1859,7 +1872,8 @@ impl Desk {
             self.extra.discord ^= true;
             self.discord_changed();
         }
-        if self.extra.discord {
+        // On a phone Discord shows the Spotify card only, see `DESKTOP_DISCORD`.
+        if self.extra.discord && DESKTOP_DISCORD {
             if let Some(b) = self.setting(ui, tr("Show in Discord as")) {
                 let mut source = self.extra.discord_source as usize;
                 if ui.in_rect("discord-source", b, |ui| ui.add(Segmented::new(&mut source, &["Fourify", "Spotify"]).width(b.width()))).changed() {
@@ -1969,20 +1983,22 @@ impl Desk {
             // Spotify Connect and YouTube Music are always on, so they only say how they are.
             let connect = tr(&self.connect.status()).to_string();
             note(ui, &tf("Spotify Connect: {status}", &[("status", &connect)]));
-            if self.extra.private_session() {
+            if self.extra.private_session() && DESKTOP_DISCORD {
                 note(ui, tr("Connect uses a private Spotify session, so Discord shows only Fourify."));
             }
-            let status = match youtube::ytdlp::status() {
-                youtube::ytdlp::Status::Missing => tr("yt-dlp is downloaded from GitHub before the first song").to_string(),
-                youtube::ytdlp::Status::Installing => {
-                    ui.ctx.request_repaint_after(Duration::from_millis(500));
-                    tr("Downloading yt-dlp…").to_string()
-                }
-                youtube::ytdlp::Status::Ready(version) => tf("yt-dlp {version} is ready", &[("version", &version)]),
-                youtube::ytdlp::Status::Failed(error) => tf("Couldn’t download yt-dlp: {error}", &[("error", &error)]),
-            };
-            note(ui, &tf("YouTube Music: {status}", &[("status", &status)]));
-            note(ui, tr("Songs play without an account, through yt-dlp. YouTube may stop this at any time."));
+            if youtube::PLAYS {
+                let status = match youtube::ytdlp::status() {
+                    youtube::ytdlp::Status::Missing => tr("yt-dlp is downloaded from GitHub before the first song").to_string(),
+                    youtube::ytdlp::Status::Installing => {
+                        ui.ctx.request_repaint_after(Duration::from_millis(500));
+                        tr("Downloading yt-dlp…").to_string()
+                    }
+                    youtube::ytdlp::Status::Ready(version) => tf("yt-dlp {version} is ready", &[("version", &version)]),
+                    youtube::ytdlp::Status::Failed(error) => tf("Couldn’t download yt-dlp: {error}", &[("error", &error)]),
+                };
+                note(ui, &tf("YouTube Music: {status}", &[("status", &status)]));
+                note(ui, tr("Songs play without an account, through yt-dlp. YouTube may stop this at any time."));
+            }
             note(ui, tr("PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0."));
             let u = row(ui, 42.);
             text(ui, sub(u, 0., 0., u.width() - 200., 42.), &debug_info::build(), 14., Weight::Medium, MUTED);

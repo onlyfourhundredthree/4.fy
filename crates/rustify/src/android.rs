@@ -1,17 +1,18 @@
 //! Fourify on Android: how Android starts it, where it keeps its files, what it leaves behind
-//! when something goes wrong, how a new version is installed, and the links other apps share
-//! with it.
+//! when something goes wrong, how a new version is installed, the links other apps share with
+//! it, and the files it picks and saves through Android.
 //!
 //! Android has no console. What Fourify says goes to logcat, and a panic or a failed start is
 //! also written to `fourify-errors.txt` in the folder of the app on the phone's storage,
 //! `Android/data/<package>/files`, which a computer sees over USB.
-use rust_glass::android::jni::objects::{JClass, JString, JValue};
-use rust_glass::android::jni::JNIEnv;
+use rust_glass::android::jni::objects::{JClass, JObject, JObjectArray, JString, JValue};
+use rust_glass::android::jni::{self, JNIEnv};
 use rust_glass::android::AndroidApp;
 use std::ffi::{c_char, c_int, CString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
 
 /// The folder on the phone's storage that a computer can read over USB.
 static OUTSIDE: OnceLock<PathBuf> = OnceLock::new();
@@ -92,19 +93,25 @@ fn keep_panics() {
     }));
 }
 
+/// A class of the app, `name` as `app.fourify.player.Updates`. They come from its class loader,
+/// not from FindClass on a thread of Rust.
+fn app_class<'a>(env: &mut JNIEnv<'a>, app: &JObject, name: &str) -> jni::errors::Result<JClass<'a>> {
+    let loader = env.call_method(app, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+    let name = env.new_string(name)?;
+    let class = env
+        .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?
+        .l()?;
+    Ok(JClass::from(class))
+}
+
 /// Opens the installer of Android for the APK at `path`, which the updater downloaded and checked
 /// (Updates.java). It asks, and ends Fourify to install the new version.
 pub fn install_apk(path: &Path) -> Result<(), String> {
     let opened = rust_glass::android::with_context(|env, app| {
-        // The classes of the app come from its class loader, not from FindClass on this thread.
-        let loader = env.call_method(app, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
-        let name = env.new_string("app.fourify.player.Updates")?;
-        let class = env
-            .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?
-            .l()?;
+        let class = app_class(env, app, "app.fourify.player.Updates")?;
         let apk = env.new_string(path.to_string_lossy())?;
         env.call_static_method(
-            &JClass::from(class),
+            &class,
             "install",
             "(Landroid/content/Context;Ljava/lang/String;)Z",
             &[JValue::Object(app), JValue::Object(&apk)],
@@ -116,6 +123,85 @@ pub fn install_apk(path: &Path) -> Result<(), String> {
     } else {
         Err(crate::i18n::tr("Android couldn’t open its installer").into())
     }
+}
+
+/// What Android's chooser is asked for, numbered as in Files.java.
+#[derive(Clone, Copy)]
+pub enum Pick {
+    Songs = 1,
+    Image = 2,
+}
+
+/// The pick that waits for the chooser: its number, and where what was picked goes.
+static PICKING: Mutex<Option<(i64, mpsc::Sender<Vec<String>>)>> = Mutex::new(None);
+static PICKS: AtomicI64 = AtomicI64::new(0);
+
+/// Opens Android's chooser over the window and waits until it closes (Files.java). What was picked
+/// comes as copies in the cache of Fourify, as the chooser gives no paths; nothing when it was
+/// closed. A pick asked for meanwhile ends this one, with nothing.
+pub fn pick(what: Pick) -> Vec<String> {
+    let id = PICKS.fetch_add(1, Ordering::Relaxed) + 1;
+    let (tx, rx) = mpsc::channel();
+    *PICKING.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, tx));
+    let opened = rust_glass::android::with_context(|env, app| {
+        let class = app_class(env, app, "app.fourify.player.Files")?;
+        env.call_static_method(&class, "pick", "(IJ)Z", &[JValue::Int(what as i32), JValue::Long(id)])?.z()
+    });
+    if opened != Some(true) {
+        let mut picking = PICKING.lock().unwrap_or_else(|e| e.into_inner());
+        if picking.as_ref().is_some_and(|(at, _)| *at == id) {
+            *picking = None;
+        }
+        return Vec::new();
+    }
+    rx.recv().unwrap_or_default()
+}
+
+/// What the chooser of the pick `id` gave, from Files.java: the paths of the copies.
+#[no_mangle]
+pub extern "system" fn Java_app_fourify_player_Files_picked<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    id: i64,
+    paths: JObjectArray<'local>,
+) {
+    // A panic is not to go on into Java.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut picked = Vec::new();
+        for i in 0..env.get_array_length(&paths).unwrap_or(0) {
+            let Ok(path) = env.get_object_array_element(&paths, i) else { break };
+            if let Ok(path) = env.get_string(&JString::from(path)) {
+                picked.push(String::from(path))
+            }
+        }
+        let mut picking = PICKING.lock().unwrap_or_else(|e| e.into_inner());
+        if picking.as_ref().is_some_and(|(at, _)| *at == id) {
+            if let Some((_, tx)) = picking.take() {
+                let _ = tx.send(picked);
+            }
+        }
+    }));
+}
+
+/// Puts the downloaded song at `path` in the Music folder of the phone, `offline::PHONE_FOLDER`,
+/// where other apps find it (Files.java). False when Android did not take it.
+pub fn save_song(path: &Path) -> bool {
+    let mime = match path.extension().and_then(|e| e.to_str()) {
+        Some("flac") => "audio/flac",
+        _ => "audio/ogg",
+    };
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    rust_glass::android::with_context(|env, app| {
+        let class = app_class(env, app, "app.fourify.player.Files")?;
+        let (file, name, mime) = (env.new_string(path.to_string_lossy())?, env.new_string(name)?, env.new_string(mime)?);
+        env.call_static_method(
+            &class,
+            "save",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+            &[JValue::Object(app), JValue::Object(&file), JValue::Object(&name), JValue::Object(&mime)],
+        )?
+        .z()
+    }) == Some(true)
 }
 
 /// What an app shared with Fourify, or a link of Spotify that Android opened it with
