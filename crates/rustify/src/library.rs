@@ -38,6 +38,18 @@ pub fn settings_mark() {
     SETTINGS_FOUND.set(SETTINGS_FOUND.get() + 1);
 }
 
+/// The page of the listener's own profile, as others see it, with who follows them and whom
+/// they follow.
+pub fn own_profile(user: &actions::UserProfile) -> Option<Route> {
+    (!user.username.is_empty()).then(|| Route::User(format!("spotify:user:{}", user.username)))
+}
+
+/// "6 followers • 5 following", as under the name on the profile page of Spotify.
+fn follow_counts(followers: u64, following: u64) -> String {
+    let following = tf("{count} following", &[("count", &format_count(following))]);
+    format!("{} • {following}", i18n::tn("{count} follower", "{count} followers", followers))
+}
+
 /// Library filters. At most four choices; none selected means everything.
 pub const KINDS: [&str; 6] = ["Playlists", "Albums", "Artists", "Podcasts", "Audiobooks", "Folders"];
 /// Height of an entry in the column: with its cover, as a line of text, and as a cover in the rail.
@@ -1380,34 +1392,32 @@ impl Desk {
             let exit = button_width(ui, tr("Sign out"), 14., 32., 118.);
             if let Some(p) = self.pages.get(&Route::Profile).cloned() {
                 if let Page::Profile(user) = p.as_ref() {
-                    self.cover(
-                        ui,
-                        sub(a, 15., 14., 66., 66.),
-                        &user.avatar,
-                        true,
-                        Icon::User,
-                    );
-                    text(
-                        ui,
-                        sub(a, 98., 14., a.width() - exit - 137., 36.),
-                        &user.display_name,
-                        22.,
-                        Weight::Bold,
-                        WHITE,
-                    );
+                    let face = sub(a, 15., 14., 66., 66.);
+                    self.cover(ui, face, &user.avatar, true, Icon::User);
+                    let wide = a.width() - exit - 137.;
                     let status = if self.v.plan.is_empty() {
                         tr("Signed in with Spotify").into()
                     } else {
                         format!("Spotify {}, {}", self.v.plan, self.v.market)
                     };
-                    text(
-                        ui,
-                        sub(a, 98., 49., a.width() - exit - 137., 25.),
-                        &status,
-                        14.,
-                        Weight::Regular,
-                        MUTED,
-                    )
+                    if let Some(me) = own_profile(user) {
+                        // The page of the profile tells who follows the listener and whom they follow.
+                        self.ensure(&me);
+                        let mut open = hit(ui, "me-face", face, tr("Open profile")).0.clicked();
+                        open |= link_text_ex(ui, "me-name", sub(a, 98., 10., wide, 32.), &user.display_name, 22., Weight::Bold, WHITE).0;
+                        text(ui, sub(a, 98., 42., wide, 21.), &status, 13.5, Weight::Regular, MUTED);
+                        let line = match self.pages.get(&me).map(AsRef::as_ref) {
+                            Some(Page::User(u)) => follow_counts(u.followers, u.following),
+                            _ => tr("Open profile").into(),
+                        };
+                        open |= link_text_ex(ui, "me-counts", sub(a, 98., 63., wide, 21.), &line, 13.5, Weight::Regular, MUTED).0;
+                        if open {
+                            self.go(me)
+                        }
+                    } else {
+                        text(ui, sub(a, 98., 14., wide, 36.), &user.display_name, 22., Weight::Bold, WHITE);
+                        text(ui, sub(a, 98., 49., wide, 25.), &status, 14., Weight::Regular, MUTED)
+                    }
                 }
             } else {
                 text(
@@ -2363,6 +2373,14 @@ fn group(ui: &mut Ui, s: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_account_card_leads_to_the_own_profile_and_counts_its_people() {
+        let user = |name: &str| actions::UserProfile { username: name.into(), ..Default::default() };
+        assert_eq!(own_profile(&user("toji")), Some(Route::User("spotify:user:toji".into())));
+        assert_eq!(own_profile(&user("")), None, "the profile is not known yet");
+        assert_eq!(follow_counts(6, 5), "6 followers • 5 following");
+        assert_eq!(follow_counts(1, 1), "1 follower • 1 following");
+    }
     #[test]
     fn library_lines_say_each_thing_once_and_hide_generated_names() {
         let line = |kind, subtitle: &str| item_line(&LibraryItem { kind, subtitle: subtitle.into(), ..Default::default() });

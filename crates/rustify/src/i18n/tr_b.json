@@ -1091,6 +1091,7 @@
  "Needs {least} songs with a known year, this has {count}": "Yılı bilinen en az {least} şarkı gerekiyor, burada {count} tane var",
  "Needs {least} songs with lyrics, this has {count}": "Sözü olan en az {least} şarkı gerekiyor, burada {count} tane var",
  "{count} song with lyrics": "Sözü olan {count} şarkı",
- "{count} songs with lyrics": "Sözü olan {count} şarkı"
+ "{count} songs with lyrics": "Sözü olan {count} şarkı",
+ "Open profile": "Profili aç"
 }
 

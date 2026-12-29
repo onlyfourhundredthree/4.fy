@@ -602,6 +602,13 @@ impl Desk {
                 self.jobs.outputs();
             }
             self.reload(Route::Profile);
+            let me = self.pages.get(&Route::Profile).and_then(|p| match p.as_ref() {
+                Page::Profile(user) => library::own_profile(user),
+                _ => None,
+            });
+            if let Some(me) = me {
+                self.reload(me)
+            }
             return;
         }
         self.serial += 1;
