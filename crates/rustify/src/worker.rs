@@ -174,6 +174,25 @@ impl Jobs {
             }
         });
     }
+    /// Once, a minute after Fourify starts: splits the plays of songs on repeat that were kept as
+    /// one play, before each turn was a play, by the lengths of the songs that Spotify tells.
+    pub fn split_long_plays(&self) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let dir = stats::folder();
+            let look = dir.clone();
+            let Ok(Some(songs)) = tokio::task::spawn_blocking(move || stats::long_songs(&look)).await else { return };
+            let tracks = rustify_core::catalog::load_tracks(&j.api, &songs).await;
+            let lengths: HashMap<String, u64> =
+                songs.iter().zip(tracks).filter(|(_, t)| t.playable && t.duration_ms > 0).map(|(uri, t)| (uri.clone(), t.duration_ms)).collect();
+            // Spotify told of none: again at the next start.
+            if lengths.is_empty() && !songs.is_empty() {
+                return;
+            }
+            let _ = tokio::task::spawn_blocking(move || stats::split_long_plays(&dir, &lengths)).await;
+        });
+    }
     /// Changes the display name of the signed-in listener.
     pub fn set_profile_name(&self, username: String, name: String) {
         let j = self.clone();

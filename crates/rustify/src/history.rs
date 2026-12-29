@@ -212,7 +212,7 @@ impl History {
 }
 
 /// `2026-12.jsonl`, and nothing else.
-fn is_month_file(p: &Path) -> bool {
+pub(crate) fn is_month_file(p: &Path) -> bool {
     let Some(n) = p.file_name().and_then(|n| n.to_str()) else { return false };
     let b = n.as_bytes();
     n.len() == 13 && n.ends_with(".jsonl") && b[4] == b'-' && b[..4].iter().chain(&b[5..7]).all(u8::is_ascii_digit)
@@ -353,6 +353,16 @@ impl Index {
         }
         Ok(n)
     }
+    /// Changes the files with `change`, which nothing writes to meanwhile. The sums are read
+    /// again when next asked for.
+    pub fn rewrite<T>(&self, change: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let _write = lock(&self.write);
+        let out = change();
+        if lock(&self.state).history.take().is_some() {
+            self.version.fetch_add(1, Ordering::AcqRel);
+        }
+        out
+    }
 }
 
 static INDEX: Index = Index::new();
@@ -403,6 +413,10 @@ pub fn record_last(dir: &Path, p: &Play) {
 /// many.
 pub fn record_new(dir: &Path, plays: &[Play], same: fn(&Play, &Play) -> bool) -> io::Result<usize> {
     INDEX.record_new(dir, plays, same)
+}
+/// Changes the files of the plays with `change`, which nothing writes to meanwhile.
+pub fn rewrite<T>(change: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    INDEX.rewrite(change)
 }/// Tells of a streak that has just grown, in a frame of the window. A hidden or minimized window
 /// gets none, and when it is shown again, the news is old and left untold.
 pub fn announce(ctx: &mut Context) {

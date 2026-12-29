@@ -167,6 +167,123 @@ pub fn keep_recent(dir: &Path, v: &serde_json::Value) -> std::io::Result<usize> 
     Ok(n)
 }
 
+/// There once the plays of songs on repeat kept as one play, before each turn was a play of its
+/// own, were split into their turns.
+const SPLIT: &str = "split-v1.done";
+/// Plays shorter than this are not looked at for turns.
+const LONG: u64 = 240_000;
+/// The most songs whose length is asked of Spotify.
+const LONG_SONGS: usize = 600;
+
+fn month_files(dir: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(dir).into_iter().flatten().filter_map(|e| Some(e.ok()?.path()));
+    let mut files: Vec<PathBuf> = entries.filter(|p| history::is_month_file(p)).collect();
+    files.sort();
+    files
+}
+
+/// The songs of Spotify that were heard for long enough at once to have been on repeat, the
+/// longest first. None once their plays were split.
+pub fn long_songs(dir: &Path) -> Option<Vec<String>> {
+    if dir.join(SPLIT).exists() {
+        return None;
+    }
+    let mut longest: HashMap<String, u64> = HashMap::new();
+    for f in month_files(dir) {
+        let Ok(text) = fs::read_to_string(&f) else { continue };
+        for p in text.lines().filter_map(|l| serde_json::from_str::<Play>(l).ok()) {
+            if p.uri.starts_with("spotify:track:") && p.ms > LONG {
+                let ms = longest.entry(p.uri).or_default();
+                *ms = (*ms).max(p.ms)
+            }
+        }
+    }
+    let mut songs: Vec<(String, u64)> = longest.into_iter().collect();
+    songs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    songs.truncate(LONG_SONGS);
+    Some(songs.into_iter().map(|(uri, _)| uri).collect())
+}
+
+/// The turns of a play of a song `length` long that went on for more than one and a half of
+/// them, a play each, and what was left after the last one when it counts. None for a play of
+/// one turn.
+fn turns(p: &Play, length: u64) -> Option<Vec<Play>> {
+    if length < 30_000 || p.ms * 2 <= length * 3 {
+        return None;
+    }
+    let (n, left) = (p.ms / length, p.ms % length);
+    let mut out: Vec<Play> = (0..n).map(|k| Play { at: p.at + k * length, ms: length, ..p.clone() }).collect();
+    if counts(left, length) {
+        out.push(Play { at: p.at + n * length, ms: left, ..p.clone() })
+    } else if let Some(last) = out.last_mut() {
+        last.ms += left
+    }
+    Some(out)
+}
+
+/// Splits the plays of songs on repeat that were kept as one play into their turns, by the
+/// `lengths` of the songs that Spotify told. A month file is kept as it was next to itself, as
+/// `.bak`, before it first changes. Returns how many plays were split.
+pub fn split_long_plays(dir: &Path, lengths: &HashMap<String, u64>) -> std::io::Result<usize> {
+    history::rewrite(|| {
+        if dir.join(SPLIT).exists() {
+            return Ok(0);
+        }
+        fs::create_dir_all(dir)?;
+        // The lines of each month file, and whether they changed.
+        let mut months: std::collections::BTreeMap<PathBuf, (Vec<String>, bool)> = std::collections::BTreeMap::new();
+        for f in month_files(dir) {
+            let lines = fs::read_to_string(&f)?.lines().map(String::from).collect();
+            months.insert(f, (lines, false));
+        }
+        let mut split = 0;
+        for f in months.keys().cloned().collect::<Vec<_>>() {
+            let lines = months.get_mut(&f).map(|m| std::mem::take(&mut m.0)).unwrap_or_default();
+            let (mut kept, mut changed) = (Vec::with_capacity(lines.len()), false);
+            for line in lines {
+                let parts = serde_json::from_str::<Play>(&line).ok().and_then(|p| turns(&p, *lengths.get(&p.uri)?));
+                let Some(parts) = parts else {
+                    kept.push(line);
+                    continue;
+                };
+                (split, changed) = (split + 1, true);
+                for t in parts {
+                    // A turn after midnight at the end of the month is of the month after.
+                    let (y, m, _) = model::civil_from_days(t.day());
+                    let to = month_file(dir, y, m);
+                    let line = serde_json::to_string(&t)?;
+                    if to == f {
+                        kept.push(line)
+                    } else {
+                        let other = months.entry(to).or_default();
+                        other.0.push(line);
+                        other.1 = true
+                    }
+                }
+            }
+            if let Some(m) = months.get_mut(&f) {
+                m.0 = kept;
+                m.1 |= changed
+            }
+        }
+        for (f, (lines, changed)) in &months {
+            if !changed {
+                continue;
+            }
+            let bak = f.with_extension("jsonl.bak");
+            if f.exists() && !bak.exists() {
+                fs::copy(f, &bak)?;
+            }
+            let part = f.with_extension("jsonl.part");
+            fs::write(&part, lines.iter().map(|l| format!("{l}\n")).collect::<String>())?;
+            fs::rename(&part, f)?;
+        }
+        fs::write(dir.join(SPLIT), b"")?;
+        KEPT.fetch_add(1, Ordering::Relaxed);
+        Ok(split)
+    })
+}
+
 struct Current {
     play: Play,
     generation: u64,
@@ -636,6 +753,8 @@ fn bar_at(span: Span, from: i64, t: i64) -> (usize, i64) {
     }
 }
 
+/// The summary of the `plays` of a span alone.
+#[cfg(test)]
 pub fn summarize(span: Span, from: i64, to: i64, plays: &[Play], before: u64) -> Summary {
     summary_of(span, from, to, plays, &[], before)
 }
@@ -1447,6 +1566,43 @@ mod tests {
         assert!(heard_then(&plays[2], &began));
         let earlier = Play { at: at(9, 40, 0), ms: 240_000, uri: "spotify:track:c".into(), ..Default::default() };
         assert!(!heard_then(&plays[2], &earlier));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_plays_of_a_song_on_repeat_are_split_into_turns() {
+        const MINUTE: u64 = 60_000;
+        let day = model::days_from_civil(2026, 11, 30);
+        // Three turns and 40 seconds of a song of four minutes, from 23:50 on the last of November.
+        let mut long = play("spotify:track:loop", &["Ada"], day, 23, 12 * MINUTE + 40_000);
+        long.at += 50 * MINUTE;
+        let parts: Vec<_> = turns(&long, 4 * MINUTE).unwrap().iter().map(|p| (p.at - long.at, p.ms)).collect();
+        assert_eq!(parts, [(0, 4 * MINUTE), (4 * MINUTE, 4 * MINUTE), (8 * MINUTE, 4 * MINUTE), (12 * MINUTE, 40_000)]);
+        let little = Play { ms: 8 * MINUTE + 20_000, ..long.clone() };
+        assert_eq!(turns(&little, 4 * MINUTE).unwrap().iter().map(|p| p.ms).collect::<Vec<_>>(), [4 * MINUTE, 4 * MINUTE + 20_000], "20 seconds left go with the last");
+        assert!(turns(&long, 9 * MINUTE).is_none(), "a turn and a little more");
+        assert!(turns(&long, 0).is_none());
+        let dir = std::env::temp_dir().join(format!("fourify-stats-{}", uuid::Uuid::new_v4()));
+        let once = play("spotify:track:once", &["Bo"], day, 10, 5 * MINUTE);
+        keep(&dir, &long).unwrap();
+        keep(&dir, &once).unwrap();
+        let november = dir.join("2026-11.jsonl");
+        fs::OpenOptions::new().append(true).open(&november).unwrap().write_all(b"{broken\n").unwrap();
+        assert_eq!(long_songs(&dir), Some(vec!["spotify:track:loop".to_string(), "spotify:track:once".to_string()]));
+        let lengths = HashMap::from([("spotify:track:loop".to_string(), 4 * MINUTE), ("spotify:track:once".to_string(), 5 * MINUTE)]);
+        assert_eq!(split_long_plays(&dir, &lengths).unwrap(), 1);
+        assert!(long_songs(&dir).is_none() && split_long_plays(&dir, &lengths).unwrap() == 0, "once");
+        // The turn after midnight is of December.
+        let mut heard: Vec<_> = plays(&dir, day, day + 1).into_iter().map(|p| (p.uri, p.ms)).collect();
+        heard.sort();
+        let turn = ("spotify:track:loop".to_string(), 4 * MINUTE);
+        assert_eq!(heard, [turn.clone(), turn.clone(), turn, ("spotify:track:once".to_string(), 5 * MINUTE)]);
+        assert_eq!(plays(&dir, day + 1, day + 2).iter().map(|p| p.ms).collect::<Vec<_>>(), [40_000]);
+        // What was there before is kept aside, and a broken line stays.
+        let before = fs::read_to_string(dir.join("2026-11.jsonl.bak")).unwrap();
+        assert!(before.contains(&format!("\"ms\":{}", long.ms)) && before.contains("{broken"));
+        assert!(fs::read_to_string(&november).unwrap().contains("{broken"));
+        assert!(!dir.join("2026-12.jsonl.bak").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
