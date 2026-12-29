@@ -1036,6 +1036,11 @@ pub struct View {
     pub prev_page: Option<Arc<Page>>,
     pub artist_modal: Option<ArtistModal>,
     pub artist_years: HashMap<String, Option<u32>>,
+    /// All the songs of an artist, to play on after their popular ones, for this run of the app.
+    pub artist_songs: HashMap<String, Arc<Vec<Track>>>,
+    /// The play of an artist that waits for all their songs, by its `radio_seq`, and the songs it
+    /// has already, by [`rustify_core::catalog::song_key`].
+    pub artist_wait: Option<(u64, HashSet<String>)>,
     pub bar_old: Option<Track>,
     /// The format label of the song sliding out in the player bar.
     pub bar_old_format: String,

@@ -1558,6 +1558,11 @@ impl Desk {
         tray::status(&tip, a.is_playing());
     }
     pub fn start(&mut self, label: &str, uri: &str, ts: &[Track], idx: usize) {
+        self.start_list(label, uri, ts, idx, true)
+    }
+    /// Plays `ts` from `idx` on, as the context `uri`. The popular songs of an artist go on with
+    /// all their others when `whole` is true; the radio of an artist is no list of their songs.
+    fn start_list(&mut self, label: &str, uri: &str, ts: &[Track], idx: usize, whole: bool) {
         if ts.is_empty() {
             return;
         }
@@ -1587,7 +1592,26 @@ impl Desk {
         // By place, not by song: a list may have the same one twice.
         let start = ts.iter().take(idx).filter(|t| !self.track_blocked(t)).count().min(tracks.len() - 1);
         self.player
-            .play_context(label.into(), uri.into(), tracks, start)
+            .play_context(label.into(), uri.into(), tracks, start);
+        self.v.artist_wait = None;
+        // An artist's popular songs go on with all their others.
+        if whole && uri.starts_with("spotify:artist:") {
+            let popular = ts.iter().map(|t| rustify_core::catalog::song_key(&t.title)).collect();
+            match self.v.artist_songs.get(uri).cloned() {
+                Some(all) => self.play_on_with(uri, &all, &popular),
+                None => {
+                    self.v.artist_wait = Some((self.v.radio_seq, popular));
+                    self.jobs.artist_songs(uri.into(), self.v.radio_seq)
+                }
+            }
+        }
+    }
+    /// Plays on after the popular songs of the artist `uri` with all their others.
+    fn play_on_with(&self, uri: &str, all: &[Track], popular: &HashSet<String>) {
+        let rest: Vec<Track> = all.iter().filter(|t| !popular.contains(&rustify_core::catalog::song_key(&t.title)) && !self.track_blocked(t)).cloned().collect();
+        if !rest.is_empty() {
+            self.player.send(PlayerCommand::ExtendContext { uri: uri.into(), tracks: rest })
+        }
     }
     pub fn single(&mut self, t: &Track) {
         if self.track_blocked(t) {
@@ -2118,7 +2142,7 @@ impl Desk {
                                 tr("No playable tracks for this radio."),
                             );
                         } else {
-                            self.start(&label, &context, &tracks, 0);
+                            self.start_list(&label, &context, &tracks, 0, false);
                         }
                     }
                     Err(msg) => ctx.toast(Some(Icon::Warning), msg),
@@ -2269,6 +2293,21 @@ impl Desk {
                         Err(()) => ctx.toast(Some(Icon::Warning), tr("Couldn’t make a Blend invite. Try again.")),
                     }
                     ctx.request_repaint();
+                }
+                Event::ArtistSongs(uri, request, songs) => {
+                    let all = Arc::new(songs);
+                    if !all.is_empty() {
+                        if self.v.artist_songs.len() >= 20 {
+                            self.v.artist_songs.clear()
+                        }
+                        self.v.artist_songs.insert(uri.clone(), all.clone());
+                    }
+                    // Only for the play that asked, if nothing else was played since.
+                    if self.v.artist_wait.as_ref().is_some_and(|(seq, _)| *seq == request && request == self.v.radio_seq) {
+                        if let Some((_, popular)) = self.v.artist_wait.take() {
+                            self.play_on_with(&uri, &all, &popular)
+                        }
+                    }
                 }
                 Event::ProfileSaved(username, name, result) => {
                     match result {

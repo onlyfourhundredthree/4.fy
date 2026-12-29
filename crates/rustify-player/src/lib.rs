@@ -266,6 +266,9 @@ pub enum PlayerCommand {
     /// Moves a track within the user queue, context order or autoplay tail.
     MoveUpcoming { from: usize, to: usize },
     AppendDj { revision: u64, tracks: Vec<Track> },
+    /// Plays on after the context `uri` with these songs, each once, if it is still the one
+    /// playing: an artist's songs after their popular ones.
+    ExtendContext { uri: String, tracks: Vec<Track> },
     SkipDjSpeech(bool),
     Stop,
     /// Replaces the context/volume without starting playback (used for restore).
@@ -2313,6 +2316,12 @@ impl Engine {
                     && !self.state.audio_loading && self.state.duration_ms > 0
                     && self.state.position_ms >= self.state.duration_ms {
                     return self.apply_meta_command(PlayerCommand::Next);
+                }
+            }
+            PlayerCommand::ExtendContext { uri, tracks } => {
+                if self.queue.context_uri == uri && !uri.is_empty() && self.queue.extend_context(tracks) > 0 {
+                    self.sync_queue_state();
+                    self.publish();
                 }
             }
             PlayerCommand::ToggleShuffle | PlayerCommand::SetShuffle(_)

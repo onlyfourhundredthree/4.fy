@@ -2320,6 +2320,118 @@ pub async fn load_artist_first_year(
     min_year(v.pointer("/data/artistUnion/discography/all").unwrap_or(&v))
 }
 
+/// Releases of an artist read for their songs, at most: an artist with more has the newest read.
+const ARTIST_RELEASES: usize = 150;
+/// Songs of an artist to play on after the popular ones, at most.
+const ARTIST_SONGS: usize = 2000;
+
+/// Every song of an artist, each once, to play on after the popular ones: their releases from the
+/// newest, albums, singles and EPs and compilations, with only the songs the artist is on. A
+/// release that does not load is left out.
+pub async fn load_artist_songs(api: &ApiClient, uri: &str) -> Result<Vec<Track>, SpotifyError> {
+    let pf = Pathfinder::new(api.clone());
+    // When each release came out, and its uri.
+    let mut releases: Vec<(String, String)> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut offset = 0u64;
+    loop {
+        let v = pf.artist_discography_all(uri, offset, 20).await?;
+        let all = v.pointer("/data/artistUnion/discography/all").unwrap_or(&Value::Null);
+        let items = all.get("items").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        if items.is_empty() {
+            if offset == 0 {
+                crate::pathfinder::ensure_no_errors(&v)?;
+            }
+            break;
+        }
+        for rel in items.iter().filter_map(|it| it.pointer("/releases/items")?.as_array()).flatten() {
+            let Some(album) = rel.get("uri").and_then(Value::as_str).filter(|u| u.starts_with("spotify:album:")) else {
+                continue;
+            };
+            if seen.insert(album.to_owned()) {
+                let day = rel.pointer("/date/isoString").and_then(Value::as_str).unwrap_or_default();
+                releases.push((day.to_owned(), album.to_owned()))
+            }
+        }
+        offset += items.len() as u64;
+        let total = all.get("totalCount").and_then(Value::as_u64).unwrap_or(0);
+        if offset >= total || releases.len() >= ARTIST_RELEASES {
+            break;
+        }
+    }
+    releases.sort_by(|a, b| b.0.cmp(&a.0));
+    releases.truncate(ARTIST_RELEASES);
+    let mut albums: Vec<Vec<Track>> = Vec::with_capacity(releases.len());
+    for chunk in releases.chunks(8) {
+        let handles: Vec<_> = chunk
+            .iter()
+            .map(|(_, album)| {
+                let (api, album) = (api.clone(), album.clone());
+                tokio::spawn(async move { load_album(&Pathfinder::new(api), &album).await.map(|a| a.tracks).unwrap_or_default() })
+            })
+            .collect();
+        for h in handles {
+            albums.push(h.await.unwrap_or_default())
+        }
+    }
+    Ok(pick_songs(uri, &albums))
+}
+
+/// The songs of an artist in their releases, newest first, each once. Of a song in more than one
+/// release, as on its single and its album, remastered or live, the one that came out first
+/// stands for it.
+fn pick_songs(artist: &str, albums: &[Vec<Track>]) -> Vec<Track> {
+    let theirs = |t: &Track| t.is_playable() && !t.uri.is_empty() && (t.artists.is_empty() || t.artists.iter().any(|a| a.uri == artist));
+    let mut songs = HashSet::new();
+    let mut kept = HashSet::new();
+    for (i, album) in albums.iter().enumerate().rev() {
+        for (j, t) in album.iter().enumerate() {
+            if theirs(t) && songs.insert(song_key(&t.title)) {
+                kept.insert((i, j));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (i, album) in albums.iter().enumerate() {
+        out.extend(album.iter().enumerate().filter(|(j, _)| kept.contains(&(i, *j))).map(|(_, t)| t.clone()))
+    }
+    out.truncate(ARTIST_SONGS);
+    out
+}
+
+/// A song's name without what tells its versions apart: "Song - Remastered 2021", "Song (Live)"
+/// and "Song (feat. Someone)" are all "song". "Song (Part 2)" stays a song of its own.
+pub fn song_key(title: &str) -> String {
+    // Words that begin so, and words that are so.
+    const BEGIN: [&str; 21] = [
+        "remaster", "version", "edit", "remix", "mix", "acoustic", "instrumental", "rehearsal", "outtake", "alternate", "anniversary", "recorded",
+        "unplugged", "deluxe", "session", "stereo", "feat", "versiyon", "akustik", "remiks", "kayıt",
+    ];
+    const WHOLE: [&str; 14] = ["live", "demo", "demos", "mono", "bonus", "radio", "single", "take", "takes", "rough", "ft", "with", "canlı", "orchestral"];
+    let names_a_version = |part: &str| {
+        part.split(|c: char| !c.is_alphanumeric()).any(|w| {
+            let w = w.to_lowercase();
+            !w.is_empty() && (BEGIN.iter().any(|v| w.starts_with(v)) || WHOLE.contains(&w.as_str()))
+        })
+    };
+    let mut name = title.trim();
+    loop {
+        // The last part in brackets, or after a dash.
+        let part = if let Some(open) = name.strip_suffix(')').and_then(|n| n.rfind(" (")) {
+            Some((open, &name[open + 2..name.len() - 1]))
+        } else if let Some(open) = name.strip_suffix(']').and_then(|n| n.rfind(" [")) {
+            Some((open, &name[open + 2..name.len() - 1]))
+        } else {
+            name.rfind(" - ").map(|dash| (dash, &name[dash + 3..]))
+        };
+        match part {
+            Some((at, part)) if at > 0 && names_a_version(part) => name = name[..at].trim_end(),
+            _ => break,
+        }
+    }
+    name.to_lowercase()
+}
+
 async fn fetch_tracks_concurrent(api: &ApiClient, uris: &[String]) -> Vec<Track> {
     let mut tracks: Vec<Option<Track>> = Vec::with_capacity(uris.len());
     for chunk in uris.chunks(12) {
@@ -4035,6 +4147,46 @@ mod tests {
             s.art.pick(640).as_deref(),
             Some("https://misc.scdn.co/liked-songs/liked-songs-640.png")
         );
+    }
+
+    #[test]
+    fn versions_of_a_song_are_the_same_song() {
+        for (title, key) in [
+            ("Enter Sandman", "enter sandman"),
+            ("Enter Sandman - Remastered 2021", "enter sandman"),
+            ("Enter Sandman (Live at Wembley Stadium, London, England - June 5th, 1992)", "enter sandman"),
+            ("Enter Sandman (Remastered) [Live]", "enter sandman"),
+            ("Song (feat. Someone)", "song"),
+            ("Song - Radio Edit", "song"),
+            ("Şarkı (Akustik)", "şarkı"),
+            ("Song (Part 2)", "song (part 2)"),
+            ("The Unforgiven II", "the unforgiven ii"),
+            ("(Anesthesia) - Pulling Teeth", "(anesthesia) - pulling teeth"),
+            ("Alive (Stayin' Alive)", "alive (stayin' alive)"),
+        ] {
+            assert_eq!(song_key(title), key, "{title}");
+        }
+    }
+
+    #[test]
+    fn an_artist_plays_each_of_their_songs_once() {
+        let artist = "spotify:artist:a";
+        let song = |uri: &str, title: &str, by: &str| Track {
+            uri: format!("spotify:track:{uri}"),
+            title: title.into(),
+            artists: vec![ArtistRef { uri: by.into(), name: String::new() }],
+            playable: true,
+            ..Default::default()
+        };
+        // Newest first: a box of the old album, a single, the old album itself, and covers by others.
+        let albums = vec![
+            vec![song("box1", "One - Remastered", artist), song("box2", "One (Live)", artist), song("box3", "Lost Demo", artist)],
+            vec![song("new", "New Song", artist), song("new2", "New Song (feat. Bo)", artist)],
+            vec![song("one", "One", artist), song("two", "Two", artist), Track { playable: false, ..song("gone", "Gone", artist) }],
+            vec![song("cover", "One", "spotify:artist:someone-else")],
+        ];
+        let uris: Vec<String> = pick_songs(artist, &albums).into_iter().map(|t| t.uri).collect();
+        assert_eq!(uris, ["spotify:track:box3", "spotify:track:new", "spotify:track:one", "spotify:track:two"]);
     }
 
     #[test]

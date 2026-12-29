@@ -71,6 +71,9 @@ pub enum Event {
     BlendJoined(String, Result<String, ()>),
     /// The link of a new invitation to a Blend of one's own.
     BlendMade(Result<String, ()>),
+    /// All the songs of this artist, for the play of this `radio_seq`. Empty when they did not
+    /// come.
+    ArtistSongs(String, u64, Vec<Track>),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -133,6 +136,18 @@ impl Jobs {
                 _ => Err(()),
             };
             j.send(Event::BlendMade(res));
+        });
+    }
+    /// Reads all the songs of the artist `uri`, for the play of this `request`.
+    pub fn artist_songs(&self, uri: String, request: u64) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let asked = rustify_core::catalog::load_artist_songs(&j.api, &uri);
+            let songs = match tokio::time::timeout(Duration::from_secs(90), asked).await {
+                Ok(Ok(songs)) => songs,
+                _ => Vec::new(),
+            };
+            j.send(Event::ArtistSongs(uri, request, songs));
         });
     }
     /// Changes the display name of the signed-in listener.
