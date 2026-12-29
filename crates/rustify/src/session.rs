@@ -891,6 +891,24 @@ impl Desk {
             self.mark_played()
         }
     }
+    /// Reads the library again now and then, as nothing tells the window what changed on another
+    /// device: a Blend made on the phone, a playlist followed in the desktop app.
+    fn freshen_library(&mut self, ctx: &Context) {
+        let focused = ctx.input.focused;
+        let back = focused && !self.v.had_focus;
+        self.v.had_focus = focused;
+        let lists: Vec<Route> = self.pages.keys().filter(|r| matches!(r, Route::Library(_))).cloned().collect();
+        if lists.is_empty() || lists.iter().any(|r| self.loading.contains_key(r)) {
+            return;
+        }
+        let read = *self.v.library_read.get_or_insert_with(std::time::Instant::now);
+        if library_stale(read.elapsed(), back) {
+            self.v.library_read = Some(std::time::Instant::now());
+            for r in lists {
+                self.reload(r)
+            }
+        }
+    }
     /// Spotify may not know yet what has just played, so every load of the library is told again.
     fn mark_played(&mut self) {
         let Some(page) = self.pages.get_mut(&Route::library()).filter(|_| !self.v.library_played.is_empty()) else { return };
@@ -1824,6 +1842,7 @@ impl Desk {
         self.audio = display;
         self.quiz_tick(ctx);
         self.touch_library();
+        self.freshen_library(ctx);
         self.feed_release_watch();
         self.remember_played();
         self.dj_tick(ctx);
@@ -1886,6 +1905,9 @@ impl Desk {
                         continue;
                     }
                     self.loading.remove(&r);
+                    if r == Route::library() {
+                        self.v.library_read = Some(std::time::Instant::now())
+                    }
                     match result {
                         Ok(p) => {
                             if r == self.route && self.pages.contains_key(&r) && matches!(r, Route::Home(_)) {
@@ -2281,9 +2303,31 @@ fn presence_stale(last: Option<&(String, i64, u64)>, uri: &str, stamp: i64, dura
     !last.is_some_and(|(u, s, d)| u == uri && (s - stamp).abs() < 1100 && *d == duration)
 }
 
+/// How long the library may go unread while the window is in use.
+const LIBRARY_FRESH: Duration = Duration::from_secs(10 * 60);
+/// Back in the window, the library is read again once it is older than this.
+const LIBRARY_BACK: Duration = Duration::from_secs(60);
+
+/// Whether the library is old enough to be read again: ten minutes on, or a minute on when the
+/// window has just got the keyboard back, as from the phone where a Blend was made.
+fn library_stale(age: Duration, back: bool) -> bool {
+    age >= LIBRARY_FRESH || back && age >= LIBRARY_BACK
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{iso, merge_search_history, presence_stale, restore_for_account, same_folder, seek_target, RecentItem};
+    use super::{iso, library_stale, merge_search_history, presence_stale, restore_for_account, same_folder, seek_target, RecentItem};
+    use std::time::Duration;
+
+    #[test]
+    fn a_library_is_read_again_after_ten_minutes_or_back_in_the_window_after_one() {
+        let min = |m: u64| Duration::from_secs(m * 60);
+        assert!(!library_stale(min(0), false));
+        assert!(!library_stale(min(9), false), "still fresh");
+        assert!(library_stale(min(10), false), "ten minutes on");
+        assert!(!library_stale(Duration::from_secs(30), true), "just read, back in the window");
+        assert!(library_stale(min(1), true), "back in the window a minute on");
+    }
 
     #[test]
     fn discord_hears_of_a_length_learnt_later() {

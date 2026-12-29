@@ -833,6 +833,11 @@ pub struct View {
     pub library_plays: HashMap<Route, HashMap<String, String>>,
     pub library_last: String,
     pub library_played: HashMap<String, String>,
+    /// When the library was last read. What changed on another device, a Blend made on the phone
+    /// say, comes in with the next read.
+    pub library_read: Option<std::time::Instant>,
+    /// The window had the keyboard in the frame before.
+    pub had_focus: bool,
     /// The library shows covers only.
     pub rail: bool,
     /// The window is narrow enough to fold the library by itself, and the listener opened it.
