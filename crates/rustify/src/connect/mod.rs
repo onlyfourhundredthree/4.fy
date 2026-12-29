@@ -1113,6 +1113,10 @@ impl Receiver {
     pub fn snapshot(&self) -> ConnectState {
         self.state.borrow().clone()
     }
+    /// What Connect knows, for one that looks at it away from the window.
+    pub fn watcher(&self) -> watch::Receiver<ConnectState> {
+        self.state.clone()
+    }
     pub fn changed(&mut self) -> Option<ConnectState> {
         if self.seen && !self.state.has_changed().unwrap_or(false) {
             return None;

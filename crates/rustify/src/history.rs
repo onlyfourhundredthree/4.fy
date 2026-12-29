@@ -335,14 +335,15 @@ impl Index {
         Ok(h.new_streak(p.day()))
     }
     /// Keeps the plays that are not in the files yet, and adds them: those heard elsewhere, or
-    /// lost when Fourify could not close. Returns how many were kept.
-    pub fn record_new(&self, dir: &Path, plays: &[Play]) -> io::Result<usize> {
+    /// lost when Fourify could not close. A play is kept when `same` tells it is of none kept
+    /// before. Returns how many were kept.
+    pub fn record_new(&self, dir: &Path, plays: &[Play], same: fn(&Play, &Play) -> bool) -> io::Result<usize> {
         let _write = lock(&self.write);
         let (Some(first), Some(last)) = (plays.iter().map(Play::day).min(), plays.iter().map(Play::day).max()) else { return Ok(0) };
         // Of those kept before, not of each other: a song on repeat is a play each time.
         let kept = stats::plays(dir, first - 1, last + 2);
         let mut n = 0;
-        for p in plays.iter().filter(|p| !kept.iter().any(|q| stats::same_play(p, q))) {
+        for p in plays.iter().filter(|p| !kept.iter().any(|q| same(p, q))) {
             stats::keep(dir, p)?;
             n += 1;
             if let Some(h) = &mut lock(&self.state).history {
@@ -398,9 +399,10 @@ pub fn record(dir: &Path, p: &Play) {
 pub fn record_last(dir: &Path, p: &Play) {
     let _ = INDEX.record(dir, p, false);
 }
-/// Keeps the plays that are not kept yet, without telling of a streak. Returns how many.
-pub fn record_new(dir: &Path, plays: &[Play]) -> usize {
-    INDEX.record_new(dir, plays).unwrap_or(0)
+/// Keeps the plays that are not kept yet, by `same`, without telling of a streak. Returns how
+/// many.
+pub fn record_new(dir: &Path, plays: &[Play], same: fn(&Play, &Play) -> bool) -> io::Result<usize> {
+    INDEX.record_new(dir, plays, same)
 }/// Tells of a streak that has just grown, in a frame of the window. A hidden or minimized window
 /// gets none, and when it is shown again, the news is old and left untold.
 pub fn announce(ctx: &mut Context) {

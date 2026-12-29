@@ -89,7 +89,7 @@ fn remote_image_url(raw: &str) -> Option<String> {
     None
 }
 
-fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Track {
+pub(crate) fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Track {
     let meta = &rt.metadata;
     let pick = |keys: &[&str]| {
         keys.iter()
@@ -378,7 +378,8 @@ impl Desk {
             d.save();
         }
         if !cfg!(test) {
-            stats::watch(d.player.clone());
+            stats::watch(d.player.clone(), Some(d.connect.watcher()));
+            d.jobs.recent_plays();
             crate::lastfm::start();
             d.jobs.dj_access();
             // YouTube Music is always on, so its first song, or a Jam's, need not wait for yt-dlp.

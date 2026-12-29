@@ -150,6 +150,30 @@ impl Jobs {
             j.send(Event::ArtistSongs(uri, request, songs));
         });
     }
+    /// Asks Spotify every half an hour while Fourify runs, the first time a little after it
+    /// starts, what was heard last on the other devices of the listener, for the stats. The ask
+    /// of a new sign-in takes the place of the one before.
+    pub fn recent_plays(&self) {
+        static ASKER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let me = ASKER.fetch_add(1, Ordering::Relaxed) + 1;
+        let j = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            while ASKER.load(Ordering::Relaxed) == me {
+                match tokio::time::timeout(Duration::from_secs(30), j.api.get_json(stats::RECENT)).await {
+                    Ok(Ok(v)) => {
+                        stats::set_recent_denied(false);
+                        // The files are read and written away from the runtime.
+                        let _ = tokio::task::spawn_blocking(move || stats::keep_recent(&stats::folder(), &v)).await;
+                    }
+                    // A sign-in from before Fourify asked for them.
+                    Ok(Err(SpotifyError::Status { status: 401 | 403, .. })) => stats::set_recent_denied(true),
+                    _ => {}
+                }
+                tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+            }
+        });
+    }
     /// Changes the display name of the signed-in listener.
     pub fn set_profile_name(&self, username: String, name: String) {
         let j = self.clone();

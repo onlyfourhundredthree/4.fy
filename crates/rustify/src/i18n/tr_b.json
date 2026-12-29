@@ -895,7 +895,7 @@
  "{percent} less than the period before": "Bir önceki döneme göre {percent} daha az",
  "{count} play": "{count} dinlenme",
  "{count} plays": "{count} dinlenme",
- "Fourify counts what this computer plays from Spotify, YouTube Music and your files, once a song has played for 30 seconds. These stats stay on this computer.": "Fourify, bu bilgisayarda Spotify'dan, YouTube Music'ten ve kendi dosyalarınızdan çalınan şarkıları en az 30 saniye çaldıktan sonra sayar. Bu istatistikler bu bilgisayarda kalır.",
+ "Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. These stats stay on this computer.": "Fourify, Spotify'dan, YouTube Music'ten ve kendi dosyalarınızdan çaldığınız şarkıları en az 30 saniye çaldıktan sonra sayar; diğer cihazlarınızda Spotify'da çalınanları da sayar. Bu istatistikler bu bilgisayarda kalır.",
  "January|month": "Ocak",
  "February|month": "Şubat",
  "March|month": "Mart",
@@ -1125,6 +1125,7 @@
  "Couldn’t make a Blend invite. Try again.": "Blend daveti oluşturulamadı. Tekrar deneyin.",
  "On tour": "Turnede",
  "Show all upcoming concerts ({count})": "Yaklaşan tüm konserleri göster ({count})",
- "Top albums": "En çok dinlenen albümler"
+ "Top albums": "En çok dinlenen albümler",
+ "To count what your other devices play while Fourify is closed, sign out and sign in again.": "Fourify kapalıyken diğer cihazlarınızda çalınanların da sayılması için çıkış yapıp yeniden giriş yapın."
 }
 

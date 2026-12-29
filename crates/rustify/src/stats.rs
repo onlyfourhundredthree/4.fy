@@ -56,6 +56,10 @@ pub struct Play {
     /// The address of a cover.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub art: String,
+    /// The phone, speaker or other computer it played on, by its name, or `Spotify` when Spotify
+    /// told of it later. None for this computer.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device: String,
     /// How long the song is, in milliseconds, for Last.fm. Not kept.
     #[serde(skip)]
     pub length: u64,
@@ -82,13 +86,85 @@ pub fn counts(heard: u64, length: u64) -> bool {
 /// Whether two plays kept in two ways are the same one: of the same song, and at the same time.
 /// Two turns of a song on repeat are not.
 pub(crate) fn same_play(a: &Play, b: &Play) -> bool {
-    let first = |p: &Play| p.artists.first().map(|a| a.name.to_lowercase());
-    let song = a.uri == b.uri || !a.title.is_empty() && a.title.to_lowercase() == b.title.to_lowercase() && first(a) == first(b);
     let (a0, a1, b0, b1) = (a.at as i64, (a.at + a.ms) as i64, b.at as i64, (b.at + b.ms) as i64);
     // Their clocks may be a little apart, but less than half of the song.
     let near = (a.ms.min(b.ms) as i64 / 2).min(60_000);
     let overlap = a1.min(b1) - a0.max(b0);
-    song && ((a0 - b0).abs() <= near || (a1 - b1).abs() <= near || overlap * 2 >= a.ms.min(b.ms) as i64)
+    same_song(a, b) && ((a0 - b0).abs() <= near || (a1 - b1).abs() <= near || overlap * 2 >= a.ms.min(b.ms) as i64)
+}
+/// Whether two plays are of the same song, which may have two addresses on Spotify.
+fn same_song(a: &Play, b: &Play) -> bool {
+    let first = |p: &Play| p.artists.first().map(|a| a.name.to_lowercase());
+    a.uri == b.uri || !a.title.is_empty() && a.title.to_lowercase() == b.title.to_lowercase() && first(a) == first(b)
+}
+
+/// What Spotify tells of the songs heard last on any device of the listener.
+pub const RECENT: &str = "https://api.spotify.com/v1/me/player/recently-played?limit=50";
+/// Spotify does not tell Fourify of them: its sign-in is older than the ask for them.
+static RECENT_DENIED: AtomicBool = AtomicBool::new(false);
+pub fn set_recent_denied(denied: bool) {
+    RECENT_DENIED.store(denied, Ordering::Relaxed)
+}
+
+/// `ms` since 1970 of a time the way Spotify writes it, as `2026-12-29T10:15:30.123Z`.
+fn parse_time(s: &str) -> Option<u64> {
+    let (date, time) = s.split_once('T')?;
+    let mut d = date.split('-').map(|n| n.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let time = time.strip_suffix('Z')?;
+    let (hms, part) = time.split_once('.').unwrap_or((time, ""));
+    let mut t = hms.split(':').map(|n| n.parse::<i64>().ok());
+    let (h, min, sec) = (t.next()??, t.next()??, t.next()??);
+    let ms = format!("{part:0<3}").get(..3)?.parse::<i64>().ok()?;
+    u64::try_from((model::days_from_civil(y, m, day) * 86_400 + h * 3600 + min * 60 + sec) * 1000 + ms).ok()
+}
+
+/// The songs Spotify tells were heard last, as plays from the oldest, of those that ended after
+/// `after`. Spotify tells when each ended: it began its length before that, or when the one
+/// before it ended.
+fn recent_plays(v: &serde_json::Value, after: u64, tz: i32) -> Vec<Play> {
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    let mut items: Vec<(u64, &serde_json::Value)> =
+        v["items"].as_array().into_iter().flatten().filter_map(|i| Some((parse_time(i["played_at"].as_str()?)?, &i["track"]))).collect();
+    items.sort_by_key(|(end, _)| *end);
+    let mut before = 0;
+    let mut out = Vec::new();
+    for (end, t) in items {
+        let length = t["duration_ms"].as_u64().unwrap_or(0);
+        let at = end.saturating_sub(length).max(before).min(end);
+        before = end;
+        let uri = text(&t["uri"]);
+        if end <= after || uri.is_empty() || at == end {
+            continue;
+        }
+        let artists = t["artists"].as_array().into_iter().flatten().map(|a| ArtistRef { uri: text(&a["uri"]), name: text(&a["name"]) }).collect();
+        let album = Some(AlbumRef { uri: text(&t["album"]["uri"]), name: text(&t["album"]["name"]) }).filter(|a| !a.name.is_empty());
+        let images = t["album"]["images"].as_array().into_iter().flatten();
+        let sources = images.map(|i| ImageSource { url: text(&i["url"]), width: i["width"].as_u64().map(|w| w as u32), height: i["height"].as_u64().map(|h| h as u32) });
+        let art = web_cover(&ImageSet { sources: sources.filter(|s| !s.url.is_empty()).collect() });
+        out.push(Play { at, ms: end - at, tz, uri, title: text(&t["name"]), artists, album, art, device: "Spotify".into(), length });
+    }
+    out
+}
+
+/// Whether a song Spotify told was heard last is `kept` already. That time may be when it began
+/// as well as when it ended: it is the same song, heard within its length of that time.
+fn heard_then(told: &Play, kept: &Play) -> bool {
+    let (len, end) = (told.length.max(told.ms) as i64, (told.at + told.ms) as i64);
+    let (k0, k1) = (kept.at as i64, (kept.at + kept.ms) as i64);
+    same_song(told, kept) && k0 < end + len + 60_000 && k1 > end - 2 * len - 60_000
+}
+
+/// Keeps the songs Spotify tells were heard last that are not kept yet: those of the other
+/// devices of the listener while Fourify was closed. Returns how many.
+pub fn keep_recent(dir: &Path, v: &serde_json::Value) -> std::io::Result<usize> {
+    let file = dir.join("recent.json");
+    let after = fs::read(&file).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v["after"].as_u64()).unwrap_or(0);
+    let plays = recent_plays(v, after, utc_offset());
+    let Some(last) = plays.iter().map(|p| p.at + p.ms).max() else { return Ok(0) };
+    let n = history::record_new(dir, &plays, heard_then)?;
+    fs::write(&file, serde_json::to_vec(&serde_json::json!({ "after": last }))?)?;
+    Ok(n)
 }
 
 struct Current {
@@ -117,10 +193,12 @@ impl Current {
 /// Follows the player from look to look, and tells when a play is over.
 pub struct Tracker {
     current: Option<Current>,
+    /// The device a play that begins is heard on, when it is not this computer.
+    device: String,
 }
 impl Tracker {
     pub const fn new() -> Self {
-        Self { current: None }
+        Self { current: None, device: String::new() }
     }
     /// What the player does at `now`, which is `wall` on the clock. Returns the play that has just
     /// ended, when it counts.
@@ -153,6 +231,7 @@ impl Tracker {
                     artists: t.artists.clone(),
                     album: t.album.clone(),
                     art: web_cover(&t.art),
+                    device: self.device.clone(),
                     length: 0,
                 },
                 generation: s.playback_generation,
@@ -199,7 +278,7 @@ fn recover(dir: &Path) {
     let file = going_file(dir);
     let Ok(bytes) = fs::read(&file) else { return };
     if let Some(p) = serde_json::from_slice::<Play>(&bytes).ok().filter(|p| p.ms > 0 && !p.uri.is_empty()) {
-        history::record_new(dir, &[p]);
+        let _ = history::record_new(dir, &[p], same_play);
     }
     let _ = fs::remove_file(file);
 }
@@ -243,6 +322,8 @@ fn cover(url: &str) -> ImageSet {
 }
 
 static NOW: Mutex<Tracker> = Mutex::new(Tracker::new());
+/// What plays on a phone, a speaker or another computer, as Connect tells it.
+static ELSEWHERE: Mutex<Tracker> = Mutex::new(Tracker::new());
 /// Grows with every play kept, so that a summary on screen knows that it is old.
 static KEPT: AtomicU64 = AtomicU64::new(0);
 /// The one [`watch`] that looks at the player.
@@ -250,6 +331,42 @@ static WATCHER: AtomicU64 = AtomicU64::new(0);
 
 fn tracker() -> std::sync::MutexGuard<'static, Tracker> {
     NOW.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn elsewhere() -> std::sync::MutexGuard<'static, Tracker> {
+    ELSEWHERE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What another device of the listener plays, as the player of this computer would tell it, and
+/// the name of that device: nothing while this computer plays, or nothing plays. None while
+/// Connect has not told, which leaves a play going on as it is.
+fn heard_elsewhere(c: &connect::ConnectState, wall: u64) -> Option<(PlayerState, String)> {
+    let cluster = c.cluster.as_ref().filter(|_| c.enabled && c.connected)?;
+    let mut s = PlayerState::default();
+    if !cluster.active_is_remote(&c.local_id) {
+        return Some((s, String::new()));
+    }
+    let p = &cluster.player;
+    let t = &p.track;
+    let song = ["spotify:track:", "spotify:episode:"].iter().any(|k| t.uri.starts_with(k));
+    // A song of no name yet is not known, and an ad is no song.
+    let named = ["title", "name", "track_name"].iter().any(|k| t.metadata.get(*k).is_some_and(|v| !v.is_empty()));
+    if song && named {
+        let length = p.duration_ms.max(0) as u64;
+        let track = session::remote_track_fallback(t, length);
+        // A device gone without a word stays playing in what Connect knows: not for long past the
+        // end of its song.
+        let at = p.position_ms + (wall as i64 - p.timestamp_ms).max(0);
+        let gone = length > 0 && at >= length as i64 + 30_000;
+        s.playing = p.is_active_playing() && !p.is_buffering && !gone;
+        s.duration_ms = track.duration_ms.max(length);
+        // Each time a song begins, on repeat too, it has a new playback.
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&p.playback_id, &mut h);
+        s.playback_generation = std::hash::Hasher::finish(&h);
+        s.now_playing = Some(track);
+    }
+    let device = cluster.active().map(|d| d.name.clone()).unwrap_or_default();
+    Some((s, device))
 }
 pub(crate) fn folder() -> PathBuf {
     // Tests neither read nor add to what this computer heard.
@@ -264,7 +381,10 @@ pub(crate) fn folder() -> PathBuf {
 ///
 /// On a thread of its own: a task that blocks the runtime the app shares would stop the count,
 /// as it once stopped Connect.
-pub fn watch(player: Player) {
+///
+/// With `connect`, what the other devices of the listener play while Fourify runs is counted too:
+/// a phone, a speaker or another computer.
+pub fn watch(player: Player, connect: Option<tokio::sync::watch::Receiver<connect::ConnectState>>) {
     static RECOVERED: AtomicBool = AtomicBool::new(false);
     let me = WATCHER.fetch_add(1, Ordering::Relaxed) + 1;
     let _ = std::thread::Builder::new().name("Stats".into()).spawn(move || {
@@ -277,10 +397,10 @@ pub fn watch(player: Player) {
         while WATCHER.load(Ordering::Relaxed) == me {
             std::thread::sleep(Duration::from_secs(1));
             let s = player.snapshot();
-            let now = Instant::now();
+            let (now, wall) = (Instant::now(), session::now_ms());
             let (ended, going) = {
                 let mut t = tracker();
-                let ended = t.observe(&s, now, session::now_ms(), utc_offset);
+                let ended = t.observe(&s, now, wall, utc_offset);
                 (ended, t.going())
             };
             if let Some(p) = ended {
@@ -289,6 +409,18 @@ pub fn watch(player: Player) {
             }
             aside.update(&dir, going.as_ref(), now);
             crate::lastfm::heard(&s);
+            // Another device tells Last.fm of its own songs.
+            let other = connect.as_ref().and_then(|c| heard_elsewhere(&c.borrow(), wall));
+            if let Some((s, device)) = other {
+                let ended = {
+                    let mut t = elsewhere();
+                    t.device = device;
+                    t.observe(&s, now, wall, utc_offset)
+                };
+                if let Some(p) = ended {
+                    history::record(&dir, &p)
+                }
+            }
         }
     });
 }
@@ -300,7 +432,11 @@ pub fn close() {
         crate::lastfm::played(&p);
         history::record_last(&folder(), &p)
     }
-    forget_going(&folder())
+    forget_going(&folder());
+    let ended = elsewhere().finish(Instant::now());
+    if let Some(p) = ended {
+        history::record_last(&folder(), &p)
+    }
 }
 
 fn month_file(dir: &Path, y: i64, m: i64) -> PathBuf {
@@ -815,7 +951,11 @@ impl Desk {
             self.stats_top(ui, "albums", tr("Top albums"), &s.top_albums);
         }
         ui.space(30.);
-        para(ui, tr("Fourify counts what this computer plays from Spotify, YouTube Music and your files, once a song has played for 30 seconds. These stats stay on this computer."));
+        para(ui, tr("Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. These stats stay on this computer."));
+        if RECENT_DENIED.load(Ordering::Relaxed) {
+            ui.space(10.);
+            para(ui, tr("To count what your other devices play while Fourify is closed, sign out and sign in again."))
+        }
         ui.space(12.)
     }
     /// The span on show, the way to those before it and back, and to share `shown` of it.
@@ -1206,6 +1346,107 @@ mod tests {
         assert!(going_file(&dir).exists());
         assert!(look(&mut t, &mut aside, &b, 40).is_some());
         assert!(!going_file(&dir).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_another_device_plays_is_heard() {
+        let mut cluster = connect::ClusterView { active_device_id: "phone".into(), ..Default::default() };
+        cluster.devices.push(connect::DeviceView { id: "phone".into(), name: "Pixel".into(), ..Default::default() });
+        let p = &mut cluster.player;
+        p.track.uri = "spotify:track:p".into();
+        p.track.metadata.insert("title".into(), "Phone Song".into());
+        p.track.metadata.insert("artist_name".into(), "Ada".into());
+        p.track.artist_uri = "spotify:artist:ada".into();
+        (p.duration_ms, p.is_playing, p.playback_id, p.timestamp_ms) = (200_000, true, "one".into(), 1_000_000);
+        let mut c = connect::ConnectState { local_id: "me".into(), enabled: true, connected: true, cluster: Some(cluster), ..Default::default() };
+        let start = Instant::now();
+        let mut t = Tracker::new();
+        let mut look = |c: &connect::ConnectState, n: u64| {
+            let wall = 1_000_000 + n * 1000;
+            let (s, device) = heard_elsewhere(c, wall)?;
+            t.device = device;
+            t.observe(&s, start + Duration::from_secs(n), wall, || 180)
+        };
+        assert!((0..60).all(|n| look(&c, n).is_none()));
+        // Connect away for a while: the song goes on as it was.
+        c.connected = false;
+        assert!((60..70).all(|n| look(&c, n).is_none()));
+        c.connected = true;
+        // A song begins from its start at the `n`th second.
+        let next = |c: &mut connect::ConnectState, uri: &str, id: &str, n: u64| {
+            let p = &mut c.cluster.as_mut().unwrap().player;
+            (p.track.uri, p.playback_id, p.timestamp_ms) = (uri.into(), id.into(), 1_000_000 + n as i64 * 1000);
+        };
+        // Again from the start, on repeat.
+        next(&mut c, "spotify:track:p", "two", 70);
+        let one = look(&c, 70).expect("a play");
+        assert_eq!((one.uri.as_str(), one.title.as_str(), one.device.as_str()), ("spotify:track:p", "Phone Song", "Pixel"));
+        assert_eq!((one.ms, one.at, one.artists[0].name.as_str()), (59_000 + STEP, 1_000_000, "Ada"));
+        // Long past the end of its song with no word from the phone, it is no longer heard.
+        assert!((71..400).all(|n| look(&c, n).is_none()));
+        next(&mut c, "spotify:ad:x", "three", 400);
+        let two = look(&c, 400).expect("a play");
+        assert_eq!(two.ms, 230_000, "up to half a minute past its end");
+        // This computer plays, and its own player counts that.
+        next(&mut c, "spotify:track:q", "four", 401);
+        assert!((401..440).all(|n| look(&c, n).is_none()));
+        c.cluster.as_mut().unwrap().active_device_id = "me".into();
+        assert_eq!(look(&c, 440).map(|p| p.uri), Some("spotify:track:q".into()));
+        assert!(heard_elsewhere(&c, 0).unwrap().0.now_playing.is_none());
+    }
+
+    #[test]
+    fn what_spotify_tells_was_heard_last_is_kept_once() {
+        let day = model::days_from_civil(2026, 12, 29);
+        let at = |h: i64, m: i64, s: i64| (day * DAY + h * HOUR + m * 60_000 + s * 1000) as u64;
+        assert_eq!(parse_time("2026-12-29T10:15:30.123Z"), Some(at(10, 15, 30) + 123));
+        assert_eq!(parse_time("2026-12-29T10:15:30Z"), Some(at(10, 15, 30)));
+        assert_eq!(parse_time("2026-12-29T10:15:30.5Z"), Some(at(10, 15, 30) + 500));
+        assert_eq!(parse_time("yesterday"), None);
+        let track = |id: &str, length: u64| {
+            serde_json::json!({
+                "uri": format!("spotify:track:{id}"),
+                "name": id.to_uppercase(),
+                "duration_ms": length,
+                "artists": [{ "uri": "spotify:artist:ada", "name": "Ada" }],
+                "album": { "uri": "spotify:album:x", "name": "X", "images": [
+                    { "url": "https://i.scdn.co/image/big", "width": 640, "height": 640 },
+                    { "url": "https://i.scdn.co/image/small", "width": 64, "height": 64 }
+                ] }
+            })
+        };
+        // The newest first, as Spotify tells them.
+        let told = serde_json::json!({ "items": [
+            { "played_at": "2026-12-29T10:10:00.000Z", "track": track("c", 240_000) },
+            { "played_at": "2026-12-29T10:06:00.000Z", "track": track("b", 200_000) },
+            { "played_at": "2026-12-29T09:00:00.000Z", "track": track("a", 180_000) },
+            { "played_at": "broken", "track": track("d", 180_000) }
+        ] });
+        let plays = recent_plays(&told, 0, 180);
+        let heard: Vec<_> = plays.iter().map(|p| (p.uri.as_str(), p.at, p.ms)).collect();
+        assert_eq!(
+            heard,
+            [("spotify:track:a", at(8, 57, 0), 180_000), ("spotify:track:b", at(10, 2, 40), 200_000), ("spotify:track:c", at(10, 6, 0), 240_000)],
+            "each began its length before it ended, or when the one before ended"
+        );
+        assert_eq!((plays[0].title.as_str(), plays[0].artists[0].name.as_str(), plays[0].device.as_str(), plays[0].tz), ("A", "Ada", "Spotify", 180));
+        assert_eq!(plays[0].album.as_ref().map(|a| a.name.as_str()), Some("X"));
+        assert!(plays[0].art.starts_with("https://i.scdn.co/image/"));
+        assert_eq!(recent_plays(&told, at(10, 6, 0), 180).len(), 1, "only those after the last asked for");
+        // B played on this computer, and was kept then, by a clock a little apart.
+        let dir = std::env::temp_dir().join(format!("fourify-stats-{}", uuid::Uuid::new_v4()));
+        let here = Play { at: at(10, 2, 45), ms: 195_000, tz: 180, uri: "spotify:track:b".into(), title: "B".into(), ..Default::default() };
+        keep(&dir, &here).unwrap();
+        assert_eq!(keep_recent(&dir, &told).unwrap(), 2);
+        assert_eq!(keep_recent(&dir, &told).unwrap(), 0, "Spotify tells them again");
+        fs::remove_file(dir.join("recent.json")).unwrap();
+        assert_eq!(keep_recent(&dir, &told).unwrap(), 0, "they are kept");
+        // Spotify's time may be when a song began.
+        let began = Play { at: at(10, 10, 0), ms: 240_000, uri: "spotify:track:c".into(), ..Default::default() };
+        assert!(heard_then(&plays[2], &began));
+        let earlier = Play { at: at(9, 40, 0), ms: 240_000, uri: "spotify:track:c".into(), ..Default::default() };
+        assert!(!heard_then(&plays[2], &earlier));
         let _ = fs::remove_dir_all(&dir);
     }
 
