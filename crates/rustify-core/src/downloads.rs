@@ -121,6 +121,7 @@ impl OfflinePlaylist {
             color: self.color,
             tracks: self.tracks.clone(),
             uids: self.uids.clone(),
+            blend: None,
             total_tracks: self.total_tracks.max(self.tracks.len() as u64),
             total_ms: if self.total_ms > 0 {
                 self.total_ms

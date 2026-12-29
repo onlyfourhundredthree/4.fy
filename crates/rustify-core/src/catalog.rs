@@ -298,6 +298,92 @@ pub struct PlaylistPage {
     pub uids: Vec<String>,
     pub total_tracks: u64,
     pub total_ms: u64,
+    /// For a Blend, whose listening brought its songs.
+    pub blend: Option<BlendTaste>,
+}
+
+/// Whose listening brought the songs of a Blend. Spotify tells it for each song
+/// (`multiUserAttributionMetadata`): one of them listens to it, or to its artist, or more than
+/// one of them do, which makes it a song in common. Spotify's own "taste match" is not sent to the
+/// web player; the share of songs in common stands in for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlendTaste {
+    /// Each one in it, in the order Spotify first names them.
+    pub people: Vec<BlendPerson>,
+    /// Songs that came from more than one of them.
+    pub shared: usize,
+    /// Songs that tell whose they are.
+    pub songs: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlendPerson {
+    pub username: String,
+    pub name: String,
+    /// Songs that came from them, those in common too.
+    pub songs: usize,
+}
+
+impl BlendTaste {
+    /// Counts one item of the playlist.
+    fn count(&mut self, item: &Value) {
+        let users = attributed_users(item);
+        if users.is_empty() {
+            return;
+        }
+        self.songs += 1;
+        if users.len() > 1 {
+            self.shared += 1
+        }
+        for (username, name) in users {
+            match self.people.iter_mut().find(|p| p.username == username) {
+                Some(p) => {
+                    p.songs += 1;
+                    if p.name.is_empty() {
+                        p.name = name
+                    }
+                }
+                None => self.people.push(BlendPerson { username, name, songs: 1 }),
+            }
+        }
+    }
+    /// The share of the songs that are in common, in percent.
+    pub fn percent(&self) -> Option<u32> {
+        (self.songs > 0).then(|| ((self.shared * 100 + self.songs / 2) / self.songs) as u32)
+    }
+}
+
+/// The username and name of each one a song of a Blend came from.
+fn attributed_users(item: &Value) -> Vec<(String, String)> {
+    let attrs = item.get("attributes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let attr = |key: &str| {
+        attrs
+            .iter()
+            .find(|a| a.get("key").and_then(Value::as_str) == Some(key))
+            .and_then(|a| a.get("value"))
+            .and_then(Value::as_str)
+    };
+    fn add(users: &mut Vec<(String, String)>, username: &str, name: &str) {
+        let username = username.trim();
+        if !username.is_empty() && !users.iter().any(|(u, _)| u == username) {
+            users.push((username.to_owned(), name.trim().to_owned()))
+        }
+    }
+    let mut users = Vec::new();
+    let meta = attr("multiUserAttributionMetadata").and_then(|m| serde_json::from_str::<Value>(m).ok());
+    for u in meta.iter().filter_map(|m| m.get("attributed_users")).filter_map(Value::as_array).flatten() {
+        if let Some(username) = u.get("username").and_then(Value::as_str) {
+            add(&mut users, username, u.get("display_name").and_then(Value::as_str).unwrap_or(""))
+        }
+    }
+    if users.is_empty() {
+        // Without the metadata, the lists side by side.
+        let names: Vec<&str> = attr("multiUserAttributionDisplayNamesV2").map(|n| n.split(',').collect()).unwrap_or_default();
+        for (i, username) in attr("multiUserAttributionUsernamesV2").unwrap_or("").split(',').enumerate() {
+            add(&mut users, username, names.get(i).copied().unwrap_or(""))
+        }
+    }
+    users
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1513,6 +1599,7 @@ pub fn parse_playlist_page(v: &Value, uri: &str) -> PlaylistPage {
         uids: Vec::new(),
         total_tracks,
         total_ms: 0,
+        blend: None,
     }
 }
 
@@ -2285,6 +2372,7 @@ fn graphql_playlist_meta(pl: &Value, uri: &str) -> PlaylistPage {
         .and_then(|x| x.as_u64())
         .or_else(|| pl.get("length").and_then(|x| x.as_u64()))
         .unwrap_or(0);
+    let blend = (pl.get("format").and_then(Value::as_str) == Some("blend")).then(BlendTaste::default);
     PlaylistPage {
         uri: uri.to_string(),
         title,
@@ -2297,6 +2385,7 @@ fn graphql_playlist_meta(pl: &Value, uri: &str) -> PlaylistPage {
         uids: Vec::new(),
         total_tracks,
         total_ms: 0,
+        blend,
     }
 }
 
@@ -2330,6 +2419,9 @@ pub fn parse_graphql_playlist_page(pl: &Value, page: &mut PlaylistPage) -> usize
             .unwrap_or("");
         let mut track = parse_track(data, fallback);
         track.added_at = parse_added_at(it);
+        if let Some(blend) = &mut page.blend {
+            blend.count(it)
+        }
         if track.art.sources.is_empty() && !page.art.sources.is_empty() {
             // keep empty so the loader can fall back to the first track's art
         }
@@ -3848,6 +3940,41 @@ mod tests {
             s.art.pick(640).as_deref(),
             Some("https://misc.scdn.co/liked-songs/liked-songs-640.png")
         );
+    }
+
+    #[test]
+    fn a_blend_counts_whose_songs_are_in_common() {
+        // As Spotify sends the songs of a Blend, with made-up people.
+        let meta = |users: &[(&str, &str)]| {
+            let users: Vec<_> = users
+                .iter()
+                .map(|(u, n)| json!({"can_change_attribution": false, "description": "Listens to this song", "display_name": n, "image_url": "", "username": u}))
+                .collect();
+            json!({ "attributed_users": users }).to_string()
+        };
+        let item = |id: &str, attributes: Value| {
+            json!({"uid": id, "attributes": attributes, "itemV2": {"data": {"__typename": "Track", "uri": format!("spotify:track:{id}"), "name": id}}})
+        };
+        let both = meta(&[("ada-id", "Ada"), ("bora-id", "Bora")]);
+        let pl = json!({"__typename": "Playlist", "name": "Bora ve Ada", "format": "blend", "content": {"totalCount": 5, "items": [
+            item("a", json!([{"key": "multiUserAttributionMetadata", "value": both}, {"key": "multiUserAttributionType", "value": "ARTIST_ATTRIBUTION,TRACK_ATTRIBUTION"}])),
+            item("b", json!([{"key": "multiUserAttributionMetadata", "value": meta(&[("bora-id", "Bora")])}])),
+            // Only the lists, without the metadata.
+            item("c", json!([{"key": "multiUserAttributionUsernamesV2", "value": "ada-id"}, {"key": "multiUserAttributionDisplayNamesV2", "value": "Ada"}])),
+            item("d", json!([{"key": "multiUserAttributionMetadata", "value": meta(&[("ada-id", "Ada"), ("ada-id", "Ada")])}])),
+            item("e", json!([]))
+        ]}});
+        let mut page = graphql_playlist_meta(&pl, "spotify:playlist:b");
+        parse_graphql_playlist_page(&pl, &mut page);
+        let blend = page.blend.expect("a Blend");
+        let person = |username: &str, name: &str, songs| BlendPerson { username: username.into(), name: name.into(), songs };
+        assert_eq!(blend.people, [person("ada-id", "Ada", 3), person("bora-id", "Bora", 2)]);
+        assert_eq!((blend.songs, blend.shared), (4, 1), "a name twice is one, a song without names is none");
+        assert_eq!(blend.percent(), Some(25));
+        assert_eq!(BlendTaste { shared: 14, songs: 50, ..Default::default() }.percent(), Some(28));
+        assert_eq!(BlendTaste::default().percent(), None);
+        let plain = json!({"__typename": "Playlist", "name": "Mix", "content": {"items": [item("a", json!([]))]}});
+        assert_eq!(graphql_playlist_meta(&plain, "spotify:playlist:m").blend, None);
     }
 
     #[test]

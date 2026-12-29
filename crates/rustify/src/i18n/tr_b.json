@@ -1111,6 +1111,8 @@
  "Disconnect": "Bağlantıyı kes",
  "Connected to Last.fm as {name}": "Last.fm'e {name} olarak bağlı",
  "A song is added once you hear half of it, or 4 minutes of a longer one. Podcasts aren’t added.": "Bir şarkı, yarısını ya da uzun bir şarkının 4 dakikasını dinlediğinizde eklenir. Podcast'ler eklenmez.",
- "Songs waiting to be sent: {count}": "Gönderilmeyi bekleyen şarkı: {count}"
+ "Songs waiting to be sent: {count}": "Gönderilmeyi bekleyen şarkı: {count}",
+ "{percent}% in common": "%{percent} ortak zevk",
+ "Songs from each: {list}.": "Kimden kaç şarkı geldi: {list}."
 }
 

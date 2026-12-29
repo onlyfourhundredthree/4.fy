@@ -195,6 +195,7 @@ fn list(uri: &str, title: &str, owner: &str, description: &str, cover: Option<&s
         total_tracks: tracks.len() as u64,
         total_ms: tracks.iter().map(|t| t.duration_ms).sum(),
         tracks,
+        blend: None,
     })
 }
 fn album(id: &str) -> Option<Page> {

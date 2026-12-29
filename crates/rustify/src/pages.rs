@@ -95,6 +95,17 @@ impl<'a> Head<'a> {
                     h.owner_id = &l.owner_id
                 }
                 h.facts = vec![count(l.total_tracks, "{count} song", "{count} songs"), long(l.total_ms)];
+                if let Some(blend) = &l.blend {
+                    // Spotify's own taste match is not sent here, so the songs in common stand in.
+                    if let Some(percent) = blend.percent() {
+                        h.facts.insert(0, tf("{percent}% in common", &[("percent", &percent.to_string())]))
+                    }
+                    let each: Vec<String> = blend.people.iter().filter(|p| !p.name.is_empty() && readable(&p.name)).map(|p| format!("{} {}", p.name, p.songs)).collect();
+                    if !each.is_empty() {
+                        let line = tf("Songs from each: {list}.", &[("list", &each.join(", "))]);
+                        h.text = if h.text.is_empty() { line } else { format!("{} {line}", h.text) }
+                    }
+                }
             }
             Page::Album(a) => {
                 h.artists = &a.artists;
@@ -2316,6 +2327,19 @@ fn a_page_with_missing_fields_shows_only_what_is_known() {
     assert_eq!(Head::of(&owned("Loop Collective")).unwrap().owner, "Loop Collective");
     assert_eq!(Head::of(&owned("31abcdefghijklmnopqrstuvw0xy")).unwrap().owner, "");
     assert!(Head::of(&owned("You")).unwrap().own);
+}
+#[test]
+fn a_blend_says_how_much_is_in_common_and_whose_songs_are_whose() {
+    use rustify_core::catalog::{BlendPerson, BlendTaste};
+    let person = |name: &str, songs| BlendPerson { username: format!("{name}-id"), name: name.into(), songs };
+    let blend = BlendTaste { people: vec![person("Ada", 35), person("Bora", 29), person("31abcdefghijklmnopqrstuvw0xy", 1)], shared: 14, songs: 50 };
+    let page = Page::List(PlaylistPage { title: "Bora ve Ada".into(), description: "A Blend.".into(), total_tracks: 50, blend: Some(blend), ..Default::default() });
+    let h = Head::of(&page).unwrap();
+    assert_eq!(h.facts, ["28% in common", "50 songs"]);
+    assert_eq!(h.text, "A Blend. Songs from each: Ada 35, Bora 29.", "a made-up username is no name");
+    // Nothing for a playlist that is no Blend.
+    let plain = Page::List(PlaylistPage { title: "Mix".into(), total_tracks: 3, ..Default::default() });
+    assert_eq!(Head::of(&plain).unwrap().facts, ["3 songs"]);
 }
 #[test]
 fn a_day_reads_like_one() {
