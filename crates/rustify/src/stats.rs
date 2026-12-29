@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 pub(crate) const DAY: i64 = 86_400_000;
@@ -77,6 +77,18 @@ impl Play {
 /// Whether `heard` milliseconds of a song `length` long count as a play, as they do for Spotify.
 pub fn counts(heard: u64, length: u64) -> bool {
     heard >= 30_000 || length > 0 && heard >= 1_000 && heard.saturating_mul(2) >= length
+}
+
+/// Whether two plays kept in two ways are the same one: of the same song, and at the same time.
+/// Two turns of a song on repeat are not.
+pub(crate) fn same_play(a: &Play, b: &Play) -> bool {
+    let first = |p: &Play| p.artists.first().map(|a| a.name.to_lowercase());
+    let song = a.uri == b.uri || !a.title.is_empty() && a.title.to_lowercase() == b.title.to_lowercase() && first(a) == first(b);
+    let (a0, a1, b0, b1) = (a.at as i64, (a.at + a.ms) as i64, b.at as i64, (b.at + b.ms) as i64);
+    // Their clocks may be a little apart, but less than half of the song.
+    let near = (a.ms.min(b.ms) as i64 / 2).min(60_000);
+    let overlap = a1.min(b1) - a0.max(b0);
+    song && ((a0 - b0).abs() <= near || (a1 - b1).abs() <= near || overlap * 2 >= a.ms.min(b.ms) as i64)
 }
 
 struct Current {
@@ -158,6 +170,67 @@ impl Tracker {
         c.heard(now);
         c.counted()
     }
+    /// The play that goes on, once it counts.
+    pub fn going(&self) -> Option<Play> {
+        let c = self.current.as_ref()?;
+        counts(c.play.ms, c.length).then(|| c.play.clone())
+    }
+}
+
+/// How often the play that goes on is kept aside, for a Fourify that does not get to close: one
+/// that broke, or a computer that was shut down. At most this much of it is lost.
+const SAVE: Duration = Duration::from_secs(30);
+
+fn going_file(dir: &Path) -> PathBuf {
+    dir.join("current.json")
+}
+/// Keeps `p` aside in place of the play kept before, whole or not at all.
+fn save_going(dir: &Path, p: &Play) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let part = dir.join("current.json.part");
+    fs::write(&part, serde_json::to_vec(p)?)?;
+    fs::rename(&part, going_file(dir))
+}
+fn forget_going(dir: &Path) {
+    let _ = fs::remove_file(going_file(dir));
+}
+/// Keeps the play that went on when Fourify last stopped without closing, unless it was kept.
+fn recover(dir: &Path) {
+    let file = going_file(dir);
+    let Ok(bytes) = fs::read(&file) else { return };
+    if let Some(p) = serde_json::from_slice::<Play>(&bytes).ok().filter(|p| p.ms > 0 && !p.uri.is_empty()) {
+        history::record_new(dir, &[p]);
+    }
+    let _ = fs::remove_file(file);
+}
+
+/// What is kept aside of the play that goes on, and when.
+#[derive(Default)]
+struct Aside {
+    kept: Option<(String, u64, u64)>,
+    at: Option<Instant>,
+}
+impl Aside {
+    /// Keeps `going` aside when it has just come to count, or every [`SAVE`] while it is heard,
+    /// and puts away what was kept when nothing goes on that counts.
+    fn update(&mut self, dir: &Path, going: Option<&Play>, now: Instant) {
+        match going {
+            Some(p) => {
+                let same = self.kept.as_ref().is_some_and(|(uri, at, _)| *uri == p.uri && *at == p.at);
+                let grew = self.kept.as_ref().is_some_and(|(_, _, ms)| *ms != p.ms);
+                let due = self.at.is_none_or(|at| now.saturating_duration_since(at) >= SAVE);
+                if (!same || grew && due) && save_going(dir, p).is_ok() {
+                    self.kept = Some((p.uri.clone(), p.at, p.ms));
+                    self.at = Some(now)
+                }
+            }
+            None if self.kept.is_some() => {
+                forget_going(dir);
+                self.kept = None
+            }
+            None => {}
+        }
+    }
 }
 
 /// A cover on the web. The pictures of files of this computer have no address to keep.
@@ -192,16 +265,29 @@ pub(crate) fn folder() -> PathBuf {
 /// On a thread of its own: a task that blocks the runtime the app shares would stop the count,
 /// as it once stopped Connect.
 pub fn watch(player: Player) {
+    static RECOVERED: AtomicBool = AtomicBool::new(false);
     let me = WATCHER.fetch_add(1, Ordering::Relaxed) + 1;
     let _ = std::thread::Builder::new().name("Stats".into()).spawn(move || {
+        let dir = folder();
+        // Once: the play that goes on is kept aside again by this one.
+        if !RECOVERED.swap(true, Ordering::Relaxed) {
+            recover(&dir)
+        }
+        let mut aside = Aside::default();
         while WATCHER.load(Ordering::Relaxed) == me {
             std::thread::sleep(Duration::from_secs(1));
             let s = player.snapshot();
-            let ended = tracker().observe(&s, Instant::now(), session::now_ms(), utc_offset);
+            let now = Instant::now();
+            let (ended, going) = {
+                let mut t = tracker();
+                let ended = t.observe(&s, now, session::now_ms(), utc_offset);
+                (ended, t.going())
+            };
             if let Some(p) = ended {
                 crate::lastfm::played(&p);
-                history::record(&folder(), &p)
+                history::record(&dir, &p)
             }
+            aside.update(&dir, going.as_ref(), now);
             crate::lastfm::heard(&s);
         }
     });
@@ -214,6 +300,7 @@ pub fn close() {
         crate::lastfm::played(&p);
         history::record_last(&folder(), &p)
     }
+    forget_going(&folder())
 }
 
 fn month_file(dir: &Path, y: i64, m: i64) -> PathBuf {
@@ -1078,6 +1165,64 @@ mod tests {
         assert_eq!(p.ms, 19_000 + STEP + 1_000);
         assert_eq!(p.at, 1_000_000 + 100_000, "it began when it was heard");
         assert!(t.finish(start).is_none());
+    }
+
+    #[test]
+    fn the_play_that_goes_on_is_kept_aside_and_found_again() {
+        let dir = std::env::temp_dir().join(format!("fourify-stats-{}", uuid::Uuid::new_v4()));
+        let start = Instant::now();
+        let mut t = Tracker::new();
+        let mut aside = Aside::default();
+        let a = song("spotify:track:a", 200_000, 1, true);
+        let look = |t: &mut Tracker, aside: &mut Aside, s: &PlayerState, n: u64| {
+            let now = start + Duration::from_secs(n);
+            let ended = t.observe(s, now, 1_000_000 + n * 1000, || 180);
+            aside.update(&dir, t.going().as_ref(), now);
+            ended
+        };
+        for n in 0..30 {
+            look(&mut t, &mut aside, &a, n);
+        }
+        assert!(!going_file(&dir).exists(), "not before it counts");
+        for n in 30..100 {
+            look(&mut t, &mut aside, &a, n);
+        }
+        let kept: Play = serde_json::from_slice(&fs::read(going_file(&dir)).unwrap()).unwrap();
+        assert_eq!((kept.uri.as_str(), kept.at, kept.ms), ("spotify:track:a", 1_000_000, 90_000), "kept every half a minute");
+        // Fourify broke here, and the next one keeps what was kept aside, once.
+        fs::copy(going_file(&dir), dir.join("again.json")).unwrap();
+        recover(&dir);
+        assert!(!going_file(&dir).exists());
+        fs::rename(dir.join("again.json"), going_file(&dir)).unwrap();
+        recover(&dir);
+        let day = kept.day();
+        assert_eq!(plays(&dir, day - 1, day + 2), [kept]);
+        // A play that ends is put away.
+        let b = song("spotify:track:b", 200_000, 2, true);
+        let (mut t, mut aside) = (Tracker::new(), Aside::default());
+        for n in 0..40 {
+            look(&mut t, &mut aside, &a, n);
+        }
+        assert!(going_file(&dir).exists());
+        assert!(look(&mut t, &mut aside, &b, 40).is_some());
+        assert!(!going_file(&dir).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_play_kept_twice_is_the_same_play() {
+        let at = |at: u64, ms: u64| Play { at, ms, uri: "spotify:track:a".into(), title: "Song".into(), artists: vec![ArtistRef { uri: String::new(), name: "Ada".into() }], ..Default::default() };
+        let one = at(1_000_000, 200_000);
+        assert!(same_play(&one, &one));
+        assert!(same_play(&one, &at(1_020_000, 180_000)), "clocks a little apart");
+        assert!(same_play(&at(1_000_000, 60_000), &at(940_000, 200_000)), "heard within the other");
+        assert!(!same_play(&at(1_000_000, 60_000), &at(1_060_000, 60_000)), "the next turn on repeat");
+        let mut elsewhere = at(1_010_000, 200_000);
+        elsewhere.uri = "spotify:track:relinked".into();
+        elsewhere.title = "SONG".into();
+        assert!(same_play(&one, &elsewhere), "the same song under another address");
+        elsewhere.artists[0].name = "Bo".into();
+        assert!(!same_play(&one, &elsewhere));
     }
 
     #[test]

@@ -334,6 +334,24 @@ impl Index {
         self.publish(h.clone());
         Ok(h.new_streak(p.day()))
     }
+    /// Keeps the plays that are not in the files yet, and adds them: those heard elsewhere, or
+    /// lost when Fourify could not close. Returns how many were kept.
+    pub fn record_new(&self, dir: &Path, plays: &[Play]) -> io::Result<usize> {
+        let _write = lock(&self.write);
+        let (Some(first), Some(last)) = (plays.iter().map(Play::day).min(), plays.iter().map(Play::day).max()) else { return Ok(0) };
+        // Of those kept before, not of each other: a song on repeat is a play each time.
+        let kept = stats::plays(dir, first - 1, last + 2);
+        let mut n = 0;
+        for p in plays.iter().filter(|p| !kept.iter().any(|q| stats::same_play(p, q))) {
+            stats::keep(dir, p)?;
+            n += 1;
+            if let Some(h) = &mut lock(&self.state).history {
+                Arc::make_mut(h).add(p);
+                self.version.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        Ok(n)
+    }
 }
 
 static INDEX: Index = Index::new();
@@ -380,7 +398,10 @@ pub fn record(dir: &Path, p: &Play) {
 pub fn record_last(dir: &Path, p: &Play) {
     let _ = INDEX.record(dir, p, false);
 }
-/// Tells of a streak that has just grown, in a frame of the window. A hidden or minimized window
+/// Keeps the plays that are not kept yet, without telling of a streak. Returns how many.
+pub fn record_new(dir: &Path, plays: &[Play]) -> usize {
+    INDEX.record_new(dir, plays).unwrap_or(0)
+}/// Tells of a streak that has just grown, in a frame of the window. A hidden or minimized window
 /// gets none, and when it is shown again, the news is old and left untold.
 pub fn announce(ctx: &mut Context) {
     if !TELL.load(Ordering::Acquire) || !TELL.swap(false, Ordering::AcqRel) {
