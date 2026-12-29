@@ -635,6 +635,9 @@ pub struct Extras {
     pub no_release_alerts: bool,
     /// `spotify:` links, from a browser or Discord say, open the Spotify app and not Fourify.
     pub no_spotify_links: bool,
+    /// Places taken out of the menu on the left, by their English names. Settings lead to each.
+    #[serde(default)]
+    pub hidden_places: Vec<String>,
     /// From before there were modes. [`Desk::new`] turns it into one.
     #[serde(skip_serializing)]
     pub no_sweep: bool,

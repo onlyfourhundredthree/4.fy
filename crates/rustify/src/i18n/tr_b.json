@@ -1096,6 +1096,9 @@
  "Open Spotify links in Fourify": "Spotify bağlantılarını Fourify'da aç",
  "Spotify links from a browser or Discord open the Spotify app.": "Tarayıcıdan ya da Discord'dan açılan Spotify bağlantıları Spotify uygulamasını açar.",
  "Spotify links from a browser or Discord open their page here, not in the Spotify app.": "Tarayıcıdan ya da Discord'dan açılan Spotify bağlantıları Spotify uygulamasında değil, burada açılır.",
- "Fourify can’t open this link": "Fourify bu bağlantıyı açamıyor"
+ "Fourify can’t open this link": "Fourify bu bağlantıyı açamıyor",
+ "Menu": "Menü",
+ "Turned off, a place leaves the menu on the left and opens from here.": "Kapattığınız yer soldaki menüden kalkar ve buradan açılır.",
+ "Show {name} in the menu": "{name} menüde gösterilsin"
 }
 

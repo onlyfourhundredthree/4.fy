@@ -44,11 +44,23 @@ pub fn own_profile(user: &actions::UserProfile) -> Option<Route> {
     (!user.username.is_empty()).then(|| Route::User(format!("spotify:user:{}", user.username)))
 }
 
+/// Takes the place called `label` out of the menu, or puts it back.
+fn set_shown(hidden: &mut Vec<String>, label: &str, shown: bool) {
+    hidden.retain(|h| h != label);
+    if !shown {
+        hidden.push(label.into())
+    }
+}
+
 /// "6 followers • 5 following", as under the name on the profile page of Spotify.
 fn follow_counts(followers: u64, following: u64) -> String {
     let following = tf("{count} following", &[("count", &format_count(following))]);
     format!("{} • {following}", i18n::tn("{count} follower", "{count} followers", followers))
 }
+
+/// The places that can be taken out of the menu on the left: all but Home, the library and the
+/// settings. The Spotify look has only the last five, above the page.
+pub const OPTIONAL_PLACES: [&str; 7] = ["Search", "Liked Songs", "Recents", "Local files", "Themes", "Stats", "Song quiz"];
 
 /// Library filters. At most four choices; none selected means everything.
 pub const KINDS: [&str; 6] = ["Playlists", "Albums", "Artists", "Podcasts", "Audiobooks", "Folders"];
@@ -276,6 +288,15 @@ impl Desk {
             (Icon::Books, "Library", Route::library()),
         ]
     }
+    /// Whether the place called `label`, as in [`Desk::places`], is in the menu. Home, the library
+    /// and the settings always are.
+    pub fn place_shown(&self, label: &str) -> bool {
+        !OPTIONAL_PLACES.contains(&label) || !self.extra.hidden_places.iter().any(|h| h == label)
+    }
+    /// The places in the menu, each with where [`sidebar_index`] says it is.
+    fn shown_places(&self) -> Vec<(usize, (Icon, &'static str, Route))> {
+        self.places().into_iter().enumerate().filter(|(_, (_, label, _))| self.place_shown(label)).collect()
+    }
     /// The page with the listener's own files, not the downloads it shares a place with.
     pub fn go_local(&mut self) {
         self.v.files_tab = 0;
@@ -308,11 +329,14 @@ impl Desk {
         // A low window needs the room for the library. The rest is in reach from there or above
         // the page.
         let tall = a.height() >= TALL;
-        self.v.liked_apart = tall;
+        // Liked Songs taken out of the menu are back in the list.
+        self.v.liked_apart = tall && self.place_shown("Liked Songs");
         let mut y = 10.;
         if tall {
-            self.place_rows(ui, sub(a, 8., y, a.width() - 16., PLACE * 7.));
-            y += PLACE * 7. + 8.;
+            let rows: Vec<_> = self.shown_places().into_iter().filter(|(n, _)| (1..8).contains(n)).collect();
+            let high = PLACE * rows.len() as f32;
+            self.place_rows(ui, sub(a, 8., y, a.width() - 16., high), &rows);
+            y += high + 8.;
             let b = sub(a, 8., a.height() - PLACE - 8., a.width() - 16., PLACE);
             let on = self.route == Route::Settings;
             let t = ui.ctx.animate_bool(ui.make_id("settings-on"), on, Tuning::SNAP).clamp(0., 1.);
@@ -321,11 +345,13 @@ impl Desk {
                 self.visit(Route::Settings)
             }
         } else {
-            let places = [1, 3, 4, 5, 6, 7].map(|n| self.places()[n].clone());
+            let places: Vec<_> = self.shown_places().into_iter().filter(|(n, _)| [1, 3, 4, 5, 6, 7].contains(n)).map(|(_, p)| p).collect();
             let at = sidebar_index(&self.route);
+            // As wide as six would be, and in the middle when fewer are left.
             let cell = (w - 20.) / 6.;
-            for (n, (i, label, route)) in places.into_iter().enumerate() {
-                let c = sub(a, 16. + n as f32 * (cell + 4.), y, cell, 48.);
+            let left = 16. + (w - places.len() as f32 * (cell + 4.) + 4.) * 0.5;
+            for (n, (i, label, route)) in places.iter().cloned().enumerate() {
+                let c = sub(a, left + n as f32 * (cell + 4.), y, cell, 48.);
                 let (r, h) = hit(ui, label, c, tr(label));
                 let t = ui.ctx.animate_bool(r.id.with("on"), at == sidebar_index(&route), Tuning::SNAP);
                 let color = muted_color().lerp(WHITE, h.max(t));
@@ -336,7 +362,9 @@ impl Desk {
                     self.visit(route)
                 }
             }
-            y += 56.
+            if !places.is_empty() {
+                y += 56.
+            }
         }
         ui.painter().fill(sub(a, 16., y, w, 1.), 0., Color::white(0.1));
         y += LIBRARY_GAP - 8.;
@@ -382,20 +410,25 @@ impl Desk {
     }
     /// The places as lines. The mark of the open one slides from line to line, and to the library
     /// below them.
-    fn place_rows(&mut self, ui: &mut Ui, a: Rect) {
-        // A folder has a line of its own in the list.
-        let at = sidebar_index(&self.route).filter(|n| (1..8).contains(n) || self.route == Route::library());
+    fn place_rows(&mut self, ui: &mut Ui, a: Rect, rows: &[(usize, (Icon, &'static str, Route))]) {
+        let at = sidebar_index(&self.route);
+        // A folder has a line of its own in the list. A place taken out of the menu has none.
+        let line = match at {
+            Some(8) if self.route == Route::library() => Some(rows.len() as f32 * PLACE + LIBRARY_GAP),
+            Some(n) => rows.iter().position(|(m, _)| *m == n).map(|k| k as f32 * PLACE),
+            None => None,
+        };
         let last = ui.make_id("place-last");
-        if let Some(n) = at {
-            ui.ctx.set(last, (n - 1) as f32 * PLACE + if n == 8 { LIBRARY_GAP } else { 0. })
+        if let Some(y) = line {
+            ui.ctx.set(last, y)
         }
         let to: f32 = ui.ctx.get(last);
         let y = ui.ctx.animate(ui.make_id("place-at"), to, Tuning::SNAP);
-        let shown = ui.ctx.animate_bool(ui.make_id("place-shown"), at.is_some(), Tuning::SNAP).clamp(0., 1.);
+        let shown = ui.ctx.animate_bool(ui.make_id("place-shown"), line.is_some(), Tuning::SNAP).clamp(0., 1.);
         let mark = sub(a, 0., y, a.width(), PLACE);
         ui.painter().fill(mark, 12., accent_color().fade(0.16 * shown));
-        for (n, (i, label, route)) in self.places().into_iter().enumerate().take(8).skip(1) {
-            if place(ui, sub(a, 0., (n - 1) as f32 * PLACE, a.width(), PLACE), i, label, at == Some(n)) {
+        for (k, (n, (i, label, route))) in rows.iter().cloned().enumerate() {
+            if place(ui, sub(a, 0., k as f32 * PLACE, a.width(), PLACE), i, label, at == Some(n)) {
                 self.visit(route)
             }
         }
@@ -695,7 +728,7 @@ impl Desk {
     pub fn rail(&mut self, ui: &mut Ui) {
         let a = ui.available();
         let at = sidebar_index(&self.route);
-        self.v.liked_apart = true;
+        self.v.liked_apart = self.place_shown("Liked Songs");
         let line = |ui: &mut Ui, y: f32, i: Icon, label: &'static str, on: bool| {
             let b = sub(a, a.width() * 0.5 - 22., y, 44., 34.);
             let (r, h) = hit(ui, label, b, tr(label));
@@ -709,7 +742,7 @@ impl Desk {
             r.clicked()
         };
         let mut y = 12.;
-        for (n, (i, label, route)) in self.places().into_iter().enumerate().skip(1) {
+        for (n, (i, label, route)) in self.shown_places().into_iter().filter(|(n, _)| *n > 0) {
             if line(ui, y, i, label, at == Some(n)) {
                 self.visit(route)
             }
@@ -1729,6 +1762,7 @@ impl Desk {
             let next = !self.extra.compact;
             self.fold_library(next)
         }
+        self.menu_settings(ui, &q);
         #[cfg(windows)]
         {
             if !searching { group(ui, tr("Startup and window behavior")); }
@@ -2099,6 +2133,40 @@ impl Desk {
             self.startup = None;
         }
     }
+    /// Which places the menu on the left has. Each one opens from here, in the menu or not.
+    fn menu_settings(&mut self, ui: &mut Ui, q: &str) {
+        let searching = !q.is_empty();
+        // The Spotify look keeps its search field and has Liked Songs in the library.
+        let places: Vec<_> = self
+            .places()
+            .into_iter()
+            .filter(|(_, label, _)| OPTIONAL_PLACES.contains(label) && !(css::spotify() && matches!(*label, "Search" | "Liked Songs")))
+            .collect();
+        if !searching {
+            group(ui, tr("Menu"));
+            ui.styled_text(tr("Turned off, a place leaves the menu on the left and opens from here."), TextStyle::new(14.).wrap(ui.available_width()), muted_color());
+        }
+        let open = button_width(ui, tr("Open"), 14., 32., 64.);
+        for (_, label, route) in places {
+            if searching {
+                if !settings_hit_any(q, &[label, "Menu"]) {
+                    continue;
+                }
+                settings_mark();
+            }
+            let b = setting_row(ui, tr(label), open + 12. + 52.);
+            if pill(ui, ("open-place", label), sub(b, 0., 0., open, 34.), tr("Open"), None, false) {
+                self.visit(route)
+            }
+            let mut shown = self.place_shown(label);
+            let r = ui.in_rect(("menu-place", label), sub(b, b.width() - 52., 3., 52., 32.), |ui| ui.add(Toggle::new(&mut shown).scale(0.86).tint(accent_color())));
+            ui.ctx.access_label(r.id, &tf("Show {name} in the menu", &[("name", tr(label))]));
+            if r.changed() {
+                set_shown(&mut self.extra.hidden_places, label, shown);
+                self.save()
+            }
+        }
+    }
     pub fn setting(&self, ui: &mut Ui, label: &str) -> Option<Rect> {
         let size = control_width(ui);
         self.setting_with(ui, label, size)
@@ -2386,6 +2454,17 @@ fn group(ui: &mut Ui, s: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn places_leave_the_menu_and_come_back_once() {
+        let mut hidden = Vec::new();
+        set_shown(&mut hidden, "Stats", false);
+        set_shown(&mut hidden, "Stats", false);
+        set_shown(&mut hidden, "Song quiz", false);
+        assert_eq!(hidden, ["Stats", "Song quiz"]);
+        set_shown(&mut hidden, "Stats", true);
+        assert_eq!(hidden, ["Song quiz"]);
+        assert!(!OPTIONAL_PLACES.iter().any(|p| ["Home", "Library", "Settings"].contains(p)), "these always stay");
+    }
     #[test]
     fn the_account_card_leads_to_the_own_profile_and_counts_its_people() {
         let user = |name: &str| actions::UserProfile { username: name.into(), ..Default::default() };
