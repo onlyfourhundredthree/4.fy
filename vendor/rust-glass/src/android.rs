@@ -46,9 +46,12 @@ pub fn with_context<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Res
     done.map_err(|e| log::warn!("android: {e}")).ok()
 }
 
+/// `Intent.FLAG_ACTIVITY_NEW_TASK`.
+const NEW_TASK: i32 = 0x1000_0000;
+
 /// Opens `url` in the app Android has for it: a browser, or the app of the site.
 pub(crate) fn open_url(url: &str) {
-    with_context(|env, activity| {
+    with_context(|env, app| {
         let text = env.new_string(url)?;
         let uri = env
             .call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&text)])?
@@ -59,20 +62,23 @@ pub(crate) fn open_url(url: &str) {
             "(Ljava/lang/String;Landroid/net/Uri;)V",
             &[JValue::Object(&action), JValue::Object(&uri)],
         )?;
-        env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)])?;
+        // Android 9 and later start an activity from the application, which is no activity, only
+        // in a task of its own: without it they throw, and nothing opens.
+        env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(NEW_TASK)])?;
+        env.call_method(app, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)])?;
         Ok(())
     });
 }
 
-fn clipboard_manager<'a>(env: &mut JNIEnv<'a>, activity: &JObject) -> jni::errors::Result<JObject<'a>> {
+fn clipboard_manager<'a>(env: &mut JNIEnv<'a>, app: &JObject) -> jni::errors::Result<JObject<'a>> {
     let name = env.new_string("clipboard")?;
-    env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&name)])?.l()
+    env.call_method(app, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&name)])?.l()
 }
 
 /// Puts `text` on the clipboard of the system.
 pub(crate) fn set_clipboard(text: &str) {
-    with_context(|env, activity| {
-        let manager = clipboard_manager(env, activity)?;
+    with_context(|env, app| {
+        let manager = clipboard_manager(env, app)?;
         let label = env.new_string("text")?;
         let text = env.new_string(text)?;
         let clip = env
@@ -90,15 +96,15 @@ pub(crate) fn set_clipboard(text: &str) {
 
 /// The text on the clipboard of the system. Android gives it only to the app in front.
 pub(crate) fn clipboard_text() -> Option<String> {
-    with_context(|env, activity| {
-        let manager = clipboard_manager(env, activity)?;
+    with_context(|env, app| {
+        let manager = clipboard_manager(env, app)?;
         let clip = env.call_method(&manager, "getPrimaryClip", "()Landroid/content/ClipData;", &[])?.l()?;
         if clip.is_null() || env.call_method(&clip, "getItemCount", "()I", &[])?.i()? < 1 {
             return Ok(None);
         }
         let item = env.call_method(&clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", &[JValue::Int(0)])?.l()?;
         let chars = env
-            .call_method(&item, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;", &[JValue::Object(activity)])?
+            .call_method(&item, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;", &[JValue::Object(app)])?
             .l()?;
         if chars.is_null() {
             return Ok(None);
