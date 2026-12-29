@@ -106,7 +106,8 @@ pub trait App {
     /// own frame. Corners stay square when maximized, in full screen and where
     /// the surface cannot be transparent. Read when the window is created.
     fn corner_radius(&self) -> f32 { 0.0 }
-    /// Minimum time between scheduled frames. None allows display refresh rate.
+    /// Minimum time between scheduled frames. None allows display refresh rate. Android is asked
+    /// to run the screen at this rate while the app is in front, where it can.
     fn frame_limit(&self) -> Option<Duration> { None }
     /// How much larger than usual the interface is drawn. It stops where the window
     /// would have less room than [`Options::min_size`].
@@ -478,19 +479,38 @@ pub const RELEASE_AFTER: Duration = Duration::from_secs(10);
 /// (software rendering, or a surface with nothing to present to) returns at
 /// once, so an uncapped frame rate would spin the event loop. Explicit limits
 /// (60/90 fps or Energy saver) are honored even when the surface is unpaced.
+///
+/// A surface that paces waits for the screen the last bit of a limit, [`VSYNC_SLACK`] at most. A
+/// frame that waited the whole limit on a screen with that refresh rate would start a little late
+/// now and then, miss the refresh, and leave the frame before on the screen twice as long.
 fn frame_interval(limit: Option<Duration>, paced: bool) -> Option<Duration> {
-    if paced { limit } else { limit.or(Some(UNPACED_INTERVAL)) }
+    if paced { limit.map(|dt| dt - (dt / 16).min(VSYNC_SLACK)) } else { limit.or(Some(UNPACED_INTERVAL)) }
+}
+
+/// The most of a frame limit that a surface which paces leaves to the screen.
+const VSYNC_SLACK: Duration = Duration::from_millis(2);
+
+/// The frames a second of a limit, for the system, or 0 for as many as the screen shows.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn frame_rate(limit: Option<Duration>) -> u32 {
+    limit.filter(|dt| !dt.is_zero()).map_or(0, |dt| (1.0 / dt.as_secs_f64()).round() as u32)
 }
 
 #[test]
 fn frames_the_surface_does_not_pace_are_limited() {
     let eco = Duration::from_micros(33333);
+    let fps60 = Duration::from_micros(16666);
     let fps90 = Duration::from_micros(11111);
     assert_eq!(frame_interval(None, true), None);
-    assert_eq!(frame_interval(Some(eco), true), Some(eco));
     assert_eq!(frame_interval(None, false), Some(UNPACED_INTERVAL));
     assert_eq!(frame_interval(Some(eco), false), Some(eco));
     assert_eq!(frame_interval(Some(fps90), false), Some(fps90));
+    // The screen does the end of the wait, a sixteenth of it and never more than 2 ms.
+    assert_eq!(frame_interval(Some(eco), true), Some(eco - VSYNC_SLACK));
+    assert_eq!(frame_interval(Some(fps60), true), Some(fps60 - fps60 / 16));
+    assert!(frame_interval(Some(fps60), true).unwrap() > Duration::from_micros(15500));
+    assert_eq!((frame_rate(Some(eco)), frame_rate(Some(fps60)), frame_rate(Some(fps90))), (30, 60, 90));
+    assert_eq!((frame_rate(None), frame_rate(Some(Duration::ZERO))), (0, 0));
 }
 
 /// Pixels per point of a window of `size` pixels, with the zoom of the app as far as it leaves
@@ -623,6 +643,8 @@ struct Host<A: App> {
     released: bool,
     #[cfg(target_os = "android")]
     typing: crate::android::Typing,
+    #[cfg(target_os = "android")]
+    rate: crate::android::FrameRate,
 }
 
 /// Opens a window and runs `app` until the window closes.
@@ -668,6 +690,8 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         released: false,
         #[cfg(target_os = "android")]
         typing: Default::default(),
+        #[cfg(target_os = "android")]
+        rate: Default::default(),
     };
     let ran = el.run_app(&mut host).map_err(|e| e.to_string());
     host.app.closed();
@@ -913,6 +937,9 @@ impl<A: App> Host<A> {
             live.config.height = height;
             if live.raster.is_none() { live.surface.configure(&live.gpu.device, &live.config); }
         }
+        // A screen of 90 or 120 Hz that can run at the limit of the app runs at it.
+        #[cfg(target_os = "android")]
+        self.rate.set(&live.window, frame_rate(self.app.frame_limit()));
         let now = Instant::now();
         let mut interval = 0.0;
         if self.was_animating {

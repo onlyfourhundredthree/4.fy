@@ -91,6 +91,70 @@ impl Typing {
     }
 }
 
+/// The frames a second that Android was told of, for the window it was told of.
+#[derive(Default)]
+pub(crate) struct FrameRate {
+    told: Option<(usize, u32)>,
+}
+
+impl FrameRate {
+    /// Tells Android that the window draws `fps` frames a second, 0 for as many as the screen
+    /// shows. A screen that can run at that rate, as most of 90 and 120 Hz can at 60, then does
+    /// while the app is in front, and the frames of the app follow its refreshes one each, none
+    /// shown longer than the one before. Android 11 and later: 10 has no way to tell it.
+    pub(crate) fn set(&mut self, window: &winit::window::Window, fps: u32) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = window.window_handle() else { return };
+        let RawWindowHandle::AndroidNdk(h) = handle.as_raw() else { return };
+        let ptr = h.a_native_window.as_ptr();
+        // A new window after the app was away starts without it.
+        if self.told == Some((ptr as usize, fps)) {
+            return;
+        }
+        self.told = Some((ptr as usize, fps));
+        let Some(set) = set_frame_rate() else { return };
+        // SAFETY: winit holds the window while the app draws in it, on this thread, and the
+        // function is `ANativeWindow_setFrameRate` of the NDK, with its signature.
+        let r = unsafe { set(ptr, fps as f32, FRAME_RATE_COMPATIBILITY_DEFAULT) };
+        if r != 0 {
+            log::warn!("android: setFrameRate({fps}) gave {r}");
+        }
+    }
+}
+
+/// `ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT`: frames that the app draws as it likes, not
+/// a video.
+const FRAME_RATE_COMPATIBILITY_DEFAULT: i8 = 0;
+
+type SetFrameRate = unsafe extern "C" fn(*mut std::ffi::c_void, f32, i8) -> i32;
+
+/// `ANativeWindow_setFrameRate`, which Android 11 brought. Looked up while the app runs, as an
+/// app that linked it would not start on Android 10.
+fn set_frame_rate() -> Option<SetFrameRate> {
+    use std::ffi::{c_char, c_int, c_void};
+    #[link(name = "dl")]
+    unsafe extern "C" {
+        fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    const RTLD_NOW: c_int = 2;
+    static FOUND: std::sync::OnceLock<Option<SetFrameRate>> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        [c"libnativewindow.so", c"libandroid.so"].into_iter().find_map(|lib| {
+            // SAFETY: both are libraries of the NDK, which an app may open, with a name that
+            // ends in a nul.
+            let handle = unsafe { dlopen(lib.as_ptr(), RTLD_NOW) };
+            if handle.is_null() {
+                return None;
+            }
+            // SAFETY: a symbol of the library that was opened, also with a nul at its end.
+            let f = unsafe { dlsym(handle, c"ANativeWindow_setFrameRate".as_ptr()) };
+            // SAFETY: the symbol is the function of that name, of the signature of `SetFrameRate`.
+            (!f.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, SetFrameRate>(f) })
+        })
+    })
+}
+
 /// `Intent.FLAG_ACTIVITY_NEW_TASK`.
 const NEW_TASK: i32 = 0x1000_0000;
 
