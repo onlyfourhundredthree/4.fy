@@ -21,10 +21,12 @@
 
         <!-- The whole app is the Rust library librustify.so, which GameActivity loads and
              starts. The activity keeps living when the phone turns or the keyboard opens:
-             the Rust side only sees its window change size. -->
+             the Rust side only sees its window change size. Every change is listed, bold text
+             and a new SIM card too: one left out makes a new activity, and MainActivity ends
+             the app then. -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|fontWeightAdjustment|grammaticalGender|colorMode|touchscreen|mcc|mnc"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
