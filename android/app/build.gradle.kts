@@ -70,4 +70,8 @@ dependencies {
     implementation("androidx.games:games-activity:4.4.0")
     // GameActivity is an AppCompatActivity, and needs it at run time.
     implementation("androidx.appcompat:appcompat:1.7.0")
+    // appcompat brings kotlin-stdlib 1.8.22, and a library under it the jdk7 and jdk8 parts of
+    // 1.6.21, whose classes are in kotlin-stdlib since 1.8: the build stops on them twice.
+    // The Kotlin plugin lines them up, but this app has no Kotlin, so its BOM does it.
+    implementation(platform("org.jetbrains.kotlin:kotlin-bom:1.8.22"))
 }
