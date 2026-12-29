@@ -68,8 +68,9 @@ impl Play {
     pub fn day(&self) -> i64 {
         self.local().div_euclid(DAY)
     }
-    fn hour(&self) -> usize {
-        (self.local().rem_euclid(DAY) / HOUR) as usize
+    /// When it stopped, on the clock of this computer.
+    fn end(&self) -> i64 {
+        self.local() + self.ms as i64
     }
 }
 
@@ -373,6 +374,24 @@ pub struct Summary {
     pub bars: Vec<u64>,
     /// The time heard in the span before, to compare.
     pub before: u64,
+    /// The plays of a day, in the order they began, for what was heard in each of its hours.
+    pub heard: Vec<Play>,
+}
+
+/// The bar of a span that the moment `t` of this computer is in, and the moment that bar ends.
+fn bar_at(span: Span, from: i64, t: i64) -> (usize, i64) {
+    let day = t.div_euclid(DAY);
+    match span {
+        Span::Day => {
+            let hour = (t - from * DAY).div_euclid(HOUR);
+            (hour.max(0) as usize, from * DAY + (hour + 1) * HOUR)
+        }
+        Span::Week | Span::Month => ((day - from).max(0) as usize, (day + 1) * DAY),
+        Span::Year => {
+            let (y, m, _) = model::civil_from_days(day);
+            ((m - 1) as usize, model::days_from_civil(y + m / 12, m % 12 + 1, 1) * DAY)
+        }
+    }
 }
 
 pub fn summarize(span: Span, from: i64, to: i64, plays: &[Play], before: u64) -> Summary {
@@ -388,15 +407,19 @@ pub fn summarize(span: Span, from: i64, to: i64, plays: &[Play], before: u64) ->
     // The latest play of a song leaves its name and cover.
     let mut order: Vec<&Play> = plays.iter().collect();
     order.sort_by_key(|p| p.at);
+    let heard = if span == Span::Day { order.iter().map(|p| (*p).clone()).collect() } else { Vec::new() };
     for p in order {
         ms += p.ms;
-        let bar = match span {
-            Span::Day => p.hour(),
-            Span::Year => (model::civil_from_days(p.day()).1 - 1) as usize,
-            Span::Week | Span::Month => (p.day() - from).max(0) as usize,
-        };
-        if let Some(b) = bars.get_mut(bar) {
-            *b += p.ms
+        // A long play, or a song on repeat, is heard in each hour or day it went on in, up to the
+        // end of the span: the bar of an hour holds an hour at most.
+        let (mut t, stop) = (p.local().max(from * DAY), p.end().min(to * DAY));
+        while t < stop {
+            let (bar, next) = bar_at(span, from, t);
+            let next = next.min(stop);
+            if let Some(b) = bars.get_mut(bar) {
+                *b += (next - t) as u64
+            }
+            t = next
         }
         let song = songs.entry(p.uri.as_str()).or_default();
         song.uri.clone_from(&p.uri);
@@ -436,7 +459,16 @@ pub fn summarize(span: Span, from: i64, to: i64, plays: &[Play], before: u64) ->
         top_artists: top(artists.into_values().collect()),
         bars,
         before,
+        heard,
     }
+}
+
+/// What was heard of a day in its `hour`, in the order it began, and how long in that hour.
+fn heard_in(s: &Summary, hour: usize) -> Vec<(&Play, u64)> {
+    let start = s.from * DAY + hour as i64 * HOUR;
+    let end = start + HOUR;
+    let overlap = |p: &Play| p.end().min(end) - p.local().max(start);
+    s.heard.iter().filter_map(|p| Some((p, u64::try_from(overlap(p)).ok().filter(|&ms| ms > 0)?))).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -453,6 +485,8 @@ pub struct Board {
     pub span: Span,
     /// How many spans before the one of today.
     pub back: i64,
+    /// The hour pressed on the chart of a day, and that day.
+    pub hour: Option<(i64, usize)>,
     shown: Option<(Key, Arc<Summary>)>,
     asked: Option<(Key, mpsc::Receiver<Summary>)>,
     /// The calendar, and what the listener had of artists, from all that was heard.
@@ -588,7 +622,15 @@ impl Desk {
             ui.space(30.);
             section_title(ui, tr("When you listened"));
             ui.space(10.);
-            stats_chart(ui, &s);
+            // An hour pressed shows what was heard in it; pressed again, it is put away.
+            let mut picked = self.v.stats.hour.filter(|&(day, _)| s.span == Span::Day && day == s.from).map(|(_, h)| h);
+            if let Some(i) = stats_chart(ui, &s, picked) {
+                picked = (picked != Some(i)).then_some(i);
+                self.v.stats.hour = picked.map(|h| (s.from, h))
+            }
+            if let Some(hour) = picked {
+                self.stats_hour(ui, &s, hour)
+            }
             self.stats_top(ui, tr("Top songs"), &s.top_songs, false);
             self.stats_top(ui, tr("Top artists"), &s.top_artists, true);
         }
@@ -623,6 +665,57 @@ impl Desk {
             }
         }
         text(ui, sub(a, 80., 0., room, 36.), &period(span, back, from, to), 18., Weight::Bold, WHITE)
+    }
+    /// What was heard in an hour of the day, pressed on its chart: each song when it began, and
+    /// how long it played in that hour.
+    fn stats_hour(&mut self, ui: &mut Ui, s: &Summary, hour: usize) {
+        let heard = heard_in(s, hour);
+        if heard.is_empty() {
+            return;
+        }
+        ui.space(24.);
+        let a = row(ui, 32.);
+        let title = format!("{hour:02}:00 – {:02}:00", (hour + 1) % 24);
+        mark_heading(ui, a, &title);
+        text(ui, sub(a, 0., 0., a.width() - 44., 32.), &title, section_size(), Weight::Bold, WHITE);
+        if icon(ui, "stats-hour-close", sub(a, a.width() - 32., 0., 32., 32.), Icon::Close, tr("Close"), false) {
+            self.v.stats.hour = None
+        }
+        ui.space(8.);
+        for (n, (p, ms)) in heard.into_iter().enumerate() {
+            let a = row(ui, 58.);
+            let w = a.width();
+            if let Some(route) = Route::link(&p.uri) {
+                let (hit, h) = hit_line(ui, ("stats-hour", hour, n), a, &p.title);
+                ui.painter().fill(a, 10., Color::white(0.07 * h));
+                if hit.clicked() {
+                    self.go(route)
+                }
+            }
+            let began = p.local().rem_euclid(DAY);
+            let clock = format!("{:02}:{:02}", began / HOUR, began % HOUR / 60_000);
+            center(ui, sub(a, 0., 0., 48., 58.), &clock, 13.5, Weight::Medium, MUTED);
+            self.cover(ui, sub(a, 54., 7., 44., 44.), &cover(&p.art), false, Icon::Music);
+            let artists = p.artists.iter().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ");
+            let time = format_duration_long(ms);
+            // A narrow page has the time under the name.
+            let narrow = w < 440.;
+            let words = if narrow { w - 116. } else { w - 110. - 110. };
+            let detail = match (narrow, artists.is_empty()) {
+                (true, true) => time.clone(),
+                (true, false) => format!("{artists} · {time}"),
+                (false, _) => artists,
+            };
+            if detail.is_empty() {
+                text(ui, sub(a, 110., 0., words, 58.), &p.title, 15., Weight::Semibold, WHITE)
+            } else {
+                text(ui, sub(a, 110., 9., words, 22.), &p.title, 15., Weight::Semibold, WHITE);
+                text(ui, sub(a, 110., 30., words, 20.), &detail, 13., Weight::Regular, MUTED)
+            }
+            if !narrow {
+                right(ui, sub(a, w - 110., 0., 98., 58.), &time, 13., Weight::Regular, MUTED)
+            }
+        }
     }
     fn stats_top(&mut self, ui: &mut Ui, title: &str, list: &[Ranked], artists: bool) {
         if list.is_empty() {
@@ -693,8 +786,9 @@ fn stats_tiles(ui: &mut Ui, s: &Summary) {
     }
 }
 
-/// The time heard in each part of the span, as bars.
-fn stats_chart(ui: &mut Ui, s: &Summary) {
+/// The time heard in each part of the span, as bars. An hour of a day with something heard in it
+/// can be pressed, and the one `picked` stands out. Returns the one pressed.
+fn stats_chart(ui: &mut Ui, s: &Summary, picked: Option<usize>) -> Option<usize> {
     const HIGH: f32 = 170.;
     let a = row(ui, HIGH);
     let n = s.bars.len().max(1);
@@ -703,20 +797,103 @@ fn stats_chart(ui: &mut Ui, s: &Summary) {
     let most = s.bars.iter().copied().max().unwrap_or(0).max(1);
     let base = a.bottom() - 24.;
     let room = HIGH - 24. - 8.;
+    let mut pressed = None;
     for (i, &ms) in s.bars.iter().enumerate() {
         let x = a.left() + i as f32 * (w + gap);
         let h = if ms == 0 { 3. } else { (ms as f32 / most as f32 * room).max(6.) };
         let bar = rect(x, base - h, w, h);
-        let id = ui.make_id(("stats-bar", i));
-        let r = ui.interact(id, rect(x, a.top(), w + gap, base - a.top()), Sense::Hover);
-        let t = ui.ctx.animate_bool(id.with("hover"), r.hovered, Tuning::SNAP);
-        let color = if ms == 0 { Color::white(0.1) } else { accent_color().fade(0.6 + 0.4 * t) };
+        let column = rect(x, a.top(), w + gap, base - a.top());
+        let tip = format!("{} · {}", bar_name(s, i), format_duration_long(ms));
+        let (r, t) = if s.span == Span::Day && ms > 0 {
+            hit(ui, ("stats-bar", i), column, &tip)
+        } else {
+            let id = ui.make_id(("stats-bar", i));
+            let r = ui.interact(id, column, Sense::Hover);
+            let t = ui.ctx.animate_bool(id.with("hover"), r.hovered, Tuning::SNAP);
+            (r, t)
+        };
+        if r.clicked() && s.span == Span::Day && ms > 0 {
+            pressed = Some(i)
+        }
+        let lit = match picked {
+            Some(p) if p == i => 1.,
+            Some(_) => 0.3 + 0.4 * t,
+            None => 0.6 + 0.4 * t,
+        };
+        let color = if ms == 0 { Color::white(0.1) } else { accent_color().fade(lit) };
         ui.painter().fill(bar, (w * 0.5).min(6.), color);
         if r.hovered {
-            tooltip(ui.ctx, id, bar, &format!("{} · {}", bar_name(s, i), format_duration_long(ms)))
+            tooltip(ui.ctx, r.id, bar, &tip)
         }
         if let Some(label) = bar_label(s, i) {
             center(ui, rect(x - 16., base + 6., w + 32., 16.), &label, 11.5, Weight::Medium, MUTED)
+        }
+    }
+    pressed
+}
+
+#[cfg(all(test, feature = "lab"))]
+mod frames {
+    use super::*;
+    use rust_glass::headless::Headless;
+
+    struct Demo(Desk, ImageId, Summary, Option<usize>);
+    impl App for Demo {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            background(ctx, self.1, 0x8056fa);
+            let s = self.2.clone();
+            let picked = self.3;
+            region(ctx, "page", rect(24., 16., ctx.screen.width() - 48., ctx.screen.height() - 32.), |ui| {
+                ui.spacing = 0.;
+                section_title(ui, tr("When you listened"));
+                ui.space(10.);
+                stats_chart(ui, &s, picked);
+                if let Some(hour) = picked {
+                    self.0.stats_hour(ui, &s, hour)
+                }
+            });
+        }
+    }
+
+    /// The chart of a day with an hour pressed, and what was heard in it, wide and narrow.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+    async fn hour_frames() {
+        assert!(crate::lab::fixture::active());
+        std::env::set_var("SPOTIFY_ACCESS_TOKEN", "fixture");
+        let out = PathBuf::from(std::env::var_os("LAB_OUT").unwrap());
+        let today = model::days_from_civil(2026, 12, 27);
+        let song = |n: u32, title: &str, artist: &str, h: i64, m: i64, ms: u64| Play {
+            at: (today * DAY + h * HOUR + m * 60_000 - 180 * 60_000) as u64,
+            ms,
+            tz: 180,
+            uri: format!("spotify:track:t{n}"),
+            title: title.into(),
+            artists: vec![ArtistRef { uri: format!("spotify:artist:a{n}"), name: artist.into() }],
+            ..Default::default()
+        };
+        let plays = vec![
+            song(1, "Midnight City", "Night Band", 0, 12, 240_000),
+            song(2, "A song with a title much too long to fit in one line of this page at all", "Ada, Bo", 0, 52, 600_000),
+            song(3, "Slow Lights", "Cy", 1, 4, 200_000),
+            song(4, "Ocean Hours", "Dee", 1, 45, 208 * 60_000),
+            song(5, "Paper Roads", "Eli", 5, 20, 180_000),
+        ];
+        let s = summarize(Span::Day, today, today + 1, &plays, 0);
+        for (tag, w, lang) in [("wide-en", 900u32, Language::English), ("narrow-tr", 420, Language::Turkish)] {
+            let h = 760u32;
+            let mut host = Headless::new(w, h, 1.).unwrap();
+            host.ctx.theme.dark = true;
+            Look::of(Skin::Glass, &Default::default()).apply(&mut host.ctx);
+            let desk = Desk::new(AuthSession::from_default().await.unwrap());
+            i18n::set(lang);
+            let g = glow(&mut host.ctx);
+            let mut app = Demo(desk, g, s.clone(), Some(1));
+            for _ in 0..20 {
+                host.step(&mut app, 1. / 60., &[]);
+            }
+            let frame = image::RgbaImage::from_raw(w, h, host.pixels()).unwrap();
+            frame.save(out.join(format!("hour-{tag}.png"))).unwrap();
         }
     }
 }
@@ -856,6 +1033,36 @@ mod tests {
     }
 
     #[test]
+    fn a_long_play_is_heard_in_each_hour_it_went_on_in() {
+        const MINUTE: u64 = 60_000;
+        let today = model::days_from_civil(2026, 12, 27);
+        // A song on repeat from 01:45 for three and a half hours, and one at 23:30 into tomorrow.
+        let mut long = play("spotify:track:loop", &["Ada"], today, 1, 208 * MINUTE);
+        long.at += 45 * MINUTE;
+        let mut late = play("spotify:track:late", &["Bo"], today, 23, 60 * MINUTE);
+        late.at += 30 * MINUTE;
+        let plays = [long.clone(), late.clone()];
+        let s = summarize(Span::Day, today, today + 1, &plays, 0);
+        assert_eq!(s.ms, 268 * MINUTE, "the time listened is all of it");
+        assert_eq!(&s.bars[1..6], [15 * MINUTE, 60 * MINUTE, 60 * MINUTE, 60 * MINUTE, 13 * MINUTE]);
+        assert_eq!(s.bars[23], 30 * MINUTE, "tomorrow is not in the chart of today");
+        assert!(s.bars.iter().all(|&ms| ms <= HOUR as u64));
+        let at = |hour| heard_in(&s, hour).into_iter().map(|(p, ms)| (p.uri.as_str(), ms / MINUTE)).collect::<Vec<_>>();
+        assert_eq!(at(1), [("spotify:track:loop", 15)]);
+        assert_eq!(at(3), [("spotify:track:loop", 60)]);
+        assert_eq!(at(23), [("spotify:track:late", 30)]);
+        assert!(at(6).is_empty() && at(0).is_empty());
+        // The days of a week and the months of a year are split the same way.
+        let week = summarize(Span::Week, today - 6, today + 1, &plays, 0);
+        assert_eq!(week.bars[6], 268 * MINUTE - 30 * MINUTE);
+        assert!(week.heard.is_empty(), "only a day keeps its plays");
+        let mut new_year = play("spotify:track:late", &["Bo"], model::days_from_civil(2026, 1, 31), 23, 60 * MINUTE);
+        new_year.at += 30 * MINUTE;
+        let year = summarize(Span::Year, model::days_from_civil(2026, 1, 1), model::days_from_civil(2027, 1, 1), &[new_year], 0);
+        assert_eq!(&year.bars[..3], [30 * MINUTE, 30 * MINUTE, 0]);
+    }
+
+    #[test]
     fn plays_are_kept_by_the_month_of_this_computer() {
         let dir = std::env::temp_dir().join(format!("fourify-stats-{}", uuid::Uuid::new_v4()));
         // Half past midnight on 1 January in Istanbul is still December in UTC.
@@ -953,7 +1160,7 @@ mod tests {
                 ui.space(30.);
                 section_title(&mut ui, tr("When you listened"));
                 ui.space(10.);
-                stats_chart(&mut ui, &self.summary);
+                stats_chart(&mut ui, &self.summary, None);
                 history::with_artist(&mut ui, "Ada", &self.mine);
             }
         }

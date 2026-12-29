@@ -148,7 +148,7 @@
   - Sayfada Gün/Hafta/Ay/Yıl seçimi ve öncekilere giden oklar var. Gösterilenler:
     - dinlenen dakika, dinlenme, şarkı ve sanatçı sayısı;
     - bir önceki döneme göre değişim;
-    - saatlere, günlere ya da aylara göre grafik;
+    - saatlere, günlere ya da aylara göre grafik. Uzun bir dinleme (ör. tekrarda kalan şarkı) sürdüğü her saate, güne ya da aya bölünür; bir saat en fazla 60 dakika gösterir. Dönemin sonunu aşan kısım grafiğe girmez ama toplam dakikada sayılır. Gün grafiğinde dinleme olan bir saate tıklanınca altında o saatte çalanlar açılır: başladığı saat, kapak, şarkı, sanatçılar ve o saat içinde çalınan süre. Aynı saate tekrar tıklamak ya da çarpı kapatır, başka güne geçince kapanır;
     - en çok dinlenen 10 şarkı ve 10 sanatçı (dinlenme sayısına, eşitse süreye göre).
   - Hafta pazartesi başlar. Sanatçının resmi yerine en son dinlenen şarkısının kapağı görünür.
   - Özet pencereden ayrı bir iş parçacığında hesaplanır. Yeni dinleme kaydedilince ya da gün değişince yenilenir.
