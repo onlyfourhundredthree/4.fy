@@ -1243,16 +1243,27 @@ impl Context {
         self.access.requests.push((id, a));
     }
 
+    fn access_layers(&self) -> Vec<LayerInfo> {
+        self.drawn.iter().map(|&i| LayerInfo { index: i, id: self.layers[i].id, order: self.layers[i].order }).collect()
+    }
+
     /// Returns the full accessibility tree of the last frame for AccessKit.
     pub fn access_update(&self, title: &str) -> accesskit::TreeUpdate {
-        let layers: Vec<LayerInfo> = self
-            .drawn
-            .iter()
-            .map(|&i| LayerInfo { index: i, id: self.layers[i].id, order: self.layers[i].order })
-            .collect();
         crate::accessibility::tree(
             &self.access.nodes,
-            &layers,
+            &self.access_layers(),
+            self.focus,
+            self.pixels_per_point,
+            self.screen,
+            title,
+        )
+    }
+
+    /// A number that is the same for two frames whose [`Self::access_update`] is.
+    pub(crate) fn access_fingerprint(&self, title: &str) -> u64 {
+        crate::accessibility::fingerprint(
+            &self.access.nodes,
+            &self.access_layers(),
             self.focus,
             self.pixels_per_point,
             self.screen,

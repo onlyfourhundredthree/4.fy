@@ -293,6 +293,8 @@ struct Live {
     corner: f32,
     cursor: Cursor,
     access: accesskit_winit::Adapter,
+    /// [`Context::access_fingerprint`] of the last tree AccessKit took, which then needs no other.
+    access_sent: Option<u64>,
     /// Caret rectangle given to the input method, `None` while no field has focus.
     ime: Option<Rect>,
     /// The surface shows the last frame the renderer drew. One that was configured since does
@@ -836,7 +838,7 @@ impl<A: App> Host<A> {
         log::info!("rendering on {}", gpu.describe());
         let info = gpu.adapter.get_info();
         self.ctx.graphics = format!("{}, {:?}, {:?}, driver {} {}", info.name, info.device_type, info.backend, info.driver, info.driver_info).trim_end().trim_end_matches(", driver").into();
-        Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, ime: None, shown: false })
+        Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, access_sent: None, ime: None, shown: false })
     }
 
     fn hide(&mut self, el: &ActiveEventLoop) {
@@ -887,7 +889,7 @@ impl<A: App> Host<A> {
                 p.config.width = 0;
                 self.app.host_window(window.clone());
                 let Parked { gpu, config, renderer, .. } = p;
-                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, cursor: Cursor::Default, access, ime: None, shown: false });
+                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, cursor: Cursor::Default, access, access_sent: None, ime: None, shown: false });
             }
             Err(e) => {
                 log::error!("the window stays hidden: {e}");
@@ -989,9 +991,21 @@ impl<A: App> Host<A> {
         if let Some(t) = &mut self.touch {
             t.seen = true;
         }
+        // Once anything on Windows has asked for the tree, it is sent for every frame from then on.
+        // A frame that changed nothing in it, such as one that only fades a color, sends nothing.
         if self.ctx.accessibility() {
             let (ctx, title) = (&self.ctx, &self.options.title);
-            live.access.update_if_active(|| ctx.access_update(title));
+            let now = ctx.access_fingerprint(title);
+            if live.access_sent != Some(now) {
+                let mut taken = false;
+                live.access.update_if_active(|| {
+                    taken = true;
+                    ctx.access_update(title)
+                });
+                if taken {
+                    live.access_sent = Some(now)
+                }
+            }
         }
         if live.ime != self.ctx.ime_area {
             match self.ctx.ime_area {
@@ -1386,6 +1400,12 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 return;
             }
         };
+        // A screen reader that comes, or comes back, gets the whole tree.
+        if !matches!(ev.window_event, W::ActionRequested(_))
+            && let Some(live) = &mut self.live
+        {
+            live.access_sent = None
+        }
         match ev.window_event {
             W::InitialTreeRequested => self.ctx.set_accessibility(true),
             W::ActionRequested(req) => {

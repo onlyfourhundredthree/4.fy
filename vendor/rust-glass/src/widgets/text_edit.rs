@@ -755,6 +755,22 @@ mod tests {
     }
 
     #[test]
+    fn a_tree_that_did_not_change_is_not_told_again() {
+        let (mut ctx, mut text) = typed(&[Event::Text("ab".into())]);
+        let before = ctx.access_fingerprint("");
+        frame(&mut ctx, &mut text, true, &[]);
+        assert_eq!(ctx.access_fingerprint(""), before, "a frame that changed nothing");
+        assert_ne!(ctx.access_fingerprint("Fourify"), before, "the title is in the tree");
+        frame(&mut ctx, &mut text, true, &[Event::Key(Key::Left)]);
+        let moved = ctx.access_fingerprint("");
+        assert_ne!(moved, before, "the caret moved");
+        frame(&mut ctx, &mut text, true, &[Event::Text("c".into())]);
+        assert_ne!(ctx.access_fingerprint(""), moved, "one letter more");
+        frame(&mut ctx, &mut text, false, &[]);
+        assert_ne!(ctx.access_fingerprint(""), moved, "the field cannot be used");
+    }
+
+    #[test]
     fn a_screen_reader_follows_the_caret() {
         let s = "да 👩‍🚀!";
         let shift = Event::Modifiers(Modifiers { shift: true, ..Default::default() });

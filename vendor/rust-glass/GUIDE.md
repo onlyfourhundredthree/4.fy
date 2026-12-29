@@ -767,7 +767,7 @@ Input methods for Chinese, Japanese, Korean and other scripts work in every text
 
 ## Accessibility
 
-Screen readers see every built in widget with its role, name, value and state, and can operate it: press buttons, flip switches, move sliders, pick tabs and segments, and set the text of fields. The tree goes to the platform through [AccessKit](https://accesskit.dev). It is built only while a screen reader listens, so an app without one pays nothing.
+Screen readers see every built in widget with its role, name, value and state, and can operate it: press buttons, flip switches, move sliders, pick tabs and segments, and set the text of fields. The tree goes to the platform through [AccessKit](https://accesskit.dev). It is built only while a screen reader listens, so an app without one pays nothing. A frame that changed nothing in it, such as one that only fades a color, sends it no new tree.
 
 It has been checked with Windows UI Automation. VoiceOver on macOS and Orca on Linux have not been tried yet.
 
