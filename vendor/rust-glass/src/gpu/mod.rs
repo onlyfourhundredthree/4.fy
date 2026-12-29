@@ -887,6 +887,9 @@ pub struct Renderer {
     half_shapes: Vec<u32>,
     /// Lists of the last frame, kept so a frame allocates nothing.
     plan: Plan,
+    /// The part of the frame that changed, once [`Self::prepare`] planned it and until it is
+    /// drawn or skipped.
+    prepared: Option<Px>,
     scratch: Scratch,
     stats_out: Vec<(u64, f32, f32)>,
     pub frame_stats: FrameStats,
@@ -1191,6 +1194,7 @@ impl Renderer {
             glass_scratch: Vec::new(),
             half_shapes: Vec::new(),
             plan: Plan::default(),
+            prepared: None,
             scratch: Scratch::default(),
             stats_out: Vec::new(),
             quality: Quality::Auto,
@@ -1764,14 +1768,14 @@ impl Renderer {
         self.readbacks.iter().any(|r| r.state.load(Ordering::Acquire) != 0)
     }
 
-    /// Draws the frame with `fill` of the pixels of a target `out_w` by `out_h`, in each
-    /// direction, and stretches it over the target. `data` is drawn at its pixels per point
-    /// times `fill`, see [`scene_size`].
-    pub fn render(&mut self, data: &DrawData, target: &wgpu::TextureView, out_w: u32, out_h: u32, fill: f32) {
+    /// Plans the frame of `data` for [`Self::render`] with the same sizes, and finds the part of
+    /// it that changed since the last frame. False when nothing did: then the render would only
+    /// copy the last frame to the target again, and a target that still shows it can keep it,
+    /// see [`Self::skip`].
+    pub fn prepare(&mut self, data: &DrawData, out_w: u32, out_h: u32, fill: f32) -> bool {
         let (w, h) = scene_size(out_w, out_h, fill);
         self.set_quality(data.quality);
         self.ensure_targets(w, h);
-        let (dev, q) = (self.device.clone(), self.queue.clone());
         let tex = self.targets.as_ref().unwrap().tex;
         let screen = Px { x0: 0.0, y0: 0.0, x1: tex.0 as f32, y1: tex.1 as f32 };
         let mut grid = std::mem::take(&mut self.grid);
@@ -1792,6 +1796,43 @@ impl Renderer {
             Some(f) => f.area,
             None => Px { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 },
         };
+        self.plan = plan;
+        self.prepared = Some(area);
+        !area.empty()
+    }
+
+    /// Leaves out the frame that [`Self::prepare`] found unchanged. The target keeps the last.
+    pub fn skip(&mut self) {
+        if self.prepared.take().is_some() {
+            let fs = &mut self.frame_stats;
+            (fs.passes, fs.shapes, fs.captured_px, fs.redrawn_px) = (0, 0, 0, 0);
+        }
+    }
+
+    /// Gives up the frame that [`Self::prepare`] planned, for a target that was not there. What
+    /// changed in it is then not drawn, so the next frame is drawn in full.
+    pub fn abandon(&mut self) {
+        if self.prepared.take().is_some() {
+            self.damage.valid = false;
+        }
+    }
+
+    /// Draws the frame with `fill` of the pixels of a target `out_w` by `out_h`, in each
+    /// direction, and stretches it over the target. `data` is drawn at its pixels per point
+    /// times `fill`, see [`scene_size`]. It is planned first unless [`Self::prepare`] did that.
+    pub fn render(&mut self, data: &DrawData, target: &wgpu::TextureView, out_w: u32, out_h: u32, fill: f32) {
+        let area = match self.prepared.take() {
+            Some(area) => area,
+            None => {
+                self.prepare(data, out_w, out_h, fill);
+                self.prepared.take().expect("just planned")
+            }
+        };
+        let (w, h) = scene_size(out_w, out_h, fill);
+        let (dev, q) = (self.device.clone(), self.queue.clone());
+        let tex = self.targets.as_ref().unwrap().tex;
+        let screen = Px { x0: 0.0, y0: 0.0, x1: tex.0 as f32, y1: tex.1 as f32 };
+        let mut plan = std::mem::take(&mut self.plan);
         let dirty = std::mem::take(&mut self.damage.dirty);
         let mut sc = std::mem::take(&mut self.scratch);
         let nothing = area.empty();

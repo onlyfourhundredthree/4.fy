@@ -295,6 +295,9 @@ struct Live {
     access: accesskit_winit::Adapter,
     /// Caret rectangle given to the input method, `None` while no field has focus.
     ime: Option<Rect>,
+    /// The surface shows the last frame the renderer drew. One that was configured since does
+    /// not, and the next frame goes to it whether it changed or not.
+    shown: bool,
 }
 
 /// A window whose GPU is set up on another thread meanwhile, see [`Options::gpu_delay`].
@@ -833,7 +836,7 @@ impl<A: App> Host<A> {
         log::info!("rendering on {}", gpu.describe());
         let info = gpu.adapter.get_info();
         self.ctx.graphics = format!("{}, {:?}, {:?}, driver {} {}", info.name, info.device_type, info.backend, info.driver, info.driver_info).trim_end().trim_end_matches(", driver").into();
-        Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, ime: None })
+        Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, ime: None, shown: false })
     }
 
     fn hide(&mut self, el: &ActiveEventLoop) {
@@ -884,7 +887,7 @@ impl<A: App> Host<A> {
                 p.config.width = 0;
                 self.app.host_window(window.clone());
                 let Parked { gpu, config, renderer, .. } = p;
-                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, cursor: Cursor::Default, access, ime: None });
+                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, cursor: Cursor::Default, access, ime: None, shown: false });
             }
             Err(e) => {
                 log::error!("the window stays hidden: {e}");
@@ -906,6 +909,7 @@ impl<A: App> Host<A> {
             l.config.width = 1;
             l.config.height = 1;
             l.surface.configure(&l.gpu.device, &l.config);
+            l.shown = false;
         }
         let renderer = match (&mut self.live, &mut self.parked) {
             (Some(l), _) => l.renderer.as_mut(),
@@ -936,6 +940,7 @@ impl<A: App> Host<A> {
             live.config.width = width;
             live.config.height = height;
             if live.raster.is_none() { live.surface.configure(&live.gpu.device, &live.config); }
+            live.shown = false;
         }
         // A screen of 90 or 120 Hz that can run at the limit of the app runs at it.
         #[cfg(target_os = "android")]
@@ -1037,7 +1042,19 @@ impl<A: App> Host<A> {
         } else if let Some(raster)=&mut live.raster {raster.upload(&mut self.ctx); }
 
         let enc;
-        if let Some(renderer) = &mut live.renderer {
+        let square = live.corner <= 0.0 || live.window.is_maximized() || live.window.fullscreen().is_some();
+        let corner = if square { 0.0 } else { live.corner * ppp };
+        // A frame in which nothing changed goes nowhere: the window still shows the last one,
+        // and the GPU, the compositor and the battery are spared a copy of it.
+        if let Some(renderer) = &mut live.renderer
+            && !renderer.prepare(&self.ctx.paint.data, width, height, fill)
+            && live.shown
+            && renderer.corner == corner
+        {
+            enc = Instant::now();
+            renderer.skip();
+            self.info.gpu = renderer.frame_stats;
+        } else if let Some(renderer) = &mut live.renderer {
             use wgpu::CurrentSurfaceTexture as C;
             let frame = match live.surface.get_current_texture() {
                 C::Success(t) => t,
@@ -1047,26 +1064,27 @@ impl<A: App> Host<A> {
                     t
                 }
                 C::Outdated | C::Lost => {
+                    renderer.abandon();
                     live.surface.configure(&live.gpu.device, &live.config);
+                    live.shown = false;
                     self.redraw = true;
                     return;
                 }
                 _ => {
+                    renderer.abandon();
                     self.redraw = !live.window.is_minimized().unwrap_or(false);
                     return;
                 }
             };
             enc = Instant::now();
             let view = frame.texture.create_view(&Default::default());
-            let square = live.corner <= 0.0
-                || live.window.is_maximized()
-                || live.window.fullscreen().is_some();
-            renderer.corner = if square { 0.0 } else { live.corner * ppp };
+            renderer.corner = corner;
             renderer.render(&self.ctx.paint.data, &view, width, height, fill);
             self.info.gpu = renderer.frame_stats;
             self.info.drawn = crate::gpu::scene_size(width, height, fill);
             live.window.pre_present_notify();
             live.gpu.queue.present(frame);
+            live.shown = true;
             self.paced = true;
         } else {
             enc = Instant::now();

@@ -217,6 +217,47 @@ mod tests {
 
     #[test]
     #[ignore = "requires a graphics adapter"]
+    fn a_frame_that_changed_nothing_need_not_be_sent() {
+        struct Scene(f32);
+        impl App for Scene {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                let mut p = ctx.background();
+                p.gradient(rect(0., 0., 160., 120.), 0., Color::hex(0x204080), Color::hex(0xf08020), vec2(0.3, 1.));
+                p.fill(rect(self.0, 20., 40., 30.), 8., Color::WHITE);
+                p.glass(&Glass::new(rect(70., 50., 80., 60.), 16., Material::blur(12.)));
+            }
+        }
+        let mut host = Headless::new(160, 120, 1.).unwrap();
+        let mut scene = Scene(10.);
+        host.step(&mut scene, 0.016, &[]);
+        host.step(&mut scene, 0.016, &[]);
+        let shown = host.pixels();
+        let ui = |host: &mut Headless, scene: &mut Scene| {
+            run_ui(&mut host.ctx, scene, &host.info, vec2(160., 120.), 1., host.time, &[]);
+        };
+        // The same frame again: nothing to send, and the target keeps what it shows.
+        ui(&mut host, &mut scene);
+        assert!(!host.renderer.prepare(&host.ctx.paint.data, 160, 120, 1.));
+        host.renderer.skip();
+        assert_eq!(host.renderer.frame_stats.redrawn_px, 0);
+        assert!(host.pixels() == shown);
+        // A frame that changed is sent. One planned for a window that was not there is drawn in
+        // full with the next.
+        scene.0 = 30.;
+        ui(&mut host, &mut scene);
+        assert!(host.renderer.prepare(&host.ctx.paint.data, 160, 120, 1.));
+        host.renderer.abandon();
+        host.step(&mut scene, 0.016, &[]);
+        assert!(!host.last_frame_partial(), "what changed in the frame that was given up is drawn");
+        let mut fresh = Headless::new(160, 120, 1.).unwrap();
+        fresh.step(&mut Scene(30.), 0.016, &[]);
+        fresh.step(&mut Scene(30.), 0.016, &[]);
+        let differ = host.pixels().iter().zip(fresh.pixels()).filter(|(a, b)| a.abs_diff(*b) > 1).count();
+        assert_eq!(differ, 0, "the frame after the one given up differs from one drawn anew");
+    }
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
     fn a_frame_drawn_with_fewer_pixels_fills_the_window_the_same() {
         struct Scene(f32);
         impl App for Scene {
