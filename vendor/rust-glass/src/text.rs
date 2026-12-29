@@ -470,6 +470,9 @@ impl TextEngine {
         let read = || {
             let mut db = fontdb::Database::new();
             db.load_system_fonts();
+            // fontdb does not know where Android keeps them.
+            #[cfg(target_os = "android")]
+            db.load_fonts_dir("/system/fonts");
             db
         };
         let (now, loading) = match std::thread::Builder::new().name("fonts".into()).spawn(read) {
@@ -534,6 +537,8 @@ impl TextEngine {
                     "Noto Sans",
                     "DejaVu Sans",
                     "Arial",
+                    // Android.
+                    "Roboto",
                 ],
             )
             .unwrap_or_else(|| "sans-serif".into());

@@ -21,6 +21,13 @@ whatlang = "0.18"
 # Last.fm signs its requests with MD5.
 md-5 = "0.10"
 
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { workspace = true, features = ["default-tls"] }
+
+# Android has no OpenSSL for the apps to link, so rustls with the roots of Mozilla.
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { workspace = true, features = ["rustls-tls"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 zeroize = "1"

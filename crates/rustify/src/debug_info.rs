@@ -80,14 +80,16 @@ impl Desk {
     }
 }
 
-#[cfg(target_os = "linux")]
+/// Android runs on Linux, and has its `/proc` too.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn system() -> System {
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
     let field = |text: &str, key: &str| Some(text.lines().find_map(|l| l.strip_prefix(key))?.trim_matches([' ', '\t', ':', '"', '\'']).to_owned());
     let bytes = |text: &str, key: &str| Some(field(text, key)?.strip_suffix(" kB")?.parse::<u64>().ok()? * 1024);
     let memory = read("/proc/meminfo");
+    let name = if cfg!(target_os = "android") { Some("Android".to_owned()) } else { field(&read("/etc/os-release"), "PRETTY_NAME=") };
     System {
-        os: Some(format!("{}, kernel {}", known(field(&read("/etc/os-release"), "PRETTY_NAME=")), known(Some(read("/proc/sys/kernel/osrelease").trim())))),
+        os: Some(format!("{}, kernel {}", known(name), known(Some(read("/proc/sys/kernel/osrelease").trim())))),
         cpu: field(&read("/proc/cpuinfo"), "model name"),
         ram: bytes(&memory, "MemTotal"),
         ram_available: bytes(&memory, "MemAvailable"),

@@ -609,7 +609,14 @@ struct Host<A: App> {
 /// Returns an error when the window or the GPU cannot be set up.
 pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
     let start = Instant::now();
-    let el = EventLoop::<HostEvent>::with_user_event().build().map_err(|e| e.to_string())?;
+    #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+    let mut builder = EventLoop::<HostEvent>::with_user_event();
+    #[cfg(target_os = "android")]
+    {
+        use winit::platform::android::EventLoopBuilderExtAndroid;
+        builder.with_android_app(crate::android::app().ok_or("android::init was not called")?);
+    }
+    let el = builder.build().map_err(|e| e.to_string())?;
     let mut host = Host {
         app,
         touch: None,
@@ -787,6 +794,11 @@ impl<A: App> Host<A> {
             }
             return;
         }
+        self.park();
+    }
+
+    /// Destroys the window but keeps what it draws with, for [`Self::reopen`].
+    fn park(&mut self) {
         let Some(Live { window, gpu, config, renderer, .. }) = self.live.take() else { return };
         let (maximized, fullscreen) = (window.is_maximized(), window.fullscreen().is_some());
         if !maximized && !fullscreen {
@@ -1306,7 +1318,20 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         self.clipboard = None;
     }
 
+    /// Android takes the surface away when the app goes to the background, and gives a new one
+    /// when it is back in front.
+    fn suspended(&mut self, _el: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        self.park();
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        if self.parked.is_some() {
+            self.reopen(el);
+            self.redraw = true;
+            return;
+        }
         if self.live.is_some() || self.parked.is_some() || self.bare.is_some() {
             return;
         }
@@ -1431,6 +1456,14 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                     alt: s.alt_key(),
                     command: if cfg!(target_os = "macos") { s.super_key() } else { s.control_key() },
                 }));
+            }
+            // The back key of a phone goes back, as the back button of a mouse does.
+            WindowEvent::KeyboardInput { event, .. }
+                if cfg!(target_os = "android")
+                    && event.state == ElementState::Pressed
+                    && matches!(event.logical_key, WKey::Named(NamedKey::BrowserBack | NamedKey::GoBack)) =>
+            {
+                self.events.push(Event::Back)
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // A whole chord may arrive between redraws. Use the most
@@ -1607,15 +1640,21 @@ fn open_url(u: &str) {
     if !(u.starts_with("https://") || u.starts_with("http://")) {
         return;
     }
-    #[cfg(target_os = "windows")]
-    let r = open_url_windows(u);
-    // Something has to wait for the program, or it stays in the process list until this one ends.
-    #[cfg(not(target_os = "windows"))]
-    let r = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" })
-        .arg(u)
-        .spawn()
-        .map(|mut child| drop(std::thread::spawn(move || child.wait())));
-    if let Err(e) = r {
-        log::warn!("could not open {u}: {e}");
+    #[cfg(target_os = "android")]
+    crate::android::open_url(u);
+    #[cfg(not(target_os = "android"))]
+    {
+        #[cfg(target_os = "windows")]
+        let r = open_url_windows(u);
+        // Something has to wait for the program, or it stays in the process list until this one
+        // ends.
+        #[cfg(not(target_os = "windows"))]
+        let r = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" })
+            .arg(u)
+            .spawn()
+            .map(|mut child| drop(std::thread::spawn(move || child.wait())));
+        if let Err(e) = r {
+            log::warn!("could not open {u}: {e}");
+        }
     }
 }

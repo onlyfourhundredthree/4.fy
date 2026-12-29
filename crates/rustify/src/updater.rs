@@ -532,11 +532,12 @@ fn stage_update(
     _progress: &DownloadProgress,
 ) -> Result<StagedUpdate, String> {
     let (stage, target, desktop) = finalize_update(r, part)?;
+    let spawn = target.clone();
     Ok(StagedUpdate {
         install: StagedInstall::ReplaceExe {
             stage,
             target,
-            spawn: target.clone(),
+            spawn,
             user_desktop: desktop,
         },
         cleanup: true,
@@ -812,7 +813,8 @@ impl Drop for Updater {
 
 impl Updater {
     pub fn check(&mut self, manual: bool) {
-        if self.check_rx.is_some() || self.transfer.is_some() {
+        // The app of Android is updated as an APK, not by replacing a program.
+        if cfg!(target_os = "android") || self.check_rx.is_some() || self.transfer.is_some() {
             return;
         }
         if self.offer.is_some() && self.closing_at.is_none() && manual {
