@@ -204,6 +204,39 @@ pub fn save_song(path: &Path) -> bool {
     }) == Some(true)
 }
 
+/// Puts the card at `path` in the Pictures folder of the phone as `name`, `share::PHONE_PICTURES`,
+/// where the gallery shows it (Files.java). False when Android did not take it.
+pub fn save_picture(path: &Path, name: &str) -> bool {
+    rust_glass::android::with_context(|env, app| {
+        let class = app_class(env, app, "app.fourify.player.Files")?;
+        let (file, name) = (env.new_string(path.to_string_lossy())?, env.new_string(name)?);
+        env.call_static_method(
+            &class,
+            "savePicture",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z",
+            &[JValue::Object(app), JValue::Object(&file), JValue::Object(&name)],
+        )?
+        .z()
+    }) == Some(true)
+}
+
+/// Opens the share menu of Android over the window for the picture at `path`, which is in the
+/// `cards` folder of Fourify, the only one res/xml/updates.xml lets other apps read. `title` heads
+/// the menu. False when Android could not open it.
+pub fn share_picture(path: &Path, title: &str) -> bool {
+    rust_glass::android::with_context(|env, app| {
+        let class = app_class(env, app, "app.fourify.player.Files")?;
+        let (file, title) = (env.new_string(path.to_string_lossy())?, env.new_string(title)?);
+        env.call_static_method(
+            &class,
+            "share",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z",
+            &[JValue::Object(app), JValue::Object(&file), JValue::Object(&title)],
+        )?
+        .z()
+    }) == Some(true)
+}
+
 /// What an app shared with Fourify, or a link of Spotify that Android opened it with
 /// (MainActivity.java). Java calls it on its main thread, also before the window is there. The
 /// window takes the link as it takes one on Windows; with no link of Spotify or of a Jam in it, it

@@ -3,7 +3,8 @@
 //! A card is drawn away from the window, on a thread of its own with a GPU device of its own that
 //! goes again once the card is made, so a card leaves nothing behind in the memory of the GPU. One
 //! is made at a time. Nothing of it leaves this computer: it goes to the clipboard on Copy and to
-//! the Pictures folder on Save, and nowhere else.
+//! the Pictures folder on Save, and nowhere else. On a phone, Share hands it to the app picked in
+//! the share menu of Android, and to no other.
 use super::*;
 use image::{DynamicImage, ImageEncoder};
 use rust_glass::{headless::Headless, text::TextAlign};
@@ -709,7 +710,8 @@ fn tell(ctx: &mut Context) {
     }
 }
 
-/// The folder of pictures of this account.
+/// The folder of pictures of this account. A phone has [`PHONE_PICTURES`] instead.
+#[cfg(not(target_os = "android"))]
 fn pictures() -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -747,9 +749,44 @@ fn save_in(dir: &Path, stem: &str, png: &[u8]) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-fn save_card(made: Arc<Made>, kind: Kind) {
+/// Where a phone saves cards, which its gallery shows: see `crate::android::save_picture`.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub const PHONE_PICTURES: &str = "Pictures/Fourify";
+/// How long a card that was shared waits for the app it went to, which may read it only when
+/// the message is sent.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+const SHARED_FOR: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// "Fourify Stats 2026-12-26 14.03.22" for a card of `kind` made now.
+fn file_name_now(kind: Kind) -> String {
     let local = session::now_ms() as i64 + i64::from(stats::utc_offset()) * 60_000;
-    let stem = file_name(kind.name(), local);
+    file_name(kind.name(), local)
+}
+
+/// The folder where a phone keeps a card to save or share until Android has taken it, the one of
+/// res/xml/updates.xml.
+#[cfg(target_os = "android")]
+fn cards_dir() -> PathBuf {
+    rustify_core::user_data::data_dir().join("cards")
+}
+
+/// Removes the cards of `dir` that are older than [`SHARED_FOR`] at `now`.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn forget_shared(dir: &Path, now: std::time::SystemTime) {
+    let Ok(list) = std::fs::read_dir(dir) else { return };
+    for entry in list.flatten() {
+        let path = entry.path();
+        let made = entry.metadata().and_then(|m| m.modified());
+        let old = made.is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > SHARED_FOR));
+        if old && path.extension().is_some_and(|e| e == "png") {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn save_card(made: Arc<Made>, kind: Kind) {
+    let stem = file_name_now(kind);
+    #[cfg(not(target_os = "android"))]
     let run = move || {
         let dir = pictures().map(|p| p.join(BRAND));
         match dir.as_deref().map(|d| save_in(d, &stem, &made.png)) {
@@ -760,8 +797,42 @@ fn save_card(made: Arc<Made>, kind: Kind) {
             _ => tell_later(Icon::Warning, tr("Couldn't save the card").into()),
         }
     };
+    // An app writes only to its own folders on Android, which the gallery does not show. The card
+    // waits in one until Android has put it in `PHONE_PICTURES`.
+    #[cfg(target_os = "android")]
+    let run = move || {
+        let saved = save_in(&cards_dir(), &stem, &made.png).is_ok_and(|path| {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let saved = crate::android::save_picture(&path, &name);
+            let _ = std::fs::remove_file(&path);
+            saved
+        });
+        if saved {
+            tell_later(Icon::Check, tf("Saved to {folder}", &[("folder", PHONE_PICTURES)]))
+        } else {
+            tell_later(Icon::Warning, tr("Couldn't save the card").into())
+        }
+    };
     if std::thread::Builder::new().name("Save card".into()).spawn(run).is_err() {
         tell_later(Icon::Warning, tr("Couldn't save the card").into())
+    }
+}
+
+/// Opens the share menu of Android for the card. The card stays in [`cards_dir`] for the app it
+/// goes to, and the next share removes it after a day.
+#[cfg(target_os = "android")]
+fn share_card(made: Arc<Made>, kind: Kind) {
+    let stem = file_name_now(kind);
+    let run = move || {
+        let dir = cards_dir();
+        forget_shared(&dir, std::time::SystemTime::now());
+        let shared = save_in(&dir, &stem, &made.png).is_ok_and(|path| crate::android::share_picture(&path, tr("Share")));
+        if !shared {
+            tell_later(Icon::Warning, tr("Couldn't share the card").into())
+        }
+    };
+    if std::thread::Builder::new().name("Share card".into()).spawn(run).is_err() {
+        tell_later(Icon::Warning, tr("Couldn't share the card").into())
     }
 }
 
@@ -772,6 +843,8 @@ struct Pressed {
     save: bool,
     #[cfg_attr(not(windows), allow(dead_code))]
     copy: bool,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    share: bool,
 }
 
 /// The dialog of `m` above the window, `t` of the way in: the card, or a place for it while it is
@@ -824,10 +897,17 @@ fn dialog(ctx: &mut Context, m: &Preview, t: f32, reduce: bool) -> Pressed {
             ui.space(18.);
             let b = row(ui, 40.);
             let save_w = button_width(ui, tr("Save"), 14., 52., 112.);
-            let copy_w = if cfg!(windows) { button_width(ui, tr("Copy"), 14., 52., 112.) } else { 0. };
             ui.add_enabled(ready, |ui| {
-                pressed.save = pill(ui, "share-save", sub(b, b.width() - save_w, 0., save_w, 40.), tr("Save"), Some(Icon::Download), true);
-                pressed.copy = cfg!(windows) && pill(ui, "share-copy", sub(b, b.width() - save_w - 10. - copy_w, 0., copy_w, 40.), tr("Copy"), Some(Icon::Copy), false);
+                // A phone sends it on most of the time, and saves it to the gallery beside that.
+                if cfg!(target_os = "android") {
+                    let share_w = button_width(ui, tr("Share"), 14., 52., 112.);
+                    pressed.share = pill(ui, "share-send", sub(b, b.width() - share_w, 0., share_w, 40.), tr("Share"), Some(Icon::Share), true);
+                    pressed.save = pill(ui, "share-save", sub(b, b.width() - share_w - 10. - save_w, 0., save_w, 40.), tr("Save"), Some(Icon::Download), false);
+                } else {
+                    let copy_w = if cfg!(windows) { button_width(ui, tr("Copy"), 14., 52., 112.) } else { 0. };
+                    pressed.save = pill(ui, "share-save", sub(b, b.width() - save_w, 0., save_w, 40.), tr("Save"), Some(Icon::Download), true);
+                    pressed.copy = cfg!(windows) && pill(ui, "share-copy", sub(b, b.width() - save_w - 10. - copy_w, 0., copy_w, 40.), tr("Copy"), Some(Icon::Copy), false);
+                }
             });
         });
     pressed
@@ -963,6 +1043,10 @@ impl Desk {
             #[cfg(windows)]
             if pressed.copy {
                 copy_card(made.clone())
+            }
+            #[cfg(target_os = "android")]
+            if pressed.share {
+                share_card(made.clone(), m.kind)
             }
         }
         if pressed.close && !closing {
@@ -1179,6 +1263,24 @@ mod tests {
         assert_eq!((first.file_name().unwrap(), second.file_name().unwrap()), ("Fourify Stats.png".as_ref(), "Fourify Stats (2).png".as_ref()));
         assert_eq!((std::fs::read(&first).unwrap(), std::fs::read(&second).unwrap()), (b"one".to_vec(), b"two".to_vec()));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_shared_card_waits_a_day_for_the_app_it_went_to() {
+        let dir = std::env::temp_dir().join(format!("fourify-shared-{}", uuid::Uuid::new_v4()));
+        let card = save_in(&dir, "Fourify Stats", b"card").unwrap();
+        let other = dir.join("notes.txt");
+        std::fs::write(&other, b"not a card").unwrap();
+        let made = std::fs::metadata(&card).unwrap().modified().unwrap();
+        forget_shared(&dir, made + SHARED_FOR - std::time::Duration::from_secs(60));
+        assert!(card.exists(), "still on its way");
+        forget_shared(&dir, made - std::time::Duration::from_secs(3600));
+        assert!(card.exists(), "a clock that went back");
+        forget_shared(&dir, made + SHARED_FOR + std::time::Duration::from_secs(60));
+        assert!(!card.exists());
+        assert!(other.exists(), "only cards go");
+        forget_shared(&dir.join("none"), made);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

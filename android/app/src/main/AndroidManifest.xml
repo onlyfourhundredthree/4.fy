@@ -66,8 +66,9 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- Lets the installer of Android read an APK that the updater downloaded, and only
-             that folder (res/xml/updates.xml). See Updates.java. -->
+        <!-- Lets the installer of Android read an APK that the updater downloaded (Updates.java),
+             and the app a card is shared with read that card (Files.java), each only when
+             Fourify gives it, and only from their folders (res/xml/updates.xml). -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"

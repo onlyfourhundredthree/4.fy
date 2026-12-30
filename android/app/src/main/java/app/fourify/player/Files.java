@@ -13,6 +13,7 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.webkit.MimeTypeMap;
+import androidx.core.content.FileProvider;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -24,7 +25,8 @@ import java.util.List;
 
 /**
  * Files through Android, for crates/rustify/src/android.rs: its chooser, for songs to add and for
- * the cover of a playlist, and the Music folder of the phone, for downloaded songs.
+ * the cover of a playlist; the Music folder of the phone, for downloaded songs; the Pictures
+ * folder, for the cards of share.rs; and the share menu, for a card to send.
  */
 final class Files {
     // What Rust asks for, numbered as Pick in android.rs.
@@ -34,6 +36,8 @@ final class Files {
     private static final int REQUEST = 0x4600;
     /** Where downloaded songs go, as offline::PHONE_FOLDER says. */
     private static final String MUSIC = Environment.DIRECTORY_MUSIC + "/Fourify";
+    /** Where saved cards go, as share::PHONE_PICTURES says. */
+    private static final String PICTURES = Environment.DIRECTORY_PICTURES + "/Fourify";
 
     /** The pick that the chooser is open for. */
     private static volatile long waiting;
@@ -176,20 +180,74 @@ final class Files {
 
     /**
      * Puts the song at {@code path} in Music/Fourify on the phone, where music players and the
-     * files app find it. Android needs no permission for files an app adds there itself. A name
-     * that is taken gets a number from Android.
+     * files app find it.
      */
     static boolean save(Context context, String path, String name, String mime) {
+        Uri songs = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        return put(context, songs, MUSIC, path, name, mime);
+    }
+
+    /** Puts the card at {@code path} in Pictures/Fourify, where the gallery shows it. */
+    static boolean savePicture(Context context, String path, String name) {
+        Uri pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        return put(context, pictures, PICTURES, path, name, "image/png");
+    }
+
+    /**
+     * Opens the share menu over the window for the card at {@code path}, which is in the folder
+     * that res/xml/updates.xml lets other apps read. The app picked in the menu may read the
+     * card, and only that file. False when the file is elsewhere.
+     */
+    static boolean share(Context context, String path, String title) {
+        Uri card;
+        try {
+            card = FileProvider.getUriForFile(context, context.getPackageName() + ".updates", new File(path));
+        } catch (RuntimeException e) {
+            return false;
+        }
+        Intent send = new Intent(Intent.ACTION_SEND)
+                .setType("image/png")
+                .putExtra(Intent.EXTRA_STREAM, card)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        // The menu shows the card from it, and passes the right to read it on.
+        send.setClipData(ClipData.newRawUri("", card));
+        Intent menu = Intent.createChooser(send, title);
+        MainActivity activity = MainActivity.current;
+        if (activity == null) {
+            try {
+                // The context is the application, which is no activity.
+                context.startActivity(menu.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return true;
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                activity.startActivity(menu);
+            } catch (RuntimeException e) {
+                // The window went meanwhile.
+            }
+        });
+        return true;
+    }
+
+    /**
+     * Puts the file at {@code path} into {@code collection} of MediaStore, in {@code folder}.
+     * Android needs no permission for files an app adds there itself. A name that is taken gets
+     * a number from Android.
+     */
+    private static boolean put(Context context, Uri collection, String folder, String path, String name, String mime) {
         ContentResolver resolver = context.getContentResolver();
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
         values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-        values.put(MediaStore.MediaColumns.RELATIVE_PATH, MUSIC);
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
         // Other apps see it only once it is whole.
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);
         Uri uri = null;
         try {
-            uri = resolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+            uri = resolver.insert(collection, values);
             if (uri == null) {
                 return false;
             }

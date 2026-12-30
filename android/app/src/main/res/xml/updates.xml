@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The folder where the updater keeps a downloaded APK: updates in the data folder of Fourify,
-     which is fourify in the files of the app (crates/rustify/src/android.rs, user_data.rs). -->
+<!-- The folders of the data folder of Fourify, which is fourify in the files of the app
+     (crates/rustify/src/android.rs, user_data.rs), that other apps may read a file of when Fourify
+     gives it to them: updates, where the updater keeps a downloaded APK for the installer
+     (Updates.java), and cards, where a card to share waits for the app it is sent with
+     (Files.java, share.rs). -->
 <paths>
     <files-path name="updates" path="fourify/updates/" />
+    <files-path name="cards" path="fourify/cards/" />
 </paths>
