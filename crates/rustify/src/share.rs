@@ -947,8 +947,8 @@ impl Desk {
     /// Shares what was heard in the span on the Stats page.
     pub fn share_stats(&mut self, ctx: &mut Context, s: &stats::Summary) {
         let calendar = self.v.stats.index.calendar(ctx);
-        let all = history::history(ctx);
-        if let Some(card) = stats_card(s, self.v.stats.back, calendar.as_deref(), all.as_deref(), stats::today()) {
+        let all = history::history(ctx).map(|h| h.days_with(&stats::live(&h)));
+        if let Some(card) = stats_card(s, self.v.stats.back, calendar.as_deref(), all.as_ref(), stats::today()) {
             self.share(ctx, card)
         }
     }

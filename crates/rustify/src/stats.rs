@@ -19,8 +19,6 @@ const HOUR: i64 = 3_600_000;
 /// The longest time between two looks at the player that counts as heard. More is a computer
 /// that slept, or a Fourify that was stuck.
 const STEP: u64 = 5_000;
-/// Lines of a top list.
-const TOP: usize = 10;
 const MONTHS: [&str; 12] = [
     "January|month",
     "February|month",
@@ -345,7 +343,7 @@ fn turns(p: &Play, length: u64) -> Option<Vec<Play>> {
 /// `lengths` of the songs that Spotify told. A month file is kept as it was next to itself, as
 /// `.bak`, before it first changes. Returns how many plays were split.
 pub fn split_long_plays(dir: &Path, lengths: &HashMap<String, u64>) -> std::io::Result<usize> {
-    history::rewrite(|| {
+    history::rewrite(dir, || {
         if dir.join(SPLIT).exists() {
             return Ok(0);
         }
@@ -392,7 +390,6 @@ pub fn split_long_plays(dir: &Path, lengths: &HashMap<String, u64>) -> std::io::
             }
         }
         fs::write(dir.join(SPLIT), b"")?;
-        KEPT.fetch_add(1, Ordering::Relaxed);
         Ok(split)
     })
 }
@@ -487,7 +484,7 @@ pub fn lacking(dir: &Path) -> Option<Lacking> {
 /// again. The first time, a month file is kept as it was as `.fill.bak`. Returns how many plays
 /// were filled.
 pub fn fill(dir: &Path, known: &HashMap<String, Known>, all: bool) -> std::io::Result<usize> {
-    history::rewrite(|| {
+    history::rewrite(dir, || {
         let first = !dir.join(FILLED).exists();
         let mut filled = 0;
         for f in months_to_fill(dir) {
@@ -512,9 +509,6 @@ pub fn fill(dir: &Path, known: &HashMap<String, Known>, all: bool) -> std::io::R
         }
         if all {
             fs::write(dir.join(FILLED), b"")?
-        }
-        if filled > 0 {
-            KEPT.fetch_add(1, Ordering::Relaxed);
         }
         Ok(filled)
     })
@@ -768,8 +762,9 @@ pub(crate) fn cover(url: &str) -> ImageSet {
 static NOW: Mutex<Tracker> = Mutex::new(Tracker::new());
 /// What plays on a phone, a speaker or another computer, as Connect tells it.
 static ELSEWHERE: Mutex<Tracker> = Mutex::new(Tracker::new());
-/// Grows with every play kept, so that a summary on screen knows that it is old.
-static KEPT: AtomicU64 = AtomicU64::new(0);
+/// The play that goes on here, and the one on another device, once they count. One that has ended
+/// stays until it is kept.
+static LIVE: Mutex<[Option<Play>; 2]> = Mutex::new([None, None]);
 /// The one [`watch`] that looks at the player.
 static WATCHER: AtomicU64 = AtomicU64::new(0);
 
@@ -777,6 +772,29 @@ static WATCHER: AtomicU64 = AtomicU64::new(0);
 static JAM: AtomicBool = AtomicBool::new(false);
 pub fn set_jam(on: bool) {
     JAM.store(on, Ordering::Relaxed)
+}
+
+fn playing_now() -> std::sync::MutexGuard<'static, [Option<Play>; 2]> {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// The plays that go on and count already, but are not kept in `h` before they end.
+pub fn live(h: &history::History) -> Vec<Play> {
+    let mut live: Vec<Play> = playing_now().iter().flatten().cloned().collect();
+    live.retain(|p| !h.plays.has(p));
+    live
+}
+/// When the plays that go on began, and how long they were heard, in steps.
+pub type Live = [(u64, u64); 2];
+/// Changes with what [`live`] gives of the days before `to`, every `step` milliseconds heard.
+/// Zeros when nothing goes on.
+pub fn live_key(step: u64, to: i64) -> Live {
+    let now = playing_now();
+    [0, 1].map(|n| now[n].as_ref().filter(|p| p.day() < to).map_or((0, 0), |p| (p.at, 1 + p.ms / step)))
+}
+/// Whether a song is heard now, here or on another device.
+fn sounding() -> bool {
+    let heard = |t: &Tracker| t.current.as_ref().is_some_and(|c| c.playing);
+    heard(&tracker()) || heard(&elsewhere())
 }
 
 /// What Spotify told of the song `uri`, which [`watch`] asked for.
@@ -883,14 +901,16 @@ pub fn watch(player: Player, connect: Option<tokio::sync::watch::Receiver<connec
                 crate::sync::soon()
             }
             aside.update(&dir, going.as_ref(), now);
+            playing_now()[0] = going;
             crate::lastfm::heard(&s);
             // Another device tells Last.fm of its own songs.
             let other = connect.as_ref().and_then(|c| heard_elsewhere(&c.borrow(), wall));
             if let Some((s, device)) = other {
-                let (ended, skipped, wanted) = {
+                let (ended, skipped, going, wanted) = {
                     let mut t = elsewhere();
                     t.device = device;
-                    (t.observe(&s, now, wall, utc_offset), t.skipped(), t.wants())
+                    let ended = t.observe(&s, now, wall, utc_offset);
+                    (ended, t.skipped(), t.going(), t.wants())
                 };
                 if let Some(uri) = wanted {
                     let _ = ask.send(uri);
@@ -902,6 +922,7 @@ pub fn watch(player: Player, connect: Option<tokio::sync::watch::Receiver<connec
                     history::record(&dir, &p);
                     crate::sync::soon()
                 }
+                playing_now()[1] = going
             }
         }
     });
@@ -935,9 +956,7 @@ fn append(dir: &Path, file: &Path, p: &Play) -> std::io::Result<()> {
 /// Adds a play to the file of its month.
 pub fn keep(dir: &Path, p: &Play) -> std::io::Result<()> {
     let (y, m, _) = model::civil_from_days(p.day());
-    append(dir, &month_file(dir, y, m), p)?;
-    KEPT.fetch_add(1, Ordering::Relaxed);
-    Ok(())
+    append(dir, &month_file(dir, y, m), p)
 }
 /// Adds a song that was skipped before it counted to the skips of its month. They are no plays:
 /// they are in a file of their own that no sum is made of, and stay on this device.
@@ -1113,22 +1132,6 @@ pub struct Summary {
     pub heard: Vec<Play>,
 }
 
-/// The bar of a span that the moment `t` of this computer is in, and the moment that bar ends.
-fn bar_at(span: Span, from: i64, t: i64) -> (usize, i64) {
-    let day = t.div_euclid(DAY);
-    match span {
-        Span::Day => {
-            let hour = (t - from * DAY).div_euclid(HOUR);
-            (hour.max(0) as usize, from * DAY + (hour + 1) * HOUR)
-        }
-        Span::Week | Span::Month => ((day - from).max(0) as usize, (day + 1) * DAY),
-        Span::Year => {
-            let (y, m, _) = model::civil_from_days(day);
-            ((m - 1) as usize, model::days_from_civil(y + m / 12, m % 12 + 1, 1) * DAY)
-        }
-    }
-}
-
 /// Whether the address `new` of a song is one to open it by rather than `old`, heard before it: the
 /// newest one, but one of Spotify before one of YouTube Music, which a phone cannot play.
 pub(crate) fn better(new: &str, old: &str) -> bool {
@@ -1138,113 +1141,7 @@ pub(crate) fn better(new: &str, old: &str) -> bool {
 /// The summary of the `plays` of a span alone.
 #[cfg(test)]
 pub fn summarize(span: Span, from: i64, to: i64, plays: &[Play], before: u64) -> Summary {
-    summary_of(span, from, to, plays, &[], before)
-}
-
-/// The summary of the `plays` of a span. The plays in `spill` began before it and went on into
-/// it: they belong to the span before, but what was heard of them in this one is on its chart.
-fn summary_of(span: Span, from: i64, to: i64, plays: &[Play], spill: &[Play], before: u64) -> Summary {
-    let n = match span {
-        Span::Day => 24,
-        Span::Year => 12,
-        Span::Week | Span::Month => (to - from).max(0) as usize,
-    };
-    let mut bars = vec![0; n];
-    let mut songs: HashMap<String, Ranked> = HashMap::new();
-    let mut artists: HashMap<String, Ranked> = HashMap::new();
-    let mut albums: HashMap<String, Ranked> = HashMap::new();
-    let mut ms = 0;
-    let spill: Vec<&Play> = spill.iter().filter(|p| p.local() < from * DAY && p.end() > from * DAY).collect();
-    // A long play, or a song on repeat, is heard in each hour or day it went on in, up to the end
-    // of the span: the bar of an hour holds an hour at most.
-    for p in plays.iter().chain(spill.iter().copied()) {
-        let (mut t, stop) = (p.local().max(from * DAY), p.end().min(to * DAY));
-        while t < stop {
-            let (bar, next) = bar_at(span, from, t);
-            let next = next.min(stop);
-            if let Some(b) = bars.get_mut(bar) {
-                *b += (next - t) as u64
-            }
-            t = next
-        }
-    }
-    // The latest play of a song leaves its name and cover.
-    let mut order: Vec<&Play> = plays.iter().collect();
-    order.sort_by_key(|p| p.at);
-    let heard = if span == Span::Day {
-        let mut all: Vec<Play> = spill.iter().chain(order.iter()).map(|p| (*p).clone()).collect();
-        all.sort_by_key(|p| p.at);
-        all
-    } else {
-        Vec::new()
-    };
-    // The song of each address, by the name it was last heard under.
-    let mut names: HashMap<&str, String> = HashMap::new();
-    for p in order.iter().rev() {
-        names.entry(p.uri.as_str()).or_insert_with(|| p.song());
-    }
-    for p in order {
-        ms += p.ms;
-        if let Some(album) = p.album.as_ref().filter(|a| !a.name.is_empty()) {
-            let key = if album.uri.is_empty() { album.name.to_lowercase() } else { album.uri.clone() };
-            let r = albums.entry(key).or_default();
-            r.uri.clone_from(&album.uri);
-            r.name.clone_from(&album.name);
-            if r.detail.is_empty() {
-                r.detail = p.artists.first().map(|a| a.name.clone()).unwrap_or_default()
-            }
-            if !p.art.is_empty() {
-                r.art.clone_from(&p.art)
-            }
-            r.plays += 1;
-            r.ms += p.ms;
-        }
-        let song = match names.get(p.uri.as_str()).and_then(|name| songs.get_mut(name)) {
-            Some(song) => song,
-            None => songs.entry(names.get(p.uri.as_str()).cloned().unwrap_or_default()).or_default(),
-        };
-        if better(&p.uri, &song.uri) {
-            song.uri.clone_from(&p.uri)
-        }
-        song.name.clone_from(&p.title);
-        song.detail = p.artists.iter().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ");
-        if !p.art.is_empty() {
-            song.art.clone_from(&p.art)
-        }
-        song.plays += 1;
-        song.ms += p.ms;
-        for a in p.artists.iter().filter(|a| !a.name.is_empty()) {
-            let artist = artists.entry(history::key(&a.uri, &a.name)).or_default();
-            artist.uri.clone_from(&a.uri);
-            artist.name.clone_from(&a.name);
-            if !p.art.is_empty() {
-                artist.art.clone_from(&p.art)
-            }
-            artist.plays += 1;
-            artist.ms += p.ms;
-        }
-    }
-    let top = |all: Vec<Ranked>| {
-        let mut all = all;
-        all.sort_by(|a, b| b.plays.cmp(&a.plays).then(b.ms.cmp(&a.ms)).then_with(|| a.name.cmp(&b.name)));
-        all.truncate(TOP);
-        all
-    };
-    Summary {
-        span,
-        from,
-        to,
-        ms,
-        plays: plays.len() as u32,
-        songs: songs.len(),
-        artists: artists.len(),
-        top_songs: top(songs.into_values().collect()),
-        top_artists: top(artists.into_values().collect()),
-        top_albums: top(albums.into_values().collect()),
-        bars,
-        before,
-        heard,
-    }
+    Summary { before, ..ledger::of(plays).summary(span, (from, from, to), None, &[]) }
 }
 
 /// What was heard of a day in its `hour`, in the order it began, and how long in that hour.
@@ -1260,10 +1157,16 @@ struct Key {
     span: Span,
     back: i64,
     today: i64,
-    kept: u64,
+    /// The sums it is worked out from.
+    version: u64,
     /// The step of time a span still going on is at.
     step: i64,
+    /// What plays now, which counts in that span at once.
+    live: Live,
 }
+
+/// How much more of the song that plays has to be heard for a summary to be worked out again.
+const TICK: u64 = 5_000;
 
 /// The choice of the page, and its summary, which is worked out away from the window.
 #[derive(Default)]
@@ -1284,10 +1187,12 @@ pub struct Board {
 impl Board {
     /// The summary of the choice, and whether a newer one is on its way. The old one stays on
     /// screen until then.
-    pub fn summary(&mut self) -> (Option<Arc<Summary>>, bool) {
+    pub fn summary(&mut self, ctx: &mut Context) -> (Option<Arc<Summary>>, bool) {
         let now = now_local();
+        let today = now.div_euclid(DAY);
         let step = if self.back == 0 { now.div_euclid(self.span.step()) } else { 0 };
-        let key = Key { span: self.span, back: self.back, today: now.div_euclid(DAY), kept: KEPT.load(Ordering::Relaxed), step };
+        let live = live_key(TICK, self.span.days(today, self.back).1);
+        let key = Key { span: self.span, back: self.back, today, version: history::version(), step, live };
         match self.asked.as_ref().map(|(k, rx)| (*k, rx.try_recv())) {
             Some((k, Ok(s))) => {
                 self.shown = Some((k, Arc::new(s)));
@@ -1297,37 +1202,26 @@ impl Board {
             _ => {}
         }
         let fresh = self.shown.as_ref().is_some_and(|(k, _)| *k == key);
-        if !fresh && self.asked.as_ref().is_none_or(|(k, _)| *k != key) {
-            let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(work(&folder(), key));
-            });
-            self.asked = Some((key, rx))
+        let same = |k: &Key| k.span == key.span && k.back == key.back;
+        // One of the same span on its way is shown first, however old it is by then: a song that
+        // plays makes it old all the time.
+        if !fresh && !self.asked.as_ref().is_some_and(|(k, _)| same(k)) {
+            if let Some(h) = history::history(ctx) {
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(work(&h, key));
+                });
+                self.asked = Some((key, rx))
+            }
         }
-        let shown = self.shown.as_ref().filter(|(k, _)| k.span == key.span && k.back == key.back);
+        let shown = self.shown.as_ref().filter(|(k, _)| same(k));
         (shown.map(|(_, s)| s.clone()), !fresh)
     }
 }
-fn work(dir: &Path, k: Key) -> Summary {
+fn work(h: &history::History, k: Key) -> Summary {
     let (from, to) = k.span.days(k.today, k.back);
     let (was, _) = k.span.days(k.today, k.back + 1);
-    let now = (k.back == 0).then(now_local);
-    let earlier = plays(dir, was, from);
-    let before = heard_before(&earlier, was, from, now);
-    summary_of(k.span, from, to, &plays(dir, from, to), &earlier, before)
-}
-
-/// How long was heard in the span of the days from `was` up to `from`, to compare with the span
-/// after it. When that one is still going on at `now`, only what was heard up to the same point
-/// of the span before counts: this morning goes with yesterday morning, not with all of it.
-fn heard_before(plays: &[Play], was: i64, from: i64, now: Option<i64>) -> u64 {
-    // A shorter month or year before is whole once its length is past.
-    let cut = now.map(|now| (was * DAY + (now - from * DAY)).min(from * DAY));
-    let heard = |p: &Play| match cut {
-        Some(cut) => u64::try_from(p.end().min(cut) - p.local()).unwrap_or(0),
-        None => p.ms,
-    };
-    plays.iter().map(heard).sum()
+    h.plays.summary(k.span, (was, from, to), (k.back == 0).then(now_local), &live(h))
 }
 
 /// A day as the app writes dates.
@@ -1421,10 +1315,13 @@ impl Desk {
             self.v.stats.back = 0;
         }
         ui.space(18.);
-        let (summary, busy) = self.v.stats.summary();
+        let (summary, busy) = self.v.stats.summary(ui.ctx);
         self.stats_period(ui, summary.as_deref());
         if busy {
             ui.ctx.request_repaint_after(Duration::from_millis(60))
+        } else if self.v.stats.back == 0 && sounding() {
+            // The song that plays counts while it does, and may come to count.
+            ui.ctx.request_repaint_after(Duration::from_secs(1))
         }
         let Some(s) = summary else {
             ui.space(60.);
@@ -2062,7 +1959,7 @@ mod tests {
         assert_eq!((s.top_songs[1].name.as_str(), s.top_songs[1].plays), ("New Name", 2));
         let mut h = history::History::default();
         plays.iter().for_each(|p| h.add(p));
-        assert_eq!(h.mine("spotify:artist:Ada", 2026).unwrap().song, Some(("spotify:track:single".into(), "Halo".into(), 2)));
+        assert_eq!(h.mine("spotify:artist:Ada", 2026, &[]).unwrap().song, Some(("spotify:track:single".into(), "Halo".into(), 2)));
     }
 
     #[test]
@@ -2356,18 +2253,19 @@ mod tests {
         let plays = [play("a", &["Ada"], yesterday, 8, 10 * MINUTE), noon, play("c", &["Cy"], yesterday, 15, 30 * MINUTE)];
         // At noon today: yesterday's morning, and the ten minutes of 11:50 before noon.
         let now = today * DAY + 12 * HOUR;
-        assert_eq!(heard_before(&plays, yesterday, today, Some(now)), 20 * MINUTE);
-        assert_eq!(heard_before(&plays, yesterday, today, None), 60 * MINUTE, "a day gone by is whole");
-        assert_eq!(heard_before(&plays, yesterday, today, Some(today * DAY)), 0, "at midnight nothing is yet");
+        let heard_before = |span: Span, plays: &[Play], was: i64, from: i64, now: Option<i64>| ledger::of(plays).summary(span, (was, from, span.days(today, 0).1), now, &[]).before;
+        assert_eq!(heard_before(Span::Day, &plays, yesterday, today, Some(now)), 20 * MINUTE);
+        assert_eq!(heard_before(Span::Day, &plays, yesterday, today, None), 60 * MINUTE, "a day gone by is whole");
+        assert_eq!(heard_before(Span::Day, &plays, yesterday, today, Some(today * DAY)), 0, "at midnight nothing is yet");
         // On the 31st of March all of February goes with March, which has more days.
         let (from, _) = Span::Month.days(today, 0);
         let (was, _) = Span::Month.days(today, 1);
         let february = [play("a", &["Ada"], model::days_from_civil(2027, 2, 28), 23, 30 * MINUTE)];
-        assert_eq!(heard_before(&february, was, from, Some(now)), 30 * MINUTE);
+        assert_eq!(heard_before(Span::Month, &february, was, from, Some(now)), 30 * MINUTE);
         // On the 15th, February up to its 15th.
         let ides = model::days_from_civil(2027, 3, 15) * DAY + 12 * HOUR;
         let early = [play("a", &["Ada"], model::days_from_civil(2027, 2, 14), 9, 10 * MINUTE), february[0].clone()];
-        assert_eq!(heard_before(&early, was, from, Some(ides)), 10 * MINUTE);
+        assert_eq!(heard_before(Span::Month, &early, was, from, Some(ides)), 10 * MINUTE);
     }
 
     #[test]
@@ -2409,7 +2307,7 @@ mod tests {
         late.at += 30 * MINUTE;
         let early = play("spotify:track:early", &["Cy"], today - 1, 22, 20 * MINUTE);
         let now = play("spotify:track:now", &["Ada"], today, 9, 4 * MINUTE);
-        let s = summary_of(Span::Day, today, today + 1, &[now], &[early, late.clone()], 0);
+        let s = ledger::of(&[now, early, late.clone()]).summary(Span::Day, (today - 1, today, today + 1), None, &[]);
         assert_eq!((s.bars[0], s.bars[9]), (45 * MINUTE, 4 * MINUTE));
         assert_eq!((s.ms, s.plays, s.songs), (4 * MINUTE, 1, 1), "the play belongs to the day it began");
         assert_eq!(s.top_songs.len(), 1);
@@ -2420,7 +2318,7 @@ mod tests {
         let monday = Span::Week.days(today, 0).0;
         let mut sunday = play("spotify:track:late", &["Bo"], monday - 1, 23, 90 * MINUTE);
         sunday.at += 30 * MINUTE;
-        let week = summary_of(Span::Week, monday, monday + 7, &[], &[sunday], 0);
+        let week = ledger::of(&[sunday]).summary(Span::Week, (monday - 7, monday, monday + 7), None, &[]);
         assert_eq!((week.bars[0], week.ms, week.plays), (60 * MINUTE, 0, 0));
     }
 
@@ -2466,6 +2364,27 @@ mod tests {
         assert_eq!(Span::Month.days(today, 11).0, day(2026, 1, 1));
         let s = summarize(Span::Day, today, today + 1, &[], 0);
         assert_eq!(bar_span(&s, 5, today), None, "an hour opens none");
+    }
+
+    #[test]
+    fn what_goes_on_is_told_apart_from_what_is_kept() {
+        let today = model::days_from_civil(2026, 12, 30);
+        let mut h = history::History::default();
+        assert_eq!(live_key(TICK, i64::MAX), Live::default());
+        let p = play("spotify:track:now", &["Ada"], today, 9, 31_000);
+        playing_now()[1] = Some(p.clone());
+        let key = |ms| {
+            playing_now()[1] = Some(Play { ms, ..p.clone() });
+            live_key(TICK, today + 1)
+        };
+        assert_eq!(key(31_000), key(34_999), "not worked out again for each second");
+        assert!(key(31_000) != key(35_000) && key(31_000) != Live::default());
+        assert_eq!(live_key(TICK, today), Live::default(), "the days before today do not change");
+        assert_eq!(live(&h).len(), 1);
+        // From when it is kept to when the next song is seen it is in both.
+        h.add(&Play { ms: 200_000, ..p });
+        assert!(live(&h).is_empty());
+        playing_now()[1] = None;
     }
 
     #[test]
@@ -2582,7 +2501,7 @@ mod tests {
         let (from, to) = Span::Week.days(today, 0);
         let week: Vec<Play> = plays.iter().filter(|p| (from..to).contains(&p.day())).cloned().collect();
         let summary = summarize(Span::Week, from, to, &week, week.iter().map(|p| p.ms).sum::<u64>() * 4 / 5);
-        let mine = all.mine("spotify:artist:Ada", 2026).unwrap();
+        let mine = all.mine("spotify:artist:Ada", 2026, &[]).unwrap();
         let chosen = today - 3;
         for (language, w, h, name, ready) in [
             (i18n::Language::English, 1100, 1000, "stats-en", true),

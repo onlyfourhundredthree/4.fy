@@ -1,6 +1,7 @@
 //! All that was heard on this computer, summed up: the time and the plays of each day, for the
 //! calendar and the streak of the Stats page, and what each artist was to the listener, for the
-//! page of the artist and the Now Playing panel.
+//! page of the artist and the Now Playing panel. With them is every play, held small, for the
+//! summaries of the Stats page (see [`crate::ledger`]).
 //!
 //! The files of `stats/` are read once, away from the window, when one of those is first shown or
 //! when a play is kept before that. Every play kept later is added to the sums, so they are never
@@ -59,6 +60,8 @@ pub struct History {
     /// The title of each song as it was last heard, when that began, and what tells the song
     /// apart, the same for each of its addresses.
     titles: HashMap<String, (u64, String, String)>,
+    /// Every play.
+    pub plays: ledger::Ledger,
 }
 
 /// How an artist is told apart, as the summaries of the Stats page do: by the address, or by the
@@ -94,6 +97,7 @@ pub struct Mine {
 
 impl History {
     pub fn add(&mut self, p: &Play) {
+        self.plays.add(p);
         let day = p.day();
         let d = self.days.entry(day).or_default();
         d.ms += p.ms;
@@ -195,14 +199,35 @@ impl History {
         (self.days.get(&day)?.plays == 1).then(|| self.run(day)).filter(|&n| n >= 2)
     }
 
-    /// What was heard of the artist of `key`, and their place among all artists in `year`.
-    pub fn mine(&self, key: &str, year: i64) -> Option<Mine> {
-        let a = self.artists.get(key)?;
+    /// The days alone, with the plays in `live`, which go on now and are not in the sums yet.
+    pub fn days_with(&self, live: &[Play]) -> History {
+        let mut with = History { days: self.days.clone(), ..Default::default() };
+        live.iter().for_each(|p| with.add(p));
+        with
+    }
+    /// What was heard of the artist of `key`, and their place among all artists in `year`. The
+    /// plays in `live` go on now, and are not in the sums yet.
+    pub fn mine(&self, key: &str, year: i64, live: &[Play]) -> Option<Mine> {
+        let theirs = |p: &&Play| p.artists.iter().any(|a| !a.name.is_empty() && self::key(&a.uri, &a.name) == key);
+        let mut live = live.iter().filter(theirs).peekable();
+        if live.peek().is_none() {
+            return self.mine_of(self.artists.get(key)?, &self.titles, year);
+        }
+        // The sums of this artist alone, with what plays now.
+        let mut with = History::default();
+        if let Some(a) = self.artists.get(key) {
+            with.titles = a.songs.keys().filter_map(|uri| Some((uri.clone(), self.titles.get(uri)?.clone()))).collect();
+            with.artists.insert(key.to_owned(), a.clone());
+        }
+        live.for_each(|p| with.add(p));
+        self.mine_of(with.artists.get(key)?, &with.titles, year)
+    }
+    fn mine_of(&self, a: &Artist, titles: &HashMap<String, (u64, String, String)>, year: i64) -> Option<Mine> {
         // The addresses of a song together: its plays, its time, and its address and title of the
         // latest one. That of Spotify is the one to open, if it has one.
         let mut songs: HashMap<&str, (u32, u64, (bool, u64, &str), &str)> = HashMap::new();
         for (uri, &(plays, ms)) in &a.songs {
-            let (at, title, song) = self.titles.get(uri).map_or((0, "", uri.as_str()), |t| (t.0, t.1.as_str(), t.2.as_str()));
+            let (at, title, song) = titles.get(uri).map_or((0, "", uri.as_str()), |t| (t.0, t.1.as_str(), t.2.as_str()));
             let address = (uri.starts_with("spotify:"), at, uri.as_str());
             let s = songs.entry(song).or_insert((0, 0, address, title));
             (s.0, s.1) = (s.0 + plays, s.1 + ms);
@@ -365,13 +390,14 @@ impl Index {
         }
         Ok(n)
     }
-    /// Changes the files with `change`, which nothing writes to meanwhile. The sums are read
-    /// again when next asked for.
-    pub fn rewrite<T>(&self, change: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    /// Changes the files in `dir` with `change`, which nothing writes to meanwhile, and which
+    /// tells how many plays it changed. The sums are read again then; the window has the ones
+    /// before until they are there.
+    pub fn rewrite(&self, dir: &Path, change: impl FnOnce() -> io::Result<usize>) -> io::Result<usize> {
         let _write = lock(&self.write);
         let out = change();
-        if lock(&self.state).history.take().is_some() {
-            self.version.fetch_add(1, Ordering::AcqRel);
+        if !matches!(out, Ok(0)) && self.get().is_some() {
+            self.publish(Arc::new(History::scan(dir)))
         }
         out
     }
@@ -426,10 +452,17 @@ pub fn record_last(dir: &Path, p: &Play) {
 pub fn record_new(dir: &Path, plays: &[Play], same: fn(&Play, &Play) -> bool) -> io::Result<usize> {
     INDEX.record_new(dir, plays, same)
 }
-/// Changes the files of the plays with `change`, which nothing writes to meanwhile.
-pub fn rewrite<T>(change: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    INDEX.rewrite(change)
-}/// Tells of a streak that has just grown, in a frame of the window. A hidden or minimized window
+/// Changes the files of the plays in `dir` with `change`, which nothing writes to meanwhile, and
+/// which tells how many plays it changed.
+pub fn rewrite(dir: &Path, change: impl FnOnce() -> io::Result<usize>) -> io::Result<usize> {
+    INDEX.rewrite(dir, change)
+}
+/// Grows with every change of the sums. 0 until the files were read.
+pub fn version() -> u64 {
+    INDEX.version()
+}
+
+/// Tells of a streak that has just grown, in a frame of the window. A hidden or minimized window
 /// gets none, and when it is shown again, the news is old and left untold.
 pub fn announce(ctx: &mut Context) {
     if !TELL.load(Ordering::Acquire) || !TELL.swap(false, Ordering::AcqRel) {
@@ -441,17 +474,21 @@ pub fn announce(ctx: &mut Context) {
     }
 }
 
+/// How often what the window keeps of the sums is worked out again while a song plays, which
+/// counts in them at once.
+const LIVE: u64 = 10_000;
+
 /// What the window keeps worked out from the sums, until they change or the day does.
 #[derive(Default)]
 pub struct Cache {
-    key: (u64, i64),
+    key: (u64, i64, stats::Live),
     calendar: Option<Arc<Calendar>>,
     mine: HashMap<String, Option<Arc<Mine>>>,
 }
 impl Cache {
     /// Whether the sums are there. They are asked for when not.
     fn fresh(&mut self, ctx: &mut Context) -> bool {
-        let key = (INDEX.version(), stats::today());
+        let key = (INDEX.version(), stats::today(), stats::live_key(LIVE, i64::MAX));
         if key.0 == 0 {
             history(ctx);
             return false;
@@ -469,7 +506,7 @@ impl Cache {
         }
         if self.calendar.is_none() {
             let h = INDEX.get()?;
-            self.calendar = Some(Arc::new(Calendar::of(&h, self.key.1)))
+            self.calendar = Some(Arc::new(Calendar::of(&h.days_with(&stats::live(&h)), self.key.1)))
         }
         self.calendar.clone()
     }
@@ -485,7 +522,7 @@ impl Cache {
         if self.mine.len() >= 64 {
             self.mine.clear()
         }
-        let m = h.mine(key, model::civil_from_days(self.key.1).0).map(Arc::new);
+        let m = h.mine(key, model::civil_from_days(self.key.1).0, &stats::live(&h)).map(Arc::new);
         self.mine.insert(key.to_owned(), m.clone());
         m
     }
@@ -820,18 +857,30 @@ mod tests {
         // An artist of a file has no address, and is told apart by the name.
         plays.push(Play { artists: vec![ArtistRef { uri: String::new(), name: "Local Hero".into() }], ..play("f", &[], mar, 900, 180, 60_000) });
         let h = of(&plays);
-        let ada = h.mine("spotify:artist:Ada", year).unwrap();
+        let ada = h.mine("spotify:artist:Ada", year, &[]).unwrap();
         assert_eq!((ada.first_day, ada.plays, ada.ms), (day(2025, 11, 2), 5, 1_550_000));
         assert_eq!(ada.song, Some(("spotify:track:y".into(), "Song y".into(), 3)), "the most plays, not the most time");
         assert_eq!(ada.month, Some((year * 12 + 2, 1_300_000)));
         assert_eq!(ada.rank, Some(2), "Bo was heard longer this year");
-        let bo = h.mine("spotify:artist:Bo", year).unwrap();
+        let bo = h.mine("spotify:artist:Bo", year, &[]).unwrap();
         assert_eq!((bo.plays, bo.ms, bo.rank), (2, 2_200_000, Some(1)), "named twice, heard once");
-        assert_eq!(h.mine("spotify:artist:Ada", 2025).unwrap().rank, Some(1));
-        assert_eq!(h.mine("spotify:artist:Ada", 2024).unwrap().rank, None, "not heard that year");
-        assert_eq!(h.mine("local hero", year).unwrap().plays, 1);
+        assert_eq!(h.mine("spotify:artist:Ada", 2025, &[]).unwrap().rank, Some(1));
+        assert_eq!(h.mine("spotify:artist:Ada", 2024, &[]).unwrap().rank, None, "not heard that year");
+        assert_eq!(h.mine("local hero", year, &[]).unwrap().plays, 1);
         assert_eq!(h.artists["local hero"].name, "Local Hero");
-        assert!(h.mine("spotify:artist:Nobody", year).is_none());
+        assert!(h.mine("spotify:artist:Nobody", year, &[]).is_none());
+        // What plays now counts at once, as if it had ended.
+        let live = [play("y", &["Bo", "Dee"], mar + 9, 600, 180, 70_000), play("w", &["Cy"], mar + 9, 601, 180, 80_000)];
+        let mut then = h.clone();
+        live.iter().for_each(|p| then.add(p));
+        for artist in ["Ada", "Bo", "Cy", "Dee"].map(|a| format!("spotify:artist:{a}")) {
+            assert_eq!(h.mine(&artist, year, &live), then.mine(&artist, year, &[]), "{artist}");
+        }
+        assert_eq!(h.mine("spotify:artist:Dee", year, &live).unwrap().plays, 1, "never heard before");
+        let today = live[0].day();
+        assert_eq!(Calendar::of(&h.days_with(&live), today), Calendar::of(&then, today));
+        assert_ne!(Calendar::of(&h.days_with(&[]), today), Calendar::of(&then, today));
+        assert_eq!(h.days_with(&[]).days, h.days);
         // The name and the title of the latest play stay, whatever the order of the plays.
         let mut late = play("y", &["Ada"], mar + 3, 600, 180, 60_000);
         late.title = "Song y (Remastered)".into();
@@ -839,7 +888,7 @@ mod tests {
         let mut both = vec![late.clone()];
         both.extend(plays.iter().cloned());
         let h = of(&both);
-        assert_eq!(h.mine("spotify:artist:Ada", year).unwrap().song.unwrap().1, "Song y (Remastered)");
+        assert_eq!(h.mine("spotify:artist:Ada", year, &[]).unwrap().song.unwrap().1, "Song y (Remastered)");
         assert_eq!(h.artists["spotify:artist:Ada"].name, "Ada L.");
     }
 
@@ -877,6 +926,26 @@ mod tests {
         assert_eq!(h, of(&plays));
         assert_eq!(h.days.len(), 3);
         assert!(is_month_file(Path::new("2026-12.jsonl")) && !is_month_file(Path::new("2026-1.jsonl")) && !is_month_file(Path::new("x026-12.jsonl")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_changed_are_read_again_at_once() {
+        let dir = temp();
+        let plays = many();
+        plays.iter().for_each(|p| stats::keep(&dir, p).unwrap());
+        let index = Index::new();
+        // Nothing asked for the sums yet: they are not read for this.
+        assert_eq!(index.rewrite(&dir, || Ok(1)).unwrap(), 1);
+        assert!(index.get().is_none() && index.version() == 0);
+        index.load(&dir);
+        index.rewrite(&dir, || Ok(0)).unwrap();
+        assert_eq!(index.version(), 1, "nothing changed");
+        let file = dir.join("2026-02.jsonl");
+        index.rewrite(&dir, || fs::remove_file(&file).map(|()| 1)).unwrap();
+        assert_eq!(index.version(), 2);
+        let left: Vec<Play> = plays.into_iter().filter(|p| model::civil_from_days(p.day()).1 != 2 || model::civil_from_days(p.day()).0 != 2026).collect();
+        assert_eq!(*index.get().expect("never without the sums"), of(&left));
         let _ = fs::remove_dir_all(&dir);
     }
 

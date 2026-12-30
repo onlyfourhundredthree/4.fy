@@ -29,6 +29,7 @@ mod jam_ui;
 #[cfg(feature = "lab")]
 mod lab;
 mod lastfm;
+mod ledger;
 mod media;
 mod memory;
 mod mini;
