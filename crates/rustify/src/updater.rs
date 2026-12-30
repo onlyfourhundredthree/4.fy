@@ -40,6 +40,18 @@ struct UpdateRelease {
     sha256: String,
 }
 
+/// What the latest release has for this system.
+#[derive(Debug)]
+enum Found {
+    UpToDate,
+    /// It is newer, but its file for this system is not there yet: the APK comes to a release some
+    /// minutes after it is out, and not at all when it could not be built. It is asked again later.
+    NotYet,
+    Update(UpdateRelease),
+}
+/// How long until a release that had nothing for this system yet is asked again.
+const NOT_YET_AGAIN: f64 = 10. * 60.;
+
 /// Compares like semantic versions do: a final version comes after its previews, and numbers in
 /// their names before words.
 fn parse_version(raw: &str) -> ((u32, u32, u32), bool, Vec<(bool, u64, String)>) {
@@ -125,7 +137,7 @@ pub(super) fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, Str
         .map_err(|e| format!("network client: {e}"))
 }
 
-fn fetch_latest() -> Result<Option<UpdateRelease>, String> {
+fn fetch_latest() -> Result<Found, String> {
     let client = http_client(18)?;
     let response = client
         .get(RELEASES_API)
@@ -135,32 +147,18 @@ fn fetch_latest() -> Result<Option<UpdateRelease>, String> {
         .map_err(|e| format!("update check: {e}"))?;
     // A public repository answers 404 until its first release is published: nothing to update to.
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
+        return Ok(Found::UpToDate);
     }
     let release: ReleaseJson = response
         .error_for_status()
         .map_err(|e| format!("update check: {e}"))?
         .json()
         .map_err(|e| format!("update check: {e}"))?;
-    if !version_newer(&release.tag_name, CURRENT_VERSION) {
-        return Ok(None);
-    }
-    let tag = release.tag_name.trim().to_string();
-    let version = tag.trim_start_matches(['v', 'V']).to_string();
-    let wanted = asset_name(&version);
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| a.name == wanted)
-        .ok_or_else(|| format!("release {} has no asset {wanted}", release.tag_name))?;
-    if asset.size == 0 || asset.size > MAX_UPDATE_BYTES {
-        return Err(tr("release asset has an invalid size").into());
-    }
-    let sums_asset = release
-        .assets
-        .iter()
-        .find(|a| a.name == "SHA256SUMS.txt")
-        .ok_or(tr("release has no SHA256SUMS.txt"))?;
+    let (version, asset, sums_asset) = match newer_files(&release, CURRENT_VERSION)? {
+        Some(files) => files,
+        None if version_newer(&release.tag_name, CURRENT_VERSION) => return Ok(Found::NotYet),
+        None => return Ok(Found::UpToDate),
+    };
     let sums = client
         .get(&sums_asset.browser_download_url)
         .send()
@@ -169,16 +167,31 @@ fn fetch_latest() -> Result<Option<UpdateRelease>, String> {
         .map_err(|e| format!("checksum download: {e}"))?
         .text()
         .map_err(|e| format!("checksum download: {e}"))?;
-    let sha256 = checksum_from_sums(&sums, &asset.name)
-        .ok_or_else(|| format!("no checksum for {}", asset.name))?;
-    let _ = tag;
-    Ok(Some(UpdateRelease {
+    // Its line is written with the file, when the APK is added.
+    let Some(sha256) = checksum_from_sums(&sums, &asset.name) else { return Ok(Found::NotYet) };
+    Ok(Found::Update(UpdateRelease {
         version,
         asset: asset.name.clone(),
         url: asset.browser_download_url.clone(),
         size: asset.size,
         sha256,
     }))
+}
+
+/// The version of a release newer than `current`, its file for this system and SHA256SUMS.txt.
+/// None when it is not newer, or has not both yet.
+fn newer_files<'a>(release: &'a ReleaseJson, current: &str) -> Result<Option<(String, &'a AssetJson, &'a AssetJson)>, String> {
+    if !version_newer(&release.tag_name, current) {
+        return Ok(None);
+    }
+    let version = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
+    let wanted = asset_name(&version);
+    let find = |name: &str| release.assets.iter().find(|a| a.name == name);
+    let (Some(asset), Some(sums)) = (find(&wanted), find("SHA256SUMS.txt")) else { return Ok(None) };
+    if asset.size == 0 || asset.size > MAX_UPDATE_BYTES {
+        return Err(tr("release asset has an invalid size").into());
+    }
+    Ok(Some((version, asset, sums)))
 }
 
 fn update_dir() -> PathBuf {
@@ -815,8 +828,10 @@ struct Transfer {
 }
 
 pub struct Updater {
-    check_rx: Option<Receiver<Result<Option<UpdateRelease>, String>>>,
+    check_rx: Option<Receiver<Result<Found, String>>>,
     manual: bool,
+    /// When to ask again for the file of a release that did not have it yet, in seconds of `ctx.time`.
+    again_at: Option<f64>,
     offer: Option<UpdateRelease>,
     transfer: Option<Transfer>,
     ready: Option<StagedUpdate>,
@@ -834,6 +849,7 @@ impl Default for Updater {
         Self {
             check_rx: None,
             manual: false,
+            again_at: None,
             offer: None,
             transfer: None,
             ready: None,
@@ -869,6 +885,7 @@ impl Updater {
         }
         self.failed = None;
         self.ready = None;
+        self.again_at = None;
         self.status = tr("Checking for updates…").into();
         self.manual = manual;
         let (tx, rx) = mpsc::channel();
@@ -968,6 +985,13 @@ impl Updater {
 
     pub fn show(&mut self, ctx: &mut Context, reduce: bool) -> bool {
         let now = ctx.time;
+        if let Some(at) = self.again_at {
+            if now >= at {
+                self.check(false)
+            } else {
+                ctx.request_repaint_after(Duration::from_secs_f64(at - now))
+            }
+        }
         // Poll the background update check.
         if self.check_rx.is_some() {
             let polled = match self.check_rx.as_ref().unwrap().try_recv() {
@@ -982,7 +1006,7 @@ impl Updater {
                 Some(result) => {
                     self.check_rx = None;
                     match result {
-                        Ok(Ok(Some(release))) => {
+                        Ok(Ok(Found::Update(release))) => {
                             self.status = tf(
                                 "Update available: Fourify {version}",
                                 &[("version", &release.version)],
@@ -993,7 +1017,10 @@ impl Updater {
                             self.failed = None;
                             self.ready = None;
                         }
-                        Ok(Ok(None)) => {
+                        Ok(Ok(found @ (Found::UpToDate | Found::NotYet))) => {
+                            if matches!(found, Found::NotYet) {
+                                self.again_at = Some(now + NOT_YET_AGAIN);
+                            }
                             self.status = tr("Fourify is up to date").into();
                             if self.manual {
                                 ctx.toast(Some(Icon::Check), tr("Fourify is up to date"));
@@ -1724,6 +1751,20 @@ mod tests {
     fn asset_name_has_release_version() {
         let n = asset_name("0.2.0");
         assert!(n.contains("0.2.0"));
+    }
+
+    #[test]
+    fn a_newer_release_without_the_file_of_this_system_yet_is_no_update_yet() {
+        let asset = |name: &str, size| AssetJson { name: name.into(), browser_download_url: format!("https://example.com/{name}"), size };
+        let mine = asset_name("9.0.0");
+        let mut r = ReleaseJson { tag_name: "v9.0.0".into(), assets: vec![asset("SHA256SUMS.txt", 100)] };
+        assert!(newer_files(&r, "0.2.19").unwrap().is_none(), "the APK comes some minutes later");
+        r.assets.push(asset(&mine, 1000));
+        let (version, file, sums) = newer_files(&r, "0.2.19").unwrap().unwrap();
+        assert_eq!((version.as_str(), file.name.as_str(), sums.name.as_str()), ("9.0.0", mine.as_str(), "SHA256SUMS.txt"));
+        assert!(newer_files(&r, "9.0.0").unwrap().is_none(), "not newer");
+        r.assets[1].size = 0;
+        assert!(newer_files(&r, "0.2.19").is_err());
     }
 
     /// Runs the macOS helper with a stand-in for `open` and returns what is
