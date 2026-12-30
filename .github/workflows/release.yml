@@ -172,6 +172,9 @@ jobs:
   #
   #   [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\fourify-release.jks")) | Set-Clipboard
   #
+  # Or scripts/set-android-key.ps1 sets both, once it checked that the password opens the
+  # keystore, with the GitHub CLI, and builds the APK of the last failed release again.
+  #
   # Keep the keystore and its password apart from the repository, and a copy of both: a phone
   # updates only to an APK with the same key, and with a new one the app has to be removed first,
   # with its data. The name in it, CN=Fourify, is in every APK for anyone to read.
