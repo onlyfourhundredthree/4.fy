@@ -122,7 +122,6 @@ fn key32(s: &str) -> Option<[u8; 32]> {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct State {
-    off: bool,
     /// Taken out of the sync on another device: it stays out until it joins again.
     removed: bool,
     /// The Spotify account it joined for.
@@ -333,7 +332,6 @@ pub struct Here<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Done {
-    Off,
     Removed,
     /// The account has as many devices as the site keeps.
     Full,
@@ -347,9 +345,6 @@ pub enum Done {
 /// asked for to join; `remove` are devices to take out of the sync first.
 pub fn cycle(server: &dyn Server, here: &Here, token: &mut dyn FnMut() -> Option<String>, remove: &[String], devices: &mut Vec<Device>) -> Result<Done, Fail> {
     let mut st = load(here.file);
-    if st.off {
-        return Ok(Done::Off);
-    }
     if st.removed {
         return Ok(Done::Removed);
     }
@@ -505,7 +500,6 @@ pub enum Phase {
     Starting,
     Working,
     Synced,
-    Off,
     Removed,
     Full,
     /// The site has no storage yet.
@@ -548,35 +542,9 @@ fn kick() {
     WOKEN.notify_all()
 }
 
+/// How the sync stands. Every device takes part: it can't be turned off.
 pub fn status() -> Status {
-    let mut s = lock(&STATUS).clone();
-    if !on() {
-        s.phase = Phase::Off
-    }
-    s
-}
-/// Whether this device takes part, which it does unless it was turned off: 0 until read, 1 on,
-/// 2 off.
-static ON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-pub fn on() -> bool {
-    match ON.load(Ordering::Relaxed) {
-        0 => {
-            let on = !load(&file()).off;
-            ON.store(if on { 1 } else { 2 }, Ordering::Relaxed);
-            on
-        }
-        n => n == 1,
-    }
-}
-pub fn set_on(on: bool) {
-    let f = file();
-    let mut st = load(&f);
-    st.off = !on;
-    if save(&f, &st).is_ok() {
-        ON.store(if on { 1 } else { 2 }, Ordering::Relaxed);
-        lock(&STATUS).phase = if on { Phase::Working } else { Phase::Off };
-        kick()
-    }
+    lock(&STATUS).clone()
 }
 /// Joins again after it was taken out of the sync on another device.
 pub fn join_again() {
@@ -646,15 +614,12 @@ pub fn start(api: rustify_core::client::ApiClient, account: String) {
             last = Instant::now();
             let remove = std::mem::take(&mut lock(&WAKE).remove);
             let mut devices = lock(&STATUS).devices.clone();
-            if !load(&file).off {
-                lock(&STATUS).phase = Phase::Working;
-                crate::tray::wake()
-            }
+            lock(&STATUS).phase = Phase::Working;
+            crate::tray::wake();
             let here = Here { stats: &stats, file: &file, account: &account, kind: kind(), compact: COMPACT };
             let done = cycle(&server, &here, &mut token, &remove, &mut devices);
             let (phase, next) = match &done {
                 Ok(Done::Synced { .. }) => (Phase::Synced, EVERY),
-                Ok(Done::Off) => (Phase::Off, Duration::from_secs(3600)),
                 Ok(Done::Removed) => (Phase::Removed, Duration::from_secs(3600)),
                 Ok(Done::Full) => (Phase::Full, Duration::from_secs(3600)),
                 Err(Fail::Said(503, _)) => (Phase::Unready, Duration::from_secs(30 * 60)),
@@ -964,12 +929,14 @@ mod tests {
     }
 
     #[test]
-    fn a_device_that_is_off_asks_nothing() {
+    fn a_device_once_turned_off_takes_part_again() {
+        // The sync could be turned off for a while; it no longer can.
         let site = Fake::default();
         let mut pc = Dev::new("off", "windows");
-        save(&pc.file, &State { off: true, ..Default::default() }).unwrap();
-        assert_eq!(pc.sync(&site), Done::Off);
-        assert!(site.db.borrow().calls.is_empty());
+        fs::create_dir_all(pc.file.parent().unwrap()).unwrap();
+        fs::write(&pc.file, br#"{"off":true}"#).unwrap();
+        assert_eq!(pc.sync(&site), Done::Synced { got: 0, sent: 0 });
+        assert!(!pc.id().is_empty());
         let _ = fs::remove_dir_all(pc.stats.parent().unwrap());
     }
 

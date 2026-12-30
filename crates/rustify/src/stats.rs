@@ -1106,14 +1106,7 @@ impl Desk {
             self.stats_top(ui, "albums", tr("Top albums"), &s.top_albums);
         }
         ui.space(30.);
-        para(
-            ui,
-            if crate::sync::on() {
-                tr("Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. Your devices on this account share these stats, encrypted.")
-            } else {
-                tr("Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. These stats stay on this computer.")
-            },
-        );
+        para(ui, tr("Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. Your devices on this account share these stats, encrypted."));
         if RECENT_DENIED.load(Ordering::Relaxed) || self.v.stats.grant != Grant::Idle {
             ui.space(10.);
             para(ui, tr("To count what your other devices play while Fourify is closed, Spotify has to allow it once."));

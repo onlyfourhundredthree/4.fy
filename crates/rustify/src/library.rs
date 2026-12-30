@@ -2560,7 +2560,7 @@ fn sync_settings(ui: &mut Ui, q: &str) {
     use crate::sync::{self, Phase};
     let searching = !q.is_empty();
     if searching {
-        if !settings_hit_any(q, &["Stats sync", "Sync stats across your devices", "sync", "devices"]) {
+        if !settings_hit_any(q, &["Stats sync", "sync", "devices"]) {
             return;
         }
         settings_mark()
@@ -2573,32 +2573,24 @@ fn sync_settings(ui: &mut Ui, q: &str) {
         }
     };
     let s = sync::status();
-    let label = tr("Sync stats across your devices");
+    // Every device takes part: there is no turning it off. One taken out on another device
+    // joins again from here.
     if s.phase == Phase::Removed {
         let again = tr("Join again");
         let w = button_width(ui, again, 14., 32., 64.);
-        let b = setting_row(ui, label, w);
+        let b = setting_row(ui, tr("This device was removed from sync on another device."), w);
         if pill(ui, "sync-join", sub(b, 0., 0., w, 34.), again, None, false) {
             sync::join_again()
         }
-    } else {
-        let a = setting_row(ui, label, 52.);
-        let mut on = s.phase != Phase::Off;
-        let r = ui.in_rect("sync-on", sub(a, 0., 1., 52., 32.), |ui| ui.add(Toggle::new(&mut on).scale(0.86).tint(accent_color())));
-        ui.ctx.access_label(r.id, label);
-        if r.changed() {
-            sync::set_on(on)
-        }
+        return;
     }
     let synced;
     note(
         ui,
         match s.phase {
-            Phase::Off => tr("Sync is off. Your stats stay on this device."),
             Phase::Unready => tr("The sync server isn’t set up yet. Fourify will try again later."),
             Phase::Unreachable => tr("Couldn’t reach the sync server. Fourify will try again later."),
             Phase::Full => tr("Your account already has 8 devices in sync. Remove one from another device."),
-            Phase::Removed => tr("This device was removed from sync on another device."),
             _ if s.synced > 0 => {
                 synced = tf("Last synced at {time}.", &[("time", &synced_at(s.synced))]);
                 &synced
@@ -2606,9 +2598,6 @@ fn sync_settings(ui: &mut Ui, q: &str) {
             _ => tr("Syncing…"),
         },
     );
-    if matches!(s.phase, Phase::Off | Phase::Removed) {
-        return;
-    }
     for d in &s.devices {
         let name = tr(sync::kind_name(&d.kind));
         if d.here {
