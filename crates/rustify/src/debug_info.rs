@@ -126,8 +126,8 @@ pub fn text(ctx: &Context, window: Option<&Window>, frame: &FrameInfo, frames: &
     // Each pixel once for every shape over it: how many layers the GPU fills.
     let kpx = |px: u64| px / 1000;
     line("Shaded", format!(
-        "{} kpx, of them {} under a mask, {} soft, {} images, {} lean; {} draws",
-        kpx(g.shaded_px), kpx(g.masked_px), kpx(g.soft_px), kpx(g.image_px), kpx(g.lean_px), g.draws,
+        "{} kpx, of them {} under a mask, {} soft, {} images, {} lean; {} draws; {} kpx of background kept",
+        kpx(g.shaded_px), kpx(g.masked_px), kpx(g.soft_px), kpx(g.image_px), kpx(g.lean_px), g.draws, kpx(g.kept_px),
     ));
     let backend = if audio.audio_backend.is_empty() { "nothing played yet" } else { audio.audio_backend };
     let device = if extra.output.is_some() { "chosen" } else { "default" };

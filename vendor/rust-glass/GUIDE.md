@@ -696,6 +696,8 @@ No pixel is filled that cannot show:
 
 The picture stays the same. At `Quality::Plain` an image smaller than its pixels takes one sample of the closest mipmap rather than four of a finer one.
 
+The background of the window, what `ctx.background()` and other layers of `Order::Background` paint, is kept in a texture of its own while it stays the same. From its second frame alike on, the renderer copies it into the scene, one plain copy of each pixel, instead of blending a gradient, a glow and a picture over each other in every frame that scrolls. A background that changes in every frame, while it fades say, is drawn as before. So is one that covers the window less than one and a half times, since the copy costs about as much as one layer. A background with glass, a mask, wallpaper waves or video is never kept. `RUST_GLASS_NO_KEEP=1` turns it off.
+
 On a GPU that cannot keep up, a window lowers the quality of its glass by itself, and raises it again once there is room. `ctx.quality` sets how far it may go:
 
 ```rust

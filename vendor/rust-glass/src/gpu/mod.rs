@@ -835,6 +835,11 @@ struct Plan {
     pass_shapes: Vec<Vec<ShapeInst>>,
     /// Emptied passes of earlier frames, kept so planning allocates nothing.
     spare: Vec<Pass>,
+    /// How many shapes at the start of the first pass draw the layers behind all widgets, the
+    /// background of the window. No range of shapes holds both those and others.
+    backdrop: u32,
+    /// Whether those can be kept, see [`Kept`]: no glass, mask or rich shape among them.
+    backdrop_keeps: bool,
 }
 
 const TILE: f32 = 8.0;
@@ -922,6 +927,9 @@ pub struct FrameStats {
     pub lean_px: u64,
     /// Ranges of shapes drawn, each with one draw call.
     pub draws: u32,
+    /// Pixels the background of the window would have filled, had it not been copied from the
+    /// kept one. Not in `shaded_px`.
+    pub kept_px: u64,
     /// The quality step the frame was drawn with: `Full`, `Reduced` or `Low`.
     pub quality: Quality,
 }
@@ -978,6 +986,18 @@ struct Targets {
     half: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     /// The backdrop of each pass with glass, by pass.
     levels: Vec<Option<Level>>,
+    /// The background of the window drawn once, see [`Kept`]. `None` until a frame keeps it.
+    kept: Option<Kept>,
+}
+
+/// The layers behind all widgets, drawn into a texture of their own once and copied into the
+/// scene while they stay the same: one plain copy of each pixel instead of a gradient, a glow
+/// and a picture blended over each other in every frame that scrolls.
+struct Kept {
+    view: wgpu::TextureView,
+    group: wgpu::BindGroup,
+    /// What it holds, `None` before it was drawn.
+    key: Option<u64>,
 }
 
 /// What the glass of one pass reads: the scene up to that pass, blurred into
@@ -1037,6 +1057,8 @@ pub struct Renderer {
     /// The present of a scene drawn with fewer pixels than the window, see
     /// [`Renderer::render`].
     fit_pipe: wgpu::RenderPipeline,
+    /// Copies the kept background into the scene, see [`Kept`].
+    keep_pipe: wgpu::RenderPipeline,
     stats_pipe: wgpu::ComputePipeline,
     shape_layout: wgpu::BindGroupLayout,
     glass_layout: wgpu::BindGroupLayout,
@@ -1088,6 +1110,13 @@ pub struct Renderer {
     /// The part of the frame that changed, once [`Self::prepare`] planned it and until it is
     /// drawn or skipped.
     prepared: Option<Px>,
+    /// What the background of the last frame looked like, if it could be kept.
+    backdrop_last: Option<u64>,
+    /// For the frame [`Self::prepare`] planned, when it copies the kept background rather than
+    /// drawing it: what that looks like, and the pixels its shapes cover.
+    keeping: Option<(u64, u64)>,
+    /// Never keeps the background, as `RUST_GLASS_NO_KEEP=1` does.
+    no_keep: bool,
     scratch: Scratch,
     stats_out: Vec<(u64, f32, f32)>,
     pub frame_stats: FrameStats,
@@ -1242,7 +1271,7 @@ impl Renderer {
         // and the window waits for them. Each is compiled on a thread of its own, the small ones
         // meanwhile here: as long as the slowest, not all of them.
         let quiet = QUIET.with(std::cell::Cell::get);
-        let (shape_pipe, rich_pipe, lean_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, fit_pipe, stats_pipe) = std::thread::scope(|s| {
+        let (shape_pipe, rich_pipe, lean_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, fit_pipe, keep_pipe, stats_pipe) = std::thread::scope(|s| {
             let pipe = &pipe;
             let (shape_pl, glass_pl, shape_mod, glass_mod) = (&shape_pl, &glass_pl, &shape_mod, &glass_mod);
             let quietly = move || if quiet { lower_priority() };
@@ -1269,6 +1298,7 @@ impl Renderer {
             let blur = pipe("blur", &blur_pl, &blur_mod, ("vs", "fs"), TriangleList, SCENE_FORMAT, None, &[]);
             let present = pipe("present", &blur_pl, &blur_mod, ("vs", "present"), TriangleList, output, None, &[]);
             let fit = pipe("present fit", &fit_pl, &blur_mod, ("vs", "present_fit"), TriangleList, output, None, &[]);
+            let keep = pipe("kept background", &blur_pl, &blur_mod, ("vs", "keep"), TriangleList, SCENE_FORMAT, None, &[]);
             let stats = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("stats"),
                 layout: Some(&pipe_layout(&[Some(&stats_layout)])),
@@ -1280,7 +1310,7 @@ impl Renderer {
             let done = |h: std::thread::ScopedJoinHandle<'_, wgpu::RenderPipeline>| {
                 h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
             };
-            (done(shape), done(rich), done(lean), done(glass), done(half), blur, present, fit, stats)
+            (done(shape), done(rich), done(lean), done(glass), done(half), blur, present, fit, keep, stats)
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1365,6 +1395,7 @@ impl Renderer {
             blur_pipe,
             present_pipe,
             fit_pipe,
+            keep_pipe,
             stats_pipe,
             shape_layout,
             glass_layout,
@@ -1404,6 +1435,9 @@ impl Renderer {
             half_shapes: Vec::new(),
             plan: Plan::default(),
             prepared: None,
+            backdrop_last: None,
+            keeping: None,
+            no_keep: std::env::var_os("RUST_GLASS_NO_KEEP").is_some_and(|v| v != "0"),
             scratch: Scratch::default(),
             stats_out: Vec::new(),
             quality: Quality::Auto,
@@ -1675,7 +1709,29 @@ impl Renderer {
             fit_group,
             half: None,
             levels: Vec::new(),
+            kept: None,
         });
+    }
+
+    /// Makes the texture the background of the window is kept in, see [`Kept`].
+    fn ensure_kept(&mut self) {
+        let t = self.targets.as_ref().expect("targets exist");
+        if t.kept.is_some() {
+            return;
+        }
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("kept background"),
+            size: wgpu::Extent3d { width: t.tex.0, height: t.tex.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SCENE_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&Default::default());
+        let group = self.blur_group(&view);
+        self.targets.as_mut().expect("targets exist").kept = Some(Kept { view, group, key: None });
     }
 
     fn ensure_half(&mut self) {
@@ -1818,7 +1874,9 @@ impl Renderer {
     /// Plans into `plan`, reusing what it holds from the last frame.
     fn plan_into(data: &DrawData, screen: Px, grid: &mut Grid, plan: &mut Plan) {
         grid.reset(screen);
-        let Plan { passes, shapes, pass_shapes, spare } = plan;
+        let Plan { passes, shapes, pass_shapes, spare, backdrop, backdrop_keeps } = plan;
+        *backdrop = 0;
+        *backdrop_keeps = true;
         for mut p in passes.drain(..) {
             p.items.clear();
             p.glass.clear();
@@ -1840,7 +1898,11 @@ impl Renderer {
             }
         };
         grow(0, passes, spare, pass_shapes);
-        for cmd in &data.cmds {
+        for (ci, cmd) in data.cmds.iter().enumerate() {
+            let behind = (ci as u32) < data.backdrop_cmds;
+            if ci as u32 == data.backdrop_cmds {
+                *backdrop = pass_shapes[0].len() as u32;
+            }
             match *cmd {
                 Cmd::Shapes { start, end, image } => {
                     for s in &data.shapes[start as usize..end as usize] {
@@ -1864,13 +1926,20 @@ impl Renderer {
                         if mask_covers(&data.masks, s.mask, &r) {
                             s.mask = 0;
                         }
+                        if behind && (level > 0 || s.mask != 0 || s.rich()) {
+                            *backdrop_keeps = false;
+                        }
                         let pipe = Pipe::of(&s);
                         #[cfg(test)]
                         let pipe = if pipe == Pipe::Lean && NO_LEAN.with(std::cell::Cell::get) { Pipe::Full } else { pipe };
                         list.push(s);
+                        // The first shape over the background starts a range of its own.
+                        let apart = level == 0 && !behind && at == *backdrop;
                         let pass = &mut passes[level as usize];
                         match pass.items.last_mut() {
-                            Some(Item::Shapes { end, image: im, pipe: was, .. }) if *im == image && was.takes(pipe, &r) => {
+                            Some(Item::Shapes { end, image: im, pipe: was, .. })
+                                if *im == image && was.takes(pipe, &r) && !apart =>
+                            {
                                 *end = at + 1
                             }
                             _ => pass.items.push(Item::Shapes { start: at, end: at + 1, image, pipe }),
@@ -1878,6 +1947,9 @@ impl Renderer {
                     }
                 }
                 Cmd::Glass { index, probe } => {
+                    if behind {
+                        *backdrop_keeps = false;
+                    }
                     let g = &data.glasses[index as usize];
                     let body = glass_body(data, g);
                     let clip = Px::new(g.clip).intersect(&screen);
@@ -1903,9 +1975,17 @@ impl Renderer {
                 }
             }
         }
+        if data.backdrop_cmds as usize >= data.cmds.len() {
+            *backdrop = pass_shapes[0].len() as u32;
+        }
         let mut cover = Vec::new();
-        for (pass, list) in passes.iter_mut().zip(pass_shapes.iter_mut()) {
-            hide_covered(list, screen, &mut cover);
+        for (pi, (pass, list)) in passes.iter_mut().zip(pass_shapes.iter_mut()).enumerate() {
+            // What widgets cover of the background is still drawn into a kept copy of it, which
+            // shows again once they move away.
+            let apart = if pi == 0 { *backdrop as usize } else { 0 };
+            let (back, front) = list.split_at_mut(apart);
+            hide_covered(back, screen, &mut cover);
+            hide_covered(front, screen, &mut cover);
             let base = shapes.len() as u32;
             shapes.extend_from_slice(list);
             for i in &mut pass.items {
@@ -2026,6 +2106,18 @@ impl Renderer {
         if self.full_redraw {
             self.damage.valid = false;
         }
+        // Whatever made the whole frame new, a texture or an atlas, may have changed the kept
+        // background too.
+        if !self.damage.valid
+            && let Some(k) = self.targets.as_mut().and_then(|t| t.kept.as_mut())
+        {
+            k.key = None;
+        }
+        // The background is kept from its second frame alike on, so one that changes in every
+        // frame, while it fades say, is drawn as before.
+        let look = self.backdrop_look(data, &plan, screen);
+        self.keeping = look.filter(|l| Some(l.0) == self.backdrop_last && !self.no_keep);
+        self.backdrop_last = look.map(|l| l.0);
         let area = match self.damage.find(data, &plan, screen, |i| self.images.contains_key(&i.0)) {
             Some(f) => f.area,
             None => Px { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 },
@@ -2041,6 +2133,58 @@ impl Renderer {
             let fs = &mut self.frame_stats;
             (fs.passes, fs.shapes, fs.captured_px, fs.redrawn_px) = (0, 0, 0, 0);
         }
+    }
+
+    /// Draws a range of shapes with `pipe`, switching to it unless `mode` says it is set.
+    fn draw_shapes(
+        &self,
+        rp: &mut wgpu::RenderPass<'_>,
+        mode: &mut u32,
+        range: std::ops::Range<u32>,
+        image: ImageId,
+        pipe: Pipe,
+    ) {
+        let (want, pipeline) = match pipe {
+            Pipe::Full => (1, &self.shape_pipe),
+            Pipe::Rich => (3, &self.rich_pipe),
+            Pipe::Lean => (4, &self.lean_pipe),
+        };
+        if *mode != want {
+            *mode = want;
+            rp.set_pipeline(pipeline);
+            rp.set_bind_group(0, &self.shape_group, &[]);
+            rp.set_bind_group(1, &self.atlas_group, &[]);
+        }
+        let img = self.images.get(&image.0).or_else(|| self.images.get(&ANY_IMAGE.0));
+        if let Some((_, g)) = img {
+            rp.set_bind_group(2, g, &[]);
+            rp.draw(0..4, range);
+        }
+    }
+
+    /// What the background of the window looks like, and the pixels its shapes cover, when it
+    /// is worth keeping, see [`Kept`]. Copying it costs about as much as one layer drawn over
+    /// the window, so a background of one plain fill is drawn as it is.
+    fn backdrop_look(&self, data: &DrawData, plan: &Plan, screen: Px) -> Option<(u64, u64)> {
+        let first = plan.passes.first()?;
+        if !plan.backdrop_keeps || plan.backdrop == 0 {
+            return None;
+        }
+        let mut look = hash_bytes(self.quality_step() as u64, bytemuck::cast_slice(&data.clear));
+        let mut px = 0;
+        for item in &first.items {
+            let Item::Shapes { start, end, image, .. } = *item else { break };
+            if end > plan.backdrop {
+                break;
+            }
+            let there = self.images.contains_key(&image.0) as u64;
+            let shapes = &plan.shapes[start as usize..end as usize];
+            look = hash_bytes(look ^ image.0 as u64 ^ there << 40, bytemuck::cast_slice(shapes));
+            for s in shapes {
+                px += shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen).area() as u64;
+            }
+        }
+        (px as f32 > screen.area() * 1.5).then_some((look, px))
     }
 
     /// Gives up the frame that [`Self::prepare`] planned, for a target that was not there. What
@@ -2194,6 +2338,16 @@ impl Renderer {
                 &[&self.glasses, &self.gshapes],
             );
         }
+        // The background copied from the one kept, and drawn into it first when it changed.
+        let keeping = self.keeping.take().filter(|_| !nothing);
+        if keeping.is_some() {
+            self.ensure_kept();
+        }
+        let refill = keeping.and_then(|(look, _)| {
+            let k = self.targets.as_mut().and_then(|t| t.kept.as_mut()).expect("made above");
+            (k.key != Some(look)).then(|| k.key = Some(look))
+        });
+        let refill = refill.is_some();
         let t = self.targets.as_ref().unwrap();
         let size = [w as f32, h as f32];
         let tex_size = [t.tex.0 as f32, t.tex.1 as f32];
@@ -2245,9 +2399,17 @@ impl Renderer {
             quality: Quality::from_step(self.quality_step()),
             ..Default::default()
         };
-        for p in passes {
+        // Of the first pass, the ranges of the background, which the kept copy holds.
+        let behind = |pi: usize, end: u32| pi == 0 && keeping.is_some() && end <= plan.backdrop;
+        if !refill && let Some((_, px)) = keeping {
+            fs.kept_px = px;
+        }
+        for (pi, p) in passes.iter().enumerate() {
             for item in &p.items {
                 let Item::Shapes { start, end, pipe, .. } = *item else { continue };
+                if behind(pi, end) && !refill {
+                    continue;
+                }
                 fs.draws += 1;
                 for s in &plan.shapes[start as usize..end as usize] {
                     let px = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&area).area() as u64;
@@ -2267,6 +2429,39 @@ impl Renderer {
             let y1 = (area.y1.max(0.0).ceil() as u32).min(t.tex.1);
             (x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1))
         };
+
+        // The background changed since it was kept: drawn into the kept copy, all of it, as the
+        // scene would have it under everything else.
+        let kept = t.kept.as_ref().filter(|_| keeping.is_some());
+        if refill && let (Some(k), Some(first)) = (kept, passes.first()) {
+            let c = data.clear;
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("kept background"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &k.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                timestamp_writes: time_this.map(|tm| wgpu::RenderPassTimestampWrites {
+                    query_set: &tm.set,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: None,
+                }),
+                ..Default::default()
+            });
+            let mut mode = 0;
+            for item in &first.items {
+                if let Item::Shapes { start, end, image, pipe } = *item
+                    && behind(0, end)
+                {
+                    self.draw_shapes(&mut rp, &mut mode, start..end, image, pipe);
+                }
+            }
+        }
 
         for (pi, p) in passes.iter().enumerate() {
             let level = t.levels.get(pi).and_then(Option::as_ref);
@@ -2393,7 +2588,8 @@ impl Renderer {
                     ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                 })],
                 timestamp_writes: match (time_this, pi) {
-                    (Some(tm), 0) => Some(wgpu::RenderPassTimestampWrites {
+                    // Unless the kept background was drawn first.
+                    (Some(tm), 0) if !refill => Some(wgpu::RenderPassTimestampWrites {
                         query_set: &tm.set,
                         beginning_of_pass_write_index: Some(0),
                         end_of_pass_write_index: None,
@@ -2404,7 +2600,13 @@ impl Renderer {
             });
             rp.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
             let mut mode = 0;
-            if let (0, Some(c)) = (pi, clear)
+            if let (0, Some(k)) = (pi, kept) {
+                // Every pixel of the changed area, so nothing needs clearing.
+                mode = 5;
+                rp.set_pipeline(&self.keep_pipe);
+                rp.set_bind_group(0, &k.group, &[]);
+                rp.draw(0..3, 0..1);
+            } else if let (0, Some(c)) = (pi, clear)
                 && let Some((_, g)) = self.images.get(&0)
             {
                 mode = 1;
@@ -2417,21 +2619,8 @@ impl Renderer {
             for item in &p.items {
                 match *item {
                     Item::Shapes { start, end, image, pipe } => {
-                        let (want, pipeline) = match pipe {
-                            Pipe::Full => (1, &self.shape_pipe),
-                            Pipe::Rich => (3, &self.rich_pipe),
-                            Pipe::Lean => (4, &self.lean_pipe),
-                        };
-                        if mode != want {
-                            mode = want;
-                            rp.set_pipeline(pipeline);
-                            rp.set_bind_group(0, &self.shape_group, &[]);
-                            rp.set_bind_group(1, &self.atlas_group, &[]);
-                        }
-                        let img = self.images.get(&image.0).or_else(|| self.images.get(&ANY_IMAGE.0));
-                        if let Some((_, g)) = img {
-                            rp.set_bind_group(2, g, &[]);
-                            rp.draw(0..4, start..end);
+                        if !behind(pi, end) {
+                            self.draw_shapes(&mut rp, &mut mode, start..end, image, pipe);
                         }
                     }
                     Item::Glass(index) => {
@@ -2798,6 +2987,32 @@ mod tests {
         let p = plan(&d);
         let hidden: Vec<bool> = p.shapes.iter().map(|s| s.clip == HIDDEN).collect();
         assert_eq!(hidden, [true, false, false, false, false, false, false, false]);
+    }
+
+    #[test]
+    fn widgets_neither_share_a_range_with_the_background_nor_hide_it() {
+        let mut d = DrawData { ppp: 1.0, ..Default::default() };
+        fill_at(&mut d, [100.0, 60.0, 110.0, 70.0], 1.0, 0.0, 0); // background, under the panel
+        fill_at(&mut d, [0.0, 20.0, 300.0, 100.0], 1.0, 0.0, 0); // a panel of widgets
+        fill_at(&mut d, [120.0, 60.0, 130.0, 70.0], 1.0, 0.0, 0); // on it
+        let ranges = |p: &Plan| -> Vec<u32> {
+            p.passes[0].items.iter().map(|i| if let Item::Shapes { start, end, .. } = *i { end - start } else { 0 }).collect()
+        };
+        d.backdrop_cmds = 1;
+        let p = plan(&d);
+        assert_eq!((p.backdrop, p.backdrop_keeps), (1, true));
+        assert!(p.shapes.iter().all(|s| s.clip != HIDDEN), "the kept background has it all");
+        assert_eq!(ranges(&p), [1, 2]);
+        // Without a background the panel hides what it covers.
+        d.backdrop_cmds = 0;
+        let p = plan(&d);
+        assert_eq!(p.shapes[0].clip, HIDDEN);
+        assert_eq!(ranges(&p), [3]);
+        // A mask that the background must work out keeps it from being kept.
+        d.backdrop_cmds = 1;
+        d.masks.push(mask_of([105.0, 0.0, 400.0, 200.0], 0.0, [0.0; 4], 0));
+        d.shapes[0].mask = 1;
+        assert!(!plan(&d).backdrop_keeps);
     }
 
     #[test]

@@ -163,6 +163,9 @@ pub(crate) struct DrawData {
     pub time: f32,
     pub ppp: f32,
     pub quality: crate::gpu::Quality,
+    /// The first commands, of the layers behind all widgets: the background of the window,
+    /// which the renderer may keep while it stays the same.
+    pub backdrop_cmds: u32,
 }
 
 #[derive(Default)]
@@ -203,10 +206,15 @@ impl Paint {
         }
     }
 
-    /// Concatenate layers in the given order.
-    pub fn flatten(&mut self, order: &[usize]) {
+    /// Concatenate layers in the given order. The first `behind` of them are behind all
+    /// widgets, see [`DrawData::backdrop_cmds`].
+    pub fn flatten(&mut self, order: &[usize], behind: usize) {
         let d = &mut self.data;
-        for &li in order {
+        d.backdrop_cmds = 0;
+        for (n, &li) in order.iter().enumerate() {
+            if n == behind {
+                d.backdrop_cmds = d.cmds.len() as u32;
+            }
             let l = &self.layers[li];
             for &(is_glass, idx, image) in &l.order {
                 if is_glass {
@@ -233,7 +241,9 @@ impl Paint {
                 } else {
                     let at = d.shapes.len() as u32;
                     d.shapes.push(l.shapes[idx as usize]);
+                    let across = n >= behind && d.cmds.len() as u32 == d.backdrop_cmds;
                     if let Some(Cmd::Shapes { end, image: im, .. }) = d.cmds.last_mut()
+                        && !across
                         && *end == at
                         && (*im == image || image.0 == u32::MAX || im.0 == u32::MAX)
                     {
@@ -246,6 +256,9 @@ impl Paint {
                     }
                 }
             }
+        }
+        if behind >= order.len() {
+            d.backdrop_cmds = d.cmds.len() as u32;
         }
         for c in &mut d.cmds {
             if let Cmd::Shapes { image, .. } = c

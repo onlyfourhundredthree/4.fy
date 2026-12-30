@@ -30,6 +30,12 @@ fn fs(in: VOut) -> @location(0) vec4f {
     return c / 8.0;
 }
 
+// The kept background of the window into the scene, pixel for pixel.
+@fragment
+fn keep(in: VOut) -> @location(0) vec4f {
+    return textureLoad(src, vec2i(in.pos.xy), 0);
+}
+
 // From a pixel of the window to where it is in a scene drawn with fewer pixels, in texture
 // coordinates. Only `present_fit` reads it.
 @group(0) @binding(2) var<uniform> fit: vec4f;

@@ -295,6 +295,51 @@ mod tests {
 
     #[test]
     #[ignore = "requires a graphics adapter"]
+    fn a_kept_background_shows_what_drawing_it_would() {
+        /// A background of two layers over all of the scene; widgets that move over it each
+        /// frame, and from the fourth on a background of another color.
+        struct Scene(Option<ImageId>, u32);
+        impl App for Scene {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                let glow = *self.0.get_or_insert_with(|| {
+                    let pixels = (0..32 * 32u32).flat_map(|i| [255, 200, (i % 32 * 8) as u8, (i / 32 * 8) as u8]).collect();
+                    ctx.add_image(32, 32, pixels)
+                });
+                let n = self.1;
+                let all = rect(-20., -20., 260., 200.);
+                let mut p = ctx.background();
+                let top = if n < 3 { 0x204080 } else { 0x802040 };
+                p.gradient(all, 0., Color::hex(top), Color::hex(0xf08020), vec2(0.3, 1.));
+                p.image(all, 0., glow, rect(0., 0., 1., 1.), Color::WHITE.fade(0.6));
+                let l = ctx.layer(Id::new("widgets"), Order::Content);
+                let screen = ctx.screen;
+                let mut p = ctx.painter(l, screen);
+                // From the sixth frame on only the small fill moves, so only a part is drawn.
+                let x = 10. + n.min(4) as f32 * 9.;
+                p.fill(rect(x, 30., 80., 40.), 12., Color::hex(0xf0e8d0));
+                p.fill(rect(20. + n as f32 * 3., 100., 12., 12.), 3., Color::hex(0x20c060));
+            }
+        }
+        let mut host = Headless::new(200, 140, 1.).unwrap();
+        let mut scene = Scene(None, 0);
+        let mut kept = Vec::new();
+        for n in 0..7 {
+            scene.1 = n;
+            host.step(&mut scene, 0.016, &[]);
+            kept.push(host.info.gpu.kept_px > 0);
+            let mut fresh = Headless::new(200, 140, 1.).unwrap();
+            fresh.step(&mut Scene(None, n), 0.016, &[]);
+            assert_eq!(differ(&host.pixels(), &fresh.pixels()), 0, "frame {n}");
+            if n == 6 {
+                assert!(host.last_frame_partial(), "only the small fill moved");
+            }
+        }
+        // Kept from the second frame alike, copied from the third; again after the change.
+        assert_eq!(kept, [false, false, true, false, false, true, true]);
+    }
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
     fn what_an_opaque_panel_hides_is_left_out_without_a_trace() {
         // `alpha` just under 1 makes the panel see-through, so nothing under it is left out.
         struct Scene(f32);

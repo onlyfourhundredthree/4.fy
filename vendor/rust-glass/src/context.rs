@@ -591,7 +591,8 @@ impl Context {
         let mut order: Vec<usize> =
             (0..self.layers.len()).filter(|&i| self.layers[i].used == self.frame).collect();
         order.sort_by_key(|&i| (self.layers[i].order, self.layers[i].z, i));
-        self.paint.flatten(&order);
+        let behind = order.iter().take_while(|&&i| self.layers[i].order == Order::Background).count();
+        self.paint.flatten(&order, behind);
         self.drawn = order;
         let a = self.light.value;
         let d = &mut self.paint.data;
