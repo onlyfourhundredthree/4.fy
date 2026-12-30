@@ -563,6 +563,8 @@ impl App for Fourify {
         self.css.set_window(w.clone());
         self.window = Some(w);
         self.measure_display();
+        // The window is back: on Android, Fourify came to the front again.
+        sync::back();
     }
     fn window_dropped(&mut self) {
         self.window = None;

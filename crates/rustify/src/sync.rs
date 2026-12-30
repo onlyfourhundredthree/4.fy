@@ -33,6 +33,8 @@ use std::time::{Duration, Instant};
 pub const SERVER: &str = "https://jam.4cord.com/api/sync";
 /// How often the others are asked what they sent.
 const EVERY: Duration = Duration::from_secs(10 * 60);
+/// Back in front, they are asked at once if the sync before is older than this.
+const BACK: Duration = Duration::from_secs(60);
 /// A play kept goes this long after, but never sooner than [`SPACE`] after the sync before.
 const SOON: Duration = Duration::from_secs(90);
 const SPACE: Duration = Duration::from_secs(5 * 60);
@@ -559,7 +561,7 @@ pub struct Status {
 static STATUS: Mutex<Status> = Mutex::new(Status { phase: Phase::Starting, synced: 0, devices: Vec::new() });
 /// Grows with each sign-in, whose sync takes the place of the one before.
 static RUN: AtomicU64 = AtomicU64::new(0);
-static WAKE: Mutex<Wake> = Mutex::new(Wake { kick: false, soon: None, remove: Vec::new() });
+static WAKE: Mutex<Wake> = Mutex::new(Wake { kick: false, soon: None, remove: Vec::new(), last: None });
 static WOKEN: Condvar = Condvar::new();
 struct Wake {
     /// Now.
@@ -567,6 +569,8 @@ struct Wake {
     /// A play was kept: soon.
     soon: Option<Instant>,
     remove: Vec<String>,
+    /// When the last sync began.
+    last: Option<Instant>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -600,6 +604,19 @@ pub fn remove(id: &str) {
     lock(&STATUS).devices.retain(|d| d.id != id);
     lock(&WAKE).remove.push(id.to_owned());
     kick()
+}
+/// The window is in front again: what the others sent while it was away is asked for now, unless
+/// a sync began only a moment ago.
+pub fn back() {
+    let mut w = lock(&WAKE);
+    if asks_back(w.last, Instant::now()) {
+        w.kick = true;
+        WOKEN.notify_all()
+    }
+}
+/// Before the first sync of a sign-in there is nothing to ask again: that one comes by itself.
+fn asks_back(last: Option<Instant>, now: Instant) -> bool {
+    last.is_some_and(|last| now.saturating_duration_since(last) >= BACK)
 }
 /// A play was kept: the others get it in a little while.
 pub fn soon() {
@@ -653,7 +670,11 @@ pub fn start(api: rustify_core::client::ApiClient, account: String) {
         }
         loop {
             last = Instant::now();
-            let remove = std::mem::take(&mut lock(&WAKE).remove);
+            let remove = {
+                let mut w = lock(&WAKE);
+                w.last = Some(last);
+                std::mem::take(&mut w.remove)
+            };
             let mut devices = lock(&STATUS).devices.clone();
             lock(&STATUS).phase = Phase::Working;
             crate::tray::wake();
@@ -701,6 +722,16 @@ mod tests {
         Play { at, ms, tz: 180, uri: uri.into(), title: uri.rsplit(':').next().unwrap_or_default().into(), artists, device: device.into(), ..Default::default() }
     }
     const T: u64 = 1_798_000_000_000;
+
+    #[test]
+    fn back_in_front_the_others_are_asked_at_once_unless_that_was_a_moment_ago() {
+        let then = Instant::now();
+        assert!(!asks_back(None, then + Duration::from_secs(3600)), "no sync yet: the first comes by itself");
+        assert!(!asks_back(Some(then), then + Duration::from_secs(20)));
+        assert!(asks_back(Some(then), then + BACK));
+        assert!(asks_back(Some(then), then + EVERY));
+        assert!(!asks_back(Some(then + BACK), then), "a clock that went back");
+    }
 
     #[test]
     fn a_wrapped_key_opens_only_on_the_device_it_was_wrapped_for() {

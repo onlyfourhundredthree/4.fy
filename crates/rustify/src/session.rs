@@ -908,11 +908,15 @@ impl Desk {
         }
     }
     /// Reads the library again now and then, as nothing tells the window what changed on another
-    /// device: a Blend made on the phone, a playlist followed in the desktop app.
+    /// device: a Blend made on the phone, a playlist followed in the desktop app. Back in the
+    /// window, the stats that the other devices sent meanwhile are asked for too.
     fn freshen_library(&mut self, ctx: &Context) {
         let focused = ctx.input.focused;
         let back = focused && !self.v.had_focus;
         self.v.had_focus = focused;
+        if back {
+            crate::sync::back()
+        }
         let lists: Vec<Route> = self.pages.keys().filter(|r| matches!(r, Route::Library(_))).cloned().collect();
         if lists.is_empty() || lists.iter().any(|r| self.loading.contains_key(r)) {
             return;
