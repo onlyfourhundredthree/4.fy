@@ -138,6 +138,14 @@ fn pull_row(ui: &mut Ui, id: Id, b: Rect) -> (f32, bool) {
     (x, done)
 }
 
+/// A plain region in front of the page. In a `region`, which is on the layer of the page, whatever was
+/// pressed last is in front, and that would be the page.
+fn in_front(ctx: &mut Context, id: &str, a: Rect, f: impl FnOnce(&mut Ui)) {
+    let id = Id::new(id);
+    let layer = ctx.layer(id, Order::Bar);
+    f(&mut Ui::new(ctx, layer, id, a))
+}
+
 fn place_route(label: &str) -> Route {
     match label {
         "Liked Songs" => Route::item(LIKED),
@@ -323,13 +331,13 @@ impl Desk {
             let top = mini.map_or(tabs.top(), |m| m.top()) - 32.;
             let black = css::active().bg_top.unwrap_or(Color::BLACK);
             let fade = Rect { min: vec2(0., top), max: vec2(ctx.screen.right(), tabs.top()) };
-            let layer = ctx.layer(Id::new("phone-shade"), Order::Content);
+            let layer = ctx.layer(Id::new("phone-shade"), Order::Bar);
             let mut p = ctx.painter(layer, ctx.screen);
             p.gradient(fade, 0., black.fade(0.), black.fade(0.88 * shown), vec2(0., 1.));
             p.gradient(tabs, 0., black.fade(0.88 * shown), black.fade(0.98 * shown), vec2(0., 1.));
             drop(p);
             if let Some(m) = mini {
-                region(ctx, "phone-mini", m, |ui| {
+                in_front(ctx, "phone-mini", m, |ui| {
                     ui.opacity = shown;
                     let song = self.audio.now_playing.clone();
                     let color = self.cover_color(song.as_ref().map(|t| (&t.art, t.color)));
@@ -337,7 +345,7 @@ impl Desk {
                     self.mini_player(ui, m)
                 })
             }
-            region(ctx, "phone-tabs", tabs, |ui| {
+            in_front(ctx, "phone-tabs", tabs, |ui| {
                 ui.opacity = shown;
                 self.tab_row(ui, tabs)
             });
@@ -575,6 +583,12 @@ mod frames {
             }
             assert!(app.0.v.menu.is_some(), "the dots open the menu of the song");
             app.0.v.menu = None;
+            run(&mut app, "", 40, &[]);
+            // The page was touched last, and the tabs are in front of it all the same.
+            for (name, frames, events) in tap("tabs", vec2(60., h as f32 / 2. - 35.)) {
+                run(&mut app, name, frames, &events)
+            }
+            assert!(matches!(app.0.route, Route::Home(_)), "{tag}: the tabs take the tap, not a song below them");
             app.0.v.pane = Pane::Queue;
             run(&mut app, "queue", 60, &[]);
             let dots = if css::spotify() { vec2(right - 28., 138.) } else { vec2(right - 44., 128.) };

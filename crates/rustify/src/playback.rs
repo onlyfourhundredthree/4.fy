@@ -888,9 +888,10 @@ impl Desk {
         }
         let b = if flat { Rect::default() } else { row(ui, 32.) };
         if !flat && b.intersects(&ui.clip) {
+            let w = button_width(ui, tr("Clear"), 14., 32., 64.);
             text(
                 ui,
-                sub(b, 4., 2., b.width() - 82., 26.),
+                sub(b, 4., 2., b.width() - w - 18., 26.),
                 label,
                 13.,
                 Weight::Semibold,
@@ -901,7 +902,7 @@ impl Desk {
                 && pill(
                     ui,
                     "clear",
-                    sub(b, b.width() - 64., 0., 64., 28.),
+                    sub(b, b.width() - w, 0., w, 28.),
                     tr("Clear"),
                     None,
                     false,
