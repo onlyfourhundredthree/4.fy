@@ -217,6 +217,49 @@ mod tests {
 
     #[test]
     #[ignore = "requires a graphics adapter"]
+    fn shapes_show_their_colors_inside_a_mask_and_with_a_pipeline_of_their_own() {
+        struct Scene(Option<ImageId>);
+        impl App for Scene {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                let id = *self.0.get_or_insert_with(|| ctx.add_image(64, 64, [200, 100, 50, 255].repeat(64 * 64)));
+                let mut p = ctx.background();
+                p.fill(rect(0., 0., 160., 120.), 0., Color::hex(0x102040));
+                p.fill(rect(10., 10., 40., 30.), 0., Color::WHITE);
+                p.image(rect(60., 10., 32., 32.), 0., id, rect(0., 0., 1., 1.), Color::WHITE);
+                // A list: a row well inside, which needs no mask, and one over its edge.
+                let m = p.add_mask(rect(10., 50., 100., 60.), 12., false, crate::paint::Feather::default());
+                p.with_mask(m, |p| {
+                    p.fill(rect(30., 60., 40., 20.), 0., Color::hex(0xe0c020));
+                    p.fill(rect(0., 90., 40., 30.), 0., Color::hex(0xe0c020));
+                });
+                p.waves(rect(120., 60., 40., 60.), 1., [0.; 4]);
+            }
+        }
+        let mut host = Headless::new(160, 120, 1.).unwrap();
+        host.step(&mut Scene(None), 0.016, &[]);
+        let px = host.pixels();
+        let at = |x: usize, y: usize| [px[(y * 160 + x) * 4], px[(y * 160 + x) * 4 + 1], px[(y * 160 + x) * 4 + 2]];
+        let near = |got: [u8; 3], want: u32, what: &str| {
+            let want = [(want >> 16) as u8, (want >> 8) as u8, want as u8];
+            assert!(got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2), "{what}: {got:?}, not {want:?}");
+        };
+        near(at(5, 5), 0x102040, "background");
+        near(at(30, 25), 0xffffff, "fill");
+        near(at(76, 26), 0xc86432, "image");
+        near(at(50, 70), 0xe0c020, "row inside the list");
+        near(at(30, 100), 0xe0c020, "row over the edge, inside");
+        near(at(5, 100), 0x102040, "row over the edge, outside");
+        let waves = at(140, 90);
+        assert!(waves.iter().zip(at(5, 5)).any(|(a, b)| a.abs_diff(b) > 10), "waves: {waves:?}");
+        let g = host.info.gpu;
+        // Only the row over the edge works its mask out, 41 by 32 pixels with its edge. The row
+        // inside would add 42 by 22.
+        assert!(g.masked_px > 0 && g.masked_px <= 42 * 33, "{g:?}");
+        assert!(g.shaded_px >= 160 * 120, "{g:?}");
+    }
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
     fn a_frame_that_changed_nothing_need_not_be_sent() {
         struct Scene(f32);
         impl App for Scene {

@@ -113,12 +113,21 @@ pub fn text(ctx: &Context, window: Option<&Window>, frame: &FrameInfo, frames: &
         format!("{}x{}, {state}", w.inner_size().width, w.inner_size().height)
     })));
     line("App zoom", format!("{:.0}%, {:.2} pixels per point in effect", zoom(extra.zoom) * 100., ctx.pixels_per_point));
-    line("Last frame", format!("UI {}, encode {}, GPU {}", ms(frame.last.ui_ms), ms(frame.last.encode_ms), known(frame.last.gpu_ms.map(ms))));
-    line("Last 10 s", frames.summary());
     let g = &frame.gpu;
+    line("Last frame", format!(
+        "UI {}, encode {}, GPU {} (of it into the window {})",
+        ms(frame.last.ui_ms), ms(frame.last.encode_ms), known(frame.last.gpu_ms.map(ms)), known(g.present_ms_last.map(ms)),
+    ));
+    line("Last 10 s", frames.summary());
     line("Drawn", format!(
         "{}x{} pixels, {} passes, {} shapes, {} glass, {} kpx redrawn, quality {:?}",
         frame.drawn.0, frame.drawn.1, g.passes, g.shapes, g.glasses, g.redrawn_px / 1000, g.quality,
+    ));
+    // Each pixel once for every shape over it: how many layers the GPU fills.
+    let kpx = |px: u64| px / 1000;
+    line("Shaded", format!(
+        "{} kpx, of them {} under a mask, {} soft, {} images",
+        kpx(g.shaded_px), kpx(g.masked_px), kpx(g.soft_px), kpx(g.image_px),
     ));
     let backend = if audio.audio_backend.is_empty() { "nothing played yet" } else { audio.audio_backend };
     let device = if extra.output.is_some() { "chosen" } else { "default" };

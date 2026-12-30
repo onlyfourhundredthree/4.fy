@@ -464,6 +464,37 @@ fn shape_extent(s: &ShapeInst) -> Px {
     }
 }
 
+/// Whether mask `index` and every mask it is combined with cover all of `r` fully, so that a
+/// shape there needs none of them: `one_mask` in common.wgsl is 1 for each. Most shapes of a list
+/// lie well inside its mask, and the GPU then need not work it out again for every pixel.
+fn mask_covers(masks: &[MaskInst], index: u32, r: &Px) -> bool {
+    let mut i = index;
+    // `mask_coverage` follows parents the same way; a mask always comes after its parent.
+    while i != 0 {
+        let Some(m) = masks.get(i as usize - 1) else { return false };
+        if m.invert > 0.5 {
+            return false;
+        }
+        let [x0, y0, x1, y1] = m.rect;
+        let f = m.feather.map(|f| f.max(0.0));
+        // Past the feathered edges, and a pixel more than `edge_aa` reaches.
+        if !(r.x0 >= x0 + f[0] + 1.0 && r.y0 >= y0 + f[1] + 1.0 && r.x1 <= x1 - f[2] - 1.0 && r.y1 <= y1 - f[3] - 1.0) {
+            return false;
+        }
+        // Clear of the round corners: within the straight part across, or down. `sd_squircle`
+        // takes the radius as at most half the size.
+        let corner = |radius: f32, size: f32| radius.min(size * 0.5).max(0.001) + 1.0;
+        let (rx, ry) = (corner(m.radius[0], x1 - x0), corner(m.radius[1], y1 - y0));
+        let across = r.x0 >= x0 + rx && r.x1 <= x1 - rx;
+        let down = r.y0 >= y0 + ry && r.y1 <= y1 - ry;
+        if !across && !down {
+            return false;
+        }
+        i = m.parent;
+    }
+    index != 0
+}
+
 /// FNV-1a over 32 bit words.
 fn hash_bytes(h: u64, bytes: &[u8]) -> u64 {
     let mut h = h;
@@ -606,7 +637,7 @@ impl Damage {
             let mut k = 0;
             for item in &pass.items {
                 match *item {
-                    Item::Shapes { start, end, image } => {
+                    Item::Shapes { start, end, image, .. } => {
                         let image = if there(image) { image } else { ANY_IMAGE };
                         for s in &plan.shapes[start as usize..end as usize] {
                             let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
@@ -664,7 +695,8 @@ impl Damage {
 
 #[derive(Clone, Copy, Debug)]
 enum Item {
-    Shapes { start: u32, end: u32, image: ImageId },
+    /// `rich` for shapes drawn by `rich_pipe`.
+    Shapes { start: u32, end: u32, image: ImageId, rich: bool },
     Glass(u32),
 }
 
@@ -768,8 +800,20 @@ pub struct FrameStats {
     pub gpu_ms: Option<f32>,
     /// GPU time of the last measured frame, not smoothed.
     pub gpu_ms_last: Option<f32>,
+    /// Of `gpu_ms_last`, the time of putting the frame into the window, after the scene.
+    pub present_ms_last: Option<f32>,
     /// Pixels drawn again. Only the part of the window that changed is drawn.
     pub redrawn_px: u64,
+    /// Pixels the shapes of the frame cover, counted once for each shape: more than
+    /// `redrawn_px` by as many layers as lie on top of each other.
+    pub shaded_px: u64,
+    /// Of `shaded_px`, those of shapes that work out a rounded mask in every pixel, such as
+    /// near the edge of a list.
+    pub masked_px: u64,
+    /// Of `shaded_px`, those of soft shapes, mostly shadows.
+    pub soft_px: u64,
+    /// Of `shaded_px`, those of images.
+    pub image_px: u64,
     /// The quality step the frame was drawn with: `Full`, `Reduced` or `Low`.
     pub quality: Quality,
 }
@@ -805,6 +849,9 @@ struct Timing {
     /// Whether the timed frame redrew enough of the window to judge the
     /// quality step by.
     large: bool,
+    /// Whether the timed frame had a scene before the present pass, whose start is then the
+    /// third time.
+    split: bool,
 }
 
 struct Targets {
@@ -871,6 +918,8 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     shape_pipe: wgpu::RenderPipeline,
+    /// Shapes for which [`ShapeInst::rich`] holds: wallpaper waves and video frames.
+    rich_pipe: wgpu::RenderPipeline,
     glass_pipe: wgpu::RenderPipeline,
     half_pipe: wgpu::RenderPipeline,
     blur_pipe: wgpu::RenderPipeline,
@@ -1083,13 +1132,17 @@ impl Renderer {
         // and the window waits for them. Each is compiled on a thread of its own, the small ones
         // meanwhile here: as long as the slowest, not all of them.
         let quiet = QUIET.with(std::cell::Cell::get);
-        let (shape_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, fit_pipe, stats_pipe) = std::thread::scope(|s| {
+        let (shape_pipe, rich_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, fit_pipe, stats_pipe) = std::thread::scope(|s| {
             let pipe = &pipe;
             let (shape_pl, glass_pl, shape_mod, glass_mod) = (&shape_pl, &glass_pl, &shape_mod, &glass_mod);
             let quietly = move || if quiet { lower_priority() };
             let shape = s.spawn(move || {
                 quietly();
                 pipe("shape", shape_pl, shape_mod, ("vs", "fs"), TriangleStrip, SCENE_FORMAT, Some(premultiplied), &[])
+            });
+            let rich = s.spawn(move || {
+                quietly();
+                pipe("rich shape", shape_pl, shape_mod, ("vs", "fs_rich"), TriangleStrip, SCENE_FORMAT, Some(premultiplied), &[])
             });
             let glass = s.spawn(move || {
                 quietly();
@@ -1113,7 +1166,7 @@ impl Renderer {
             let done = |h: std::thread::ScopedJoinHandle<'_, wgpu::RenderPipeline>| {
                 h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
             };
-            (done(shape), done(glass), done(half), blur, present, fit, stats)
+            (done(shape), done(rich), done(glass), done(half), blur, present, fit, stats)
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1177,19 +1230,21 @@ impl Renderer {
             set: device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("timing"),
                 ty: wgpu::QueryType::Timestamp,
-                count: 2,
+                count: 3,
             }),
-            resolve: buffer("timing", 16, U::QUERY_RESOLVE | U::COPY_SRC),
-            read: buffer("timing read", 16, U::COPY_DST | U::MAP_READ),
+            resolve: buffer("timing", 24, U::QUERY_RESOLVE | U::COPY_SRC),
+            read: buffer("timing read", 24, U::COPY_DST | U::MAP_READ),
             state: Arc::new(AtomicU8::new(0)),
             period: queue.get_timestamp_period(),
             large: false,
+            split: false,
         });
 
         let mut r = Self {
             device,
             queue,
             shape_pipe,
+            rich_pipe,
             glass_pipe,
             half_pipe,
             blur_pipe,
@@ -1684,11 +1739,19 @@ impl Renderer {
                         grow(level as usize, passes, spare, pass_shapes);
                         let list = &mut pass_shapes[level as usize];
                         let at = list.len() as u32;
-                        list.push(*s);
+                        let mut s = *s;
+                        // Outside `r` the clip or the window leaves nothing to draw.
+                        if mask_covers(&data.masks, s.mask, &r) {
+                            s.mask = 0;
+                        }
+                        let rich = s.rich();
+                        list.push(s);
                         let pass = &mut passes[level as usize];
                         match pass.items.last_mut() {
-                            Some(Item::Shapes { end, image: im, .. }) if *im == image => *end = at + 1,
-                            _ => pass.items.push(Item::Shapes { start: at, end: at + 1, image }),
+                            Some(Item::Shapes { end, image: im, rich: was, .. }) if *im == image && *was == rich => {
+                                *end = at + 1
+                            }
+                            _ => pass.items.push(Item::Shapes { start: at, end: at + 1, image, rich }),
                         }
                     }
                 }
@@ -1758,6 +1821,8 @@ impl Renderer {
                 let s = &mut self.frame_stats.gpu_ms;
                 *s = Some(s.map_or(ms, |old| old * 0.9 + ms * 0.1));
                 self.frame_stats.gpu_ms_last = Some(ms);
+                self.frame_stats.present_ms_last =
+                    t.split.then(|| v[1].saturating_sub(v[2]) as f32 * t.period / 1e6);
                 // A frame that redrew a small part says little about the rest.
                 if self.quality.automatic() && t.large && self.auto.feed(ms) {
                     self.damage.valid = false;
@@ -2042,16 +2107,32 @@ impl Renderer {
 
         let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         let time_this = self.timing.as_ref().filter(|t| t.state.load(Ordering::Acquire) == 0);
+        // The scene starts the frame's time and the present pass the third.
+        let split = !passes.is_empty();
         let mut fs = FrameStats {
             passes: passes.len() as u32,
             shapes: if nothing { 0 } else { plan.shapes.len() as u32 },
             glasses: data.glasses.len() as u32,
             gpu_ms: self.frame_stats.gpu_ms,
             gpu_ms_last: self.frame_stats.gpu_ms_last,
+            present_ms_last: self.frame_stats.present_ms_last,
             captured_px: 0,
             redrawn_px: if nothing { 0 } else { area.area() as u64 },
             quality: Quality::from_step(self.quality_step()),
+            ..Default::default()
         };
+        for p in passes {
+            for item in &p.items {
+                let Item::Shapes { start, end, .. } = *item else { continue };
+                for s in &plan.shapes[start as usize..end as usize] {
+                    let px = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&area).area() as u64;
+                    fs.shaded_px += px;
+                    fs.masked_px += if s.mask != 0 { px } else { 0 };
+                    fs.soft_px += if s.soft > 0.0 { px } else { 0 };
+                    fs.image_px += if s.is_image() { px } else { 0 };
+                }
+            }
+        }
         // Everything is drawn inside the changed area only.
         let scissor = {
             let x0 = (area.x0.max(0.0) as u32).min(t.tex.0);
@@ -2209,10 +2290,11 @@ impl Renderer {
             }
             for item in &p.items {
                 match *item {
-                    Item::Shapes { start, end, image } => {
-                        if mode != 1 {
-                            mode = 1;
-                            rp.set_pipeline(&self.shape_pipe);
+                    Item::Shapes { start, end, image, rich } => {
+                        let want = if rich { 3 } else { 1 };
+                        if mode != want {
+                            mode = want;
+                            rp.set_pipeline(if rich { &self.rich_pipe } else { &self.shape_pipe });
                             rp.set_bind_group(0, &self.shape_group, &[]);
                             rp.set_bind_group(1, &self.atlas_group, &[]);
                         }
@@ -2267,7 +2349,7 @@ impl Renderer {
                 timestamp_writes: time_this.map(|tm| wgpu::RenderPassTimestampWrites {
                     query_set: &tm.set,
                     // Without scene passes the frame starts here.
-                    beginning_of_pass_write_index: passes.is_empty().then_some(0),
+                    beginning_of_pass_write_index: Some(if split { 2 } else { 0 }),
                     end_of_pass_write_index: Some(1),
                 }),
                 ..Default::default()
@@ -2288,8 +2370,10 @@ impl Renderer {
         }
 
         if let Some(tm) = time_this {
-            enc.resolve_query_set(&tm.set, 0..2, &tm.resolve, 0);
-            enc.copy_buffer_to_buffer(&tm.resolve, 0, &tm.read, 0, 16);
+            // Only times written this frame: the third waits for a scene.
+            let n = if split { 3 } else { 2 };
+            enc.resolve_query_set(&tm.set, 0..n, &tm.resolve, 0);
+            enc.copy_buffer_to_buffer(&tm.resolve, 0, &tm.read, 0, n as u64 * 8);
         }
         let slot = (n_probes > 0)
             .then(|| self.readbacks.iter().position(|r| r.state.load(Ordering::Acquire) == 0))
@@ -2315,6 +2399,7 @@ impl Renderer {
         }
         if timed && let Some(tm) = &mut self.timing {
             tm.large = area.area() >= screen.area() * 0.25;
+            tm.split = split;
             arm(&tm.read, &tm.state);
         }
         self.frame_stats = fs;
@@ -2495,6 +2580,61 @@ mod tests {
         let at = data.shapes.len() as u32;
         data.shapes.push(s);
         data.cmds.push(Cmd::Shapes { start: at, end: at + 1, image: ImageId(0) });
+    }
+
+    fn mask_of(rect: [f32; 4], radius: f32, feather: [f32; 4], parent: u32) -> MaskInst {
+        MaskInst { rect, radius: [radius; 2], power: 2.0, invert: 0.0, feather, parent, pad: [0; 3] }
+    }
+
+    #[test]
+    fn a_mask_is_left_out_only_where_it_covers_the_shape_fully() {
+        let at = |x0, y0, x1, y1| Px { x0, y0, x1, y1 };
+        // A list 300 by 200 with corners of 20 and a fade of 30 at the bottom.
+        let list = mask_of([0.0, 0.0, 300.0, 200.0], 20.0, [0.0, 0.0, 0.0, 30.0], 0);
+        let masks = [list];
+        let covers = |r: Px| mask_covers(&masks, 1, &r);
+        assert!(covers(at(30.0, 30.0, 270.0, 60.0)), "a row well inside");
+        assert!(covers(at(1.0, 30.0, 299.0, 60.0)), "a row as wide as the list, between its corners");
+        assert!(!covers(at(0.5, 30.0, 299.0, 60.0)), "an edge pixel");
+        assert!(!covers(at(5.0, 5.0, 60.0, 40.0)), "in a round corner");
+        assert!(covers(at(25.0, 5.0, 60.0, 40.0)), "next to a corner, under the straight top");
+        assert!(!covers(at(30.0, 150.0, 270.0, 175.0)), "in the fade");
+        assert!(!mask_covers(&masks, 0, &at(30.0, 30.0, 270.0, 60.0)), "no mask to leave out");
+        assert!(!mask_covers(&masks, 2, &at(30.0, 30.0, 270.0, 60.0)), "a mask that is not there");
+        let inverted = [MaskInst { invert: 1.0, ..list }];
+        assert!(!mask_covers(&inverted, 1, &at(30.0, 30.0, 270.0, 60.0)));
+        // A rounded card in the list: both must cover.
+        let card = mask_of([20.0, 20.0, 120.0, 120.0], 10.0, [0.0; 4], 1);
+        let both = [list, card];
+        assert!(mask_covers(&both, 2, &at(40.0, 40.0, 100.0, 100.0)));
+        assert!(!mask_covers(&both, 2, &at(40.0, 40.0, 100.0, 125.0)), "past the card");
+        let low = mask_of([20.0, 140.0, 120.0, 190.0], 10.0, [0.0; 4], 1);
+        assert!(mask_covers(&[list, low], 2, &at(40.0, 150.0, 100.0, 160.0)));
+        assert!(!mask_covers(&[list, low], 2, &at(40.0, 165.0, 100.0, 180.0)), "the card is in the list's fade");
+    }
+
+    #[test]
+    fn the_plan_leaves_out_masks_that_cover_fully_and_draws_rich_shapes_apart() {
+        let mut d = DrawData { ppp: 1.0, ..Default::default() };
+        d.masks.push(mask_of([0.0, 0.0, 400.0, 100.0], 10.0, [0.0; 4], 0));
+        for (x, w) in [(30.0, 40.0), (0.0, 40.0), (100.0, 40.0)] {
+            shape_at(&mut d, x, w);
+            d.shapes.last_mut().unwrap().mask = 1;
+        }
+        // Video, between the shapes inside and one at the edge.
+        d.shapes[2].kind = crate::paint::NV12;
+        let p = plan(&d);
+        let masks: Vec<u32> = p.shapes.iter().map(|s| s.mask).collect();
+        assert_eq!(masks, [0, 1, 0], "the shape over the edge keeps its mask");
+        let rich: Vec<bool> = p.passes[0]
+            .items
+            .iter()
+            .map(|i| match *i {
+                Item::Shapes { rich, .. } => rich,
+                Item::Glass(_) => panic!("no glass"),
+            })
+            .collect();
+        assert_eq!(rich, [false, true]);
     }
 
     #[test]

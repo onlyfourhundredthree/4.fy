@@ -28,6 +28,16 @@ pub(crate) struct ShapeInst {
     pub pad: f32,
 }
 
+impl ShapeInst {
+    /// Wallpaper waves and video frames, drawn by a pipeline of their own.
+    pub fn rich(&self) -> bool {
+        self.kind == WAVES || self.kind == NV12
+    }
+    pub fn is_image(&self) -> bool {
+        self.kind == IMAGE
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]
 pub(crate) struct MaskInst {
@@ -101,7 +111,7 @@ const RRECT: u32 = 0;
 const GLYPH: u32 = 1;
 const SPRITE: u32 = 2;
 const IMAGE: u32 = 3;
-const NV12: u32 = 7;
+pub(crate) const NV12: u32 = 7;
 const WAVES: u32 = 8;
 const ARC: u32 = 4;
 const LINE: u32 = 5;

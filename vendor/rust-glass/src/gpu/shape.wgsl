@@ -67,7 +67,17 @@ struct VOut {
     @builtin(position) pos: vec4f,
     @location(0) p: vec2f,
     @location(1) t: vec2f,
-    @location(2) @interpolate(flat) i: u32,
+    // The shape, read here once a corner rather than in `fs` once a pixel. A phone GPU, an
+    // Adreno 610 for one, takes longer for that read in every pixel than for the drawing.
+    @location(2) @interpolate(flat) rect: vec4f,
+    @location(3) @interpolate(flat) uv: vec4f,
+    @location(4) @interpolate(flat) color: vec4f,
+    @location(5) @interpolate(flat) color2: vec4f,
+    // radius, stroke, soft
+    @location(6) @interpolate(flat) edge: vec4f,
+    @location(7) @interpolate(flat) clip: vec4f,
+    // kind, mask, and the bits of power
+    @location(8) @interpolate(flat) info: vec3u,
 };
 
 @vertex
@@ -89,19 +99,33 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     o.p = mix(lo, hi, c);
     o.t = mix(s.uv.xy, s.uv.zw, c);
     o.pos = to_ndc(o.p);
-    o.i = ii;
+    o.rect = s.rect;
+    o.uv = s.uv;
+    o.color = s.color;
+    o.color2 = s.color2;
+    o.edge = vec4f(s.radius, s.stroke, s.soft);
+    o.clip = s.clip;
+    o.info = vec3u(s.kind, s.mask, bitcast<u32>(s.power));
     return o;
 }
 
+fn shape_of(in: VOut) -> Shape {
+    return Shape(in.rect, in.uv, in.color, in.color2, in.edge.xy, in.edge.z, in.edge.w, in.clip,
+        in.info.x, in.info.y, bitcast<f32>(in.info.z), 0.0);
+}
+
+// Every shape but wallpaper waves and video frames.
 @fragment
 fn fs(in: VOut) -> @location(0) vec4f {
-    let s = shapes[in.i];
-    let p = in.p;
-    var cov = 1.0;
-    var color = s.color;
-    let center = (s.rect.xy + s.rect.zw) * 0.5;
-    let half = (s.rect.zw - s.rect.xy) * 0.5;
+    return shade(in, shape_of(in));
+}
 
+// Wallpaper waves and video frames have a pipeline of their own. In the one of every other
+// shape, the registers they need would slow all of those down.
+@fragment
+fn fs_rich(in: VOut) -> @location(0) vec4f {
+    let s = shape_of(in);
+    let p = in.p;
     if (s.kind == WAVES) {
         let rgb = waves(in.t, s.color.r, s.color2, p);
         return vec4f(rgb, 1.) * s.color.a * clip_coverage(s.clip, p) * mask_coverage(s.mask, p);
@@ -119,6 +143,16 @@ fn fs(in: VOut) -> @location(0) vec4f {
         let rgb = clamp(vec3f(y + 1.5748*v, y - 0.187324*u - 0.468124*v, y + 1.8556*u), vec3f(0.), vec3f(1.));
         return vec4f(rgb, 1.) * s.color.a * clip_coverage(s.clip, p) * mask_coverage(s.mask, p);
     }
+    return shade(in, s);
+}
+
+fn shade(in: VOut, s: Shape) -> vec4f {
+    let p = in.p;
+    var cov = 1.0;
+    var color = s.color;
+    let center = (s.rect.xy + s.rect.zw) * 0.5;
+    let half = (s.rect.zw - s.rect.xy) * 0.5;
+
     if (s.kind == HALF) {
         let t = textureSampleLevel(image, samp, in.t, 0.0);
         return t * clip_coverage(s.clip, p) * mask_coverage(s.mask, p);
