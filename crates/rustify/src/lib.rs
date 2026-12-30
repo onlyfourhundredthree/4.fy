@@ -22,6 +22,7 @@ mod glass;
 mod history;
 mod hotkeys;
 mod i18n;
+mod insights;
 mod instance;
 mod jam;
 mod jam_quiz;

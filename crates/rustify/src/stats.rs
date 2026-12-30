@@ -9,6 +9,7 @@ use super::*;
 use rust_glass::context::Sense;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::hash::Hash;
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -111,8 +112,8 @@ pub struct Play {
     pub ending: Ending,
 }
 /// The [`Play::source`] of a song of the queue, and of one that played on after the list.
-const QUEUE: &str = "queue";
-const AUTOPLAY: &str = "autoplay";
+pub(crate) const QUEUE: &str = "queue";
+pub(crate) const AUTOPLAY: &str = "autoplay";
 
 /// The songs that many albums of an artist each have one of their own of, by the same name.
 const SHARED_NAMES: [&str; 7] = ["intro", "outro", "interlude", "skit", "prelude", "intermission", "epilogue"];
@@ -945,6 +946,9 @@ pub fn close() {
 fn month_file(dir: &Path, y: i64, m: i64) -> PathBuf {
     dir.join(format!("{y:04}-{m:02}.jsonl"))
 }
+fn skip_file(dir: &Path, y: i64, m: i64) -> PathBuf {
+    dir.join(format!("skips-{y:04}-{m:02}.jsonl"))
+}
 
 fn append(dir: &Path, file: &Path, p: &Play) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
@@ -962,11 +966,18 @@ pub fn keep(dir: &Path, p: &Play) -> std::io::Result<()> {
 /// they are in a file of their own that no sum is made of, and stay on this device.
 fn keep_skip(dir: &Path, p: &Play) -> std::io::Result<()> {
     let (y, m, _) = model::civil_from_days(p.day());
-    append(dir, &dir.join(format!("skips-{y:04}-{m:02}.jsonl")), p)
+    append(dir, &skip_file(dir, y, m), p)
 }
 
 /// The plays of the days from `from` up to `to`. A line that is broken is left out.
 pub fn plays(dir: &Path, from: i64, to: i64) -> Vec<Play> {
+    lines(dir, from, to, month_file)
+}
+/// How many songs were skipped on this device in those days before they counted.
+fn skips(dir: &Path, from: i64, to: i64) -> u32 {
+    lines(dir, from, to, skip_file).iter().filter(|p| p.device.is_empty()).count() as u32
+}
+fn lines(dir: &Path, from: i64, to: i64, file: fn(&Path, i64, i64) -> PathBuf) -> Vec<Play> {
     let mut out = Vec::new();
     if from >= to {
         return out;
@@ -974,7 +985,7 @@ pub fn plays(dir: &Path, from: i64, to: i64) -> Vec<Play> {
     let (mut y, mut m, _) = model::civil_from_days(from);
     let (last_y, last_m, _) = model::civil_from_days(to - 1);
     while (y, m) <= (last_y, last_m) {
-        if let Ok(text) = fs::read_to_string(month_file(dir, y, m)) {
+        if let Ok(text) = fs::read_to_string(file(dir, y, m)) {
             let lines = text.lines().filter_map(|l| serde_json::from_str::<Play>(l).ok());
             out.extend(lines.filter(|p| (from..to).contains(&p.day())))
         }
@@ -1033,7 +1044,6 @@ pub fn utc_offset() -> i32 {
 }
 
 /// Now on the clock of this computer, in milliseconds since 1970.
-/// Now, on the clock of this computer.
 pub(crate) fn now_local() -> i64 {
     session::now_ms() as i64 + i64::from(utc_offset()) * 60_000
 }
@@ -1053,6 +1063,7 @@ pub enum Span {
     Year,
 }
 impl Span {
+    #[cfg(test)]
     pub const ALL: [Span; 4] = [Span::Day, Span::Week, Span::Month, Span::Year];
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -1096,6 +1107,73 @@ impl Span {
     }
 }
 
+/// What the Stats page looks back over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Span(Span),
+    /// All that was ever heard.
+    All,
+    /// Days the listener chose.
+    Days,
+}
+impl Default for Reach {
+    fn default() -> Self {
+        Self::Span(Span::default())
+    }
+}
+impl From<Span> for Reach {
+    fn from(span: Span) -> Self {
+        Self::Span(span)
+    }
+}
+impl Reach {
+    const ALL: [Reach; 6] = [Reach::Span(Span::Day), Reach::Span(Span::Week), Reach::Span(Span::Month), Reach::Span(Span::Year), Reach::All, Reach::Days];
+    fn label(self) -> &'static str {
+        match self {
+            Reach::Span(span) => span.label(),
+            Reach::All => "All",
+            Reach::Days => "Custom",
+        }
+    }
+}
+
+/// How long a bar of the chart is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Grain {
+    #[default]
+    Hour,
+    Day,
+    Week,
+    Month,
+    Year,
+}
+impl Grain {
+    /// That of the days from `from` up to `to`, so that the chart has a few dozen bars at most.
+    pub fn of(reach: Reach, from: i64, to: i64) -> Self {
+        match reach {
+            Reach::Span(Span::Day) => Grain::Hour,
+            Reach::Span(Span::Week | Span::Month) => Grain::Day,
+            Reach::Span(Span::Year) => Grain::Month,
+            Reach::All | Reach::Days => match to - from {
+                ..=1 => Grain::Hour,
+                2..=31 => Grain::Day,
+                32..=190 => Grain::Week,
+                191..=1_100 => Grain::Month,
+                _ => Grain::Year,
+            },
+        }
+    }
+    /// The first day of the bar after the one `day` is in.
+    pub fn next(self, day: i64) -> i64 {
+        match self {
+            Grain::Hour | Grain::Day => day + 1,
+            Grain::Week => Span::Week.days(day, 0).1,
+            Grain::Month => Span::Month.days(day, 0).1,
+            Grain::Year => Span::Year.days(day, 0).1,
+        }
+    }
+}
+
 /// A song or an artist of a top list.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ranked {
@@ -1111,20 +1189,21 @@ pub struct Ranked {
 /// What was heard in a span.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Summary {
-    pub span: Span,
+    pub reach: Reach,
+    pub grain: Grain,
     /// Its days: the first one, and the one after the last.
     pub from: i64,
     pub to: i64,
     pub ms: u64,
     pub plays: u32,
-    /// How many songs and artists, each once.
+    /// How many songs, artists and albums, each once.
     pub songs: usize,
     pub artists: usize,
+    pub albums: usize,
     pub top_songs: Vec<Ranked>,
     pub top_artists: Vec<Ranked>,
     pub top_albums: Vec<Ranked>,
-    /// The time heard in each hour of the day, each day of the week or the month, or each month
-    /// of the year.
+    /// The time heard in each hour, day, week, month or year of it, as its `grain` tells.
     pub bars: Vec<u64>,
     /// The time heard in the span before, to compare.
     pub before: u64,
@@ -1152,10 +1231,68 @@ fn heard_in(s: &Summary, hour: usize) -> Vec<(&Play, u64)> {
     s.heard.iter().filter_map(|p| Some((p, u64::try_from(overlap(p)).ok().filter(|&ms| ms > 0)?))).collect()
 }
 
+/// What the Stats page looks back over, as the listener chose it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Choice {
+    pub reach: Reach,
+    /// How many spans before the one of today.
+    pub back: i64,
+    /// The days of [`Reach::Days`]: the first one, and the one after the last.
+    pub chosen: (i64, i64),
+}
+impl Choice {
+    pub fn of(span: Span, back: i64) -> Self {
+        Self { reach: span.into(), back, ..Self::default() }
+    }
+    /// The first of the days before, to compare with, the first of its own, and the one after the
+    /// last. The day something was first heard on is `first`.
+    pub fn days(self, today: i64, first: i64) -> (i64, i64, i64) {
+        match self.reach {
+            Reach::Span(span) => {
+                let (from, to) = span.days(today, self.back);
+                (span.days(today, self.back + 1).0, from, to)
+            }
+            // There is nothing before it.
+            Reach::All => (first.min(today), first.min(today), today + 1),
+            Reach::Days => {
+                let (from, to) = self.chosen;
+                (from - (to - from), from, to)
+            }
+        }
+    }
+    /// Whether today is one of its days.
+    pub fn going(self, today: i64) -> bool {
+        match self.reach {
+            Reach::Span(_) => self.back == 0,
+            Reach::All => true,
+            Reach::Days => self.chosen.1 > today,
+        }
+    }
+    /// As many days right before it.
+    fn earlier(self) -> Self {
+        let (from, to) = self.chosen;
+        // 1970 is early enough.
+        let n = (to - from).min(from).max(0);
+        Self { back: (self.back + 1).min(5_000), chosen: (from - n, to - n), ..self }
+    }
+    /// As many days right after it, up to today.
+    fn later(self, today: i64) -> Self {
+        let (from, to) = self.chosen;
+        let n = (to - from).min(today + 1 - to).max(0);
+        Self { back: (self.back - 1).max(0), chosen: (from + n, to + n), ..self }
+    }
+    fn step(self) -> i64 {
+        match self.reach {
+            Reach::Span(span) => span.step(),
+            Reach::All => DAY,
+            Reach::Days => 2 * HOUR,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Key {
-    span: Span,
-    back: i64,
+pub struct Key {
+    choice: Choice,
     today: i64,
     /// The sums it is worked out from.
     version: u64,
@@ -1164,66 +1301,84 @@ struct Key {
     /// What plays now, which counts in that span at once.
     live: Live,
 }
+impl Key {
+    fn same(&self, other: &Self) -> bool {
+        self.choice == other.choice
+    }
+}
 
-/// How much more of the song that plays has to be heard for a summary to be worked out again.
+/// How much more of the song that plays has to be heard for a summary or a list to be worked out
+/// again, and for the habits, which read more.
 const TICK: u64 = 5_000;
+const SLOW_TICK: u64 = 60_000;
 
-/// The choice of the page, and its summary, which is worked out away from the window.
+/// The choices of the page, and what it shows of them, which is worked out away from the window.
 #[derive(Default)]
 pub struct Board {
-    pub span: Span,
-    /// How many spans before the one of today.
-    pub back: i64,
+    pub tab: insights::Tab,
+    pub choice: Choice,
+    /// The calendar the days are chosen on, while it is open.
+    pub picker: Option<insights::Picker>,
     /// The hour pressed on the chart of a day, and that day.
     pub hour: Option<(i64, usize)>,
-    shown: Option<(Key, Arc<Summary>)>,
-    asked: Option<(Key, mpsc::Receiver<Summary>)>,
-    /// The calendar, and what the listener had of artists, from all that was heard.
+    /// The order of a full list, what is searched in it, and what was found.
+    pub order: insights::Order,
+    pub query: String,
+    pub found: Option<insights::Found>,
+    /// The page begins at its top again in the next frame.
+    pub top: bool,
+    summary: history::Worked<Key, Summary>,
+    lists: history::Worked<Key, ledger::Lists>,
+    habits: history::Worked<Key, ledger::Habits>,
+    /// The calendar, and what the listener had of artists, songs and albums, from all that was
+    /// heard.
     pub index: history::Cache,
     /// Asking Spotify to tell of the plays of the other devices.
     pub grant: Grant,
     pub asking: Option<Asking>,
 }
 impl Board {
+    fn key(&self, tick: u64) -> Key {
+        let now = now_local();
+        let today = now.div_euclid(DAY);
+        let step = if self.choice.going(today) { now.div_euclid(self.choice.step()) } else { 0 };
+        let live = live_key(tick, self.choice.days(today, today).2);
+        Key { choice: self.choice, today, version: history::version(), step, live }
+    }
     /// The summary of the choice, and whether a newer one is on its way. The old one stays on
     /// screen until then.
     pub fn summary(&mut self, ctx: &mut Context) -> (Option<Arc<Summary>>, bool) {
-        let now = now_local();
-        let today = now.div_euclid(DAY);
-        let step = if self.back == 0 { now.div_euclid(self.span.step()) } else { 0 };
-        let live = live_key(TICK, self.span.days(today, self.back).1);
-        let key = Key { span: self.span, back: self.back, today, version: history::version(), step, live };
-        match self.asked.as_ref().map(|(k, rx)| (*k, rx.try_recv())) {
-            Some((k, Ok(s))) => {
-                self.shown = Some((k, Arc::new(s)));
-                self.asked = None
-            }
-            Some((_, Err(mpsc::TryRecvError::Disconnected))) => self.asked = None,
-            _ => {}
-        }
-        let fresh = self.shown.as_ref().is_some_and(|(k, _)| *k == key);
-        let same = |k: &Key| k.span == key.span && k.back == key.back;
-        // One of the same span on its way is shown first, however old it is by then: a song that
-        // plays makes it old all the time.
-        if !fresh && !self.asked.as_ref().is_some_and(|(k, _)| same(k)) {
-            if let Some(h) = history::history(ctx) {
-                let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(work(&h, key));
-                });
-                self.asked = Some((key, rx))
-            }
-        }
-        let shown = self.shown.as_ref().filter(|(k, _)| same(k));
-        (shown.map(|(_, s)| s.clone()), !fresh)
+        let key = self.key(TICK);
+        self.summary.get(ctx, key, Key::same, move |h| {
+            let live = live(h);
+            let days = key.choice.days(key.today, h.first_day(&live).unwrap_or(key.today));
+            h.plays.summary(key.choice.reach, days, key.choice.going(key.today).then(now_local), &live)
+        })
+    }
+    /// Everything heard in the days of the choice, like [`Self::summary`].
+    pub fn lists(&mut self, ctx: &mut Context) -> (Option<Arc<ledger::Lists>>, bool) {
+        let key = Key { step: 0, ..self.key(TICK) };
+        self.lists.get(ctx, key, Key::same, move |h| {
+            let live = live(h);
+            h.plays.lists(key.choice.days(key.today, h.first_day(&live).unwrap_or(key.today)), &live)
+        })
+    }
+    /// How the listener listened in the days of the choice, like [`Self::summary`].
+    pub fn habits(&mut self, ctx: &mut Context) -> (Option<Arc<ledger::Habits>>, bool) {
+        let key = Key { step: 0, ..self.key(SLOW_TICK) };
+        self.habits.get(ctx, key, Key::same, move |h| {
+            let live = live(h);
+            let (_, from, to) = key.choice.days(key.today, h.first_day(&live).unwrap_or(key.today));
+            // Days still to come are no days without music.
+            let to = to.min(key.today + 1);
+            let mut habits = h.plays.habits(from, to, &live);
+            // Songs skipped before they counted are no plays, but they were skipped.
+            let early = skips(&folder(), from, to);
+            habits.skipped = (habits.skipped.0 + early, habits.skipped.1 + early);
+            habits
+        })
     }
 }
-fn work(h: &history::History, k: Key) -> Summary {
-    let (from, to) = k.span.days(k.today, k.back);
-    let (was, _) = k.span.days(k.today, k.back + 1);
-    h.plays.summary(k.span, (was, from, to), (k.back == 0).then(now_local), &live(h))
-}
-
 /// A day as the app writes dates.
 pub(crate) fn date(day: i64, year: bool) -> String {
     let (y, m, d) = model::civil_from_days(day);
@@ -1257,95 +1412,160 @@ pub(crate) fn percent(n: u64) -> String {
         format!("{n}%")
     }
 }
-/// The span a bar of the chart opens, and how many spans before the one of `today` it is: a day
-/// of a week or a month, or a month of a year. A bar of a day is an hour, and opens none.
-fn bar_span(s: &Summary, i: usize, today: i64) -> Option<(Span, i64)> {
-    match s.span {
-        Span::Day => None,
-        Span::Week | Span::Month => Some((Span::Day, (today - (s.from + i as i64)).max(0))),
-        Span::Year => {
-            let (y, m, _) = model::civil_from_days(today);
-            let year = model::civil_from_days(s.from).0;
-            Some((Span::Month, (y * 12 + m - 1 - (year * 12 + i as i64)).max(0)))
-        }
-    }
+/// The day a bar of the chart begins on.
+fn bar_day(s: &Summary, i: usize) -> i64 {
+    ledger::edges(s.grain, s.from, s.to).get(i).map_or(s.to, |t| t.div_euclid(DAY))
 }
-/// What a bar of the chart stands for, under it.
+/// The span a bar of the chart opens, and how many spans before the one of `today` it is: a day, a
+/// week, a month or a year. A bar of a day is an hour, and opens none.
+fn bar_span(s: &Summary, i: usize, today: i64) -> Option<(Span, i64)> {
+    let day = bar_day(s, i);
+    let months = |day: i64| {
+        let (y, m, _) = model::civil_from_days(day);
+        y * 12 + m
+    };
+    let (span, back) = match s.grain {
+        Grain::Hour => return None,
+        Grain::Day => (Span::Day, today - day),
+        Grain::Week => (Span::Week, (Span::Week.days(today, 0).0 - Span::Week.days(day, 0).0) / 7),
+        Grain::Month => (Span::Month, months(today) - months(day)),
+        Grain::Year => (Span::Year, model::civil_from_days(today).0 - model::civil_from_days(day).0),
+    };
+    Some((span, back.max(0)))
+}
+fn weekday(day: i64) -> &'static str {
+    // 1970-01-01 was a Thursday.
+    tr(WEEKDAYS[(day + 3).rem_euclid(7) as usize])
+}
+/// What a bar of the chart stands for, under it. Of many bars only some have a label.
 fn bar_label(s: &Summary, i: usize) -> Option<String> {
     let n = s.bars.len();
-    match s.span {
-        Span::Day => (i % 6 == 0).then(|| format!("{i:02}")),
-        Span::Week => Some(tr(WEEKDAYS[i % 7]).into()),
-        Span::Month => ([0, 4, 9, 14, 19, 24].contains(&i) || i + 1 == n).then(|| (i + 1).to_string()),
-        Span::Year => Some(short_month(i as i64 + 1)),
+    let day = bar_day(s, i);
+    let (y, m, d) = model::civil_from_days(day);
+    let some = |most: usize| i % n.div_ceil(most).max(1) == 0;
+    // "Dec 21", which is short enough for a phone.
+    let short = || if i18n::current() == i18n::Language::English { format!("{} {d}", short_month(m)) } else { date(day, false) };
+    match s.grain {
+        Grain::Hour => (i % 6 == 0).then(|| format!("{i:02}")),
+        Grain::Day if s.reach == Span::Month.into() => ([0, 4, 9, 14, 19, 24].contains(&i) || i + 1 == n).then(|| (i + 1).to_string()),
+        Grain::Day if n <= 7 => Some(weekday(day).into()),
+        Grain::Day | Grain::Week => some(6).then(short),
+        Grain::Month if s.reach == Span::Year.into() => Some(short_month(m)),
+        // The year where it begins.
+        Grain::Month => some(12).then(|| if m == 1 { y.to_string() } else { short_month(m) }),
+        Grain::Year => some(12).then(|| y.to_string()),
     }
 }
 /// What a bar of the chart stands for, in its tooltip.
 fn bar_name(s: &Summary, i: usize) -> String {
-    let day = s.from + i as i64;
-    match s.span {
-        Span::Day => format!("{i:02}:00"),
-        Span::Week => format!("{} {}", tr(WEEKDAYS[i % 7]), date(day, false)),
-        Span::Month => date(day, false),
-        Span::Year => month(i as i64 + 1).into(),
+    let day = bar_day(s, i);
+    let (y, m, _) = model::civil_from_days(day);
+    match s.grain {
+        Grain::Hour => format!("{i:02}:00"),
+        Grain::Day if s.reach == Span::Month.into() => date(day, false),
+        Grain::Day => format!("{} {}", weekday(day), date(day, false)),
+        Grain::Week => day_range(day, s.grain.next(day).min(s.to)),
+        Grain::Month if s.reach == Span::Year.into() => month(m).into(),
+        Grain::Month => format!("{} {y}", month(m)),
+        Grain::Year => y.to_string(),
     }
 }
-
+/// "December 1 – December 30, 2026", the days from `from` up to `to`.
+pub(crate) fn day_range(from: i64, to: i64) -> String {
+    let last = (to - 1).max(from);
+    if last == from {
+        return date(from, true);
+    }
+    let years = model::civil_from_days(from).0 != model::civil_from_days(last).0;
+    format!("{} – {}", date(from, years), date(last, true))
+}
+/// The name of the days a summary is of, which are `back` spans before those of today.
+pub(crate) fn title(reach: Reach, back: i64, from: i64, to: i64) -> String {
+    match reach {
+        Reach::Span(span) => period(span, back, from, to),
+        Reach::All => tr("All time").into(),
+        Reach::Days => day_range(from, to),
+    }
+}
 impl Desk {
-    /// What was heard on this computer in a day, a week, a month or a year, and in those before.
+    /// What was heard on this computer in a day, a week, a month or a year, in days chosen, or
+    /// ever: at a glance, everything of it, or how it was heard.
     pub fn stats_page(&mut self, ui: &mut Ui) {
         ui.spacing = 0.;
         page_title(ui, tr("Stats"));
-        ui.space(16.);
-        // The year day by day. A day pressed there is the day shown below.
-        let calendar = self.v.stats.index.calendar(ui.ctx);
+        ui.space(14.);
+        self.stats_tabs(ui);
+        ui.space(24.);
         let today = today();
-        let chosen = (self.v.stats.span == Span::Day).then(|| today - self.v.stats.back);
-        if let Some(day) = history::calendar(ui, calendar.as_deref(), chosen) {
-            self.v.stats.span = Span::Day;
-            self.v.stats.back = (today - day).max(0)
+        let tab = self.v.stats.tab;
+        if tab == insights::Tab::Overview {
+            // The year day by day. A day pressed there is the day shown below.
+            let calendar = self.v.stats.index.calendar(ui.ctx);
+            let choice = self.v.stats.choice;
+            let chosen = (choice.reach == Span::Day.into()).then(|| today - choice.back);
+            if let Some(day) = history::calendar(ui, calendar.as_deref(), chosen) {
+                self.v.stats.choice = Choice { chosen: choice.chosen, ..Choice::of(Span::Day, (today - day).max(0)) }
+            }
+            ui.space(10.);
+            history::streak_line(ui, calendar.as_deref());
+            ui.space(26.);
         }
-        ui.space(10.);
-        history::streak_line(ui, calendar.as_deref());
-        ui.space(26.);
-        let labels = Span::ALL.map(|s| tr(s.label()));
-        let mut choice = self.v.stats.span as usize;
-        if ui.add(Segmented::new(&mut choice, &labels).width(ui.available_width().min(420.))).changed() {
-            self.v.stats.span = Span::ALL[choice.min(3)];
-            self.v.stats.back = 0;
-        }
+        self.stats_reach(ui, today);
         ui.space(18.);
-        let (summary, busy) = self.v.stats.summary(ui.ctx);
-        self.stats_period(ui, summary.as_deref());
+        match tab {
+            insights::Tab::Overview => self.stats_overview(ui, today),
+            insights::Tab::Habits => self.stats_habits(ui),
+            tab => self.stats_list(ui, tab),
+        }
+        ui.space(12.)
+    }
+    /// The days, the weeks, the months, the years, all of it, or days to choose.
+    fn stats_reach(&mut self, ui: &mut Ui, today: i64) {
+        let labels = Reach::ALL.map(|r| tr(r.label()));
+        let was = self.v.stats.choice;
+        let mut n = Reach::ALL.iter().position(|r| *r == was.reach).unwrap_or(0);
+        let w = ui.available_width().min(560.);
+        let control = Segmented::new(&mut n, &labels).width(w);
+        // Equal parts are too narrow for the long names on a phone.
+        if !ui.add(if w < 440. { control.fit() } else { control }).changed() {
+            return;
+        }
+        let reach = Reach::ALL[n.min(Reach::ALL.len() - 1)];
+        // The days chosen before are still chosen. Before that it is the last month or so.
+        let chosen = if was.chosen.1 > was.chosen.0 { was.chosen } else { (today - 29, today + 1) };
+        self.v.stats.choice = Choice { reach, back: 0, chosen };
+        self.v.stats.picker = (reach == Reach::Days).then(|| insights::Picker::at(chosen.1 - 1))
+    }
+    /// Looks again soon when something is on its way, and while a song plays, which counts in what
+    /// is shown while it does and may come to count.
+    pub(crate) fn stats_soon(&self, ui: &mut Ui, busy: bool) {
         if busy {
             ui.ctx.request_repaint_after(Duration::from_millis(60))
-        } else if self.v.stats.back == 0 && sounding() {
-            // The song that plays counts while it does, and may come to count.
+        } else if self.v.stats.choice.going(today()) && sounding() {
             ui.ctx.request_repaint_after(Duration::from_secs(1))
         }
-        let Some(s) = summary else {
-            ui.space(60.);
-            let a = row(ui, 40.);
-            spinner(ui, a.center(), 1.);
-            return;
-        };
+    }
+    /// The summary of the span.
+    fn stats_overview(&mut self, ui: &mut Ui, today: i64) {
+        let (summary, busy) = self.v.stats.summary(ui.ctx);
+        self.stats_period(ui, summary.as_deref());
+        self.stats_soon(ui, busy);
+        let Some(s) = summary else { return stats_wait(ui) };
         if s.plays == 0 {
-            ui.space(24.);
-            state(ui, Icon::Chart, tr("Nothing heard yet"), tr("Songs you listen to for at least 30 seconds show up here."), None);
+            stats_empty(ui)
         } else {
             ui.space(18.);
             stats_tiles(ui, &s);
             ui.space(30.);
             section_title(ui, tr("When you listened"));
             ui.space(10.);
-            // An hour pressed shows what was heard in it; pressed again, it is put away. A day of
-            // a week or a month pressed is the day shown, and a month of a year the month.
-            let mut picked = self.v.stats.hour.filter(|&(day, _)| s.span == Span::Day && day == s.from).map(|(_, h)| h);
+            // An hour pressed shows what was heard in it; pressed again, it is put away. A day, a
+            // week, a month or a year pressed is the one shown.
+            let mut picked = self.v.stats.hour.filter(|&(day, _)| s.grain == Grain::Hour && day == s.from).map(|(_, h)| h);
             if let Some(i) = stats_chart(ui, &s, picked) {
                 match bar_span(&s, i, today) {
                     Some((span, back)) => {
-                        self.v.stats.span = span;
-                        self.v.stats.back = back;
+                        self.v.stats.choice = Choice { chosen: self.v.stats.choice.chosen, ..Choice::of(span, back) };
                         self.v.stats.hour = None
                     }
                     None => {
@@ -1357,9 +1577,9 @@ impl Desk {
             if let Some(hour) = picked {
                 self.stats_hour(ui, &s, hour)
             }
-            self.stats_top(ui, "songs", tr("Top songs"), &s.top_songs);
-            self.stats_top(ui, "artists", tr("Top artists"), &s.top_artists);
-            self.stats_top(ui, "albums", tr("Top albums"), &s.top_albums);
+            self.stats_top(ui, insights::Tab::Songs, tr("Top songs"), &s.top_songs, s.songs);
+            self.stats_top(ui, insights::Tab::Artists, tr("Top artists"), &s.top_artists, s.artists);
+            self.stats_top(ui, insights::Tab::Albums, tr("Top albums"), &s.top_albums, s.albums);
         }
         self.compare_section(ui);
         ui.space(30.);
@@ -1370,9 +1590,7 @@ impl Desk {
             ui.space(10.);
             self.stats_grant(ui)
         }
-        ui.space(12.)
-    }
-    /// The ask of Spotify to allow the plays of other devices, without signing out.
+    }    /// The ask of Spotify to allow the plays of other devices, without signing out.
     fn stats_grant(&mut self, ui: &mut Ui) {
         let cancel = |board: &mut Board| {
             GRANT.fetch_add(1, Ordering::Relaxed);
@@ -1414,35 +1632,52 @@ impl Desk {
             }
         }
     }
-    /// The span on show, the way to those before it and back, and to share `shown` of it.
-    fn stats_period(&mut self, ui: &mut Ui, shown: Option<&Summary>) {
+    /// The days on show, the way to those before them and back, and to share `shown` of them.
+    pub(crate) fn stats_period(&mut self, ui: &mut Ui, shown: Option<&Summary>) {
         let a = row(ui, 36.);
-        let (span, back) = (self.v.stats.span, self.v.stats.back);
-        let (from, to) = span.days(today(), back);
-        if icon(ui, "stats-earlier", sub(a, 0., 2., 32., 32.), Icon::ChevronLeft, tr("Earlier"), false) {
-            self.v.stats.back = (back + 1).min(5_000)
-        }
-        // Nothing is heard in what is still to come.
-        let opacity = ui.opacity;
-        if back == 0 {
-            ui.opacity *= 0.35
-        }
-        let later = icon(ui, "stats-later", sub(a, 36., 2., 32., 32.), Icon::ChevronRight, tr("Later"), false);
-        ui.opacity = opacity;
-        if later && back > 0 {
-            self.v.stats.back = back - 1
-        }
-        // A card of what was heard, for a span with something in it.
-        let mut room = a.width() - 80.;
-        if let Some(s) = shown.filter(|s| s.plays > 0) {
-            room -= 44.;
-            if icon(ui, "stats-share", sub(a, a.width() - 32., 2., 32., 32.), Icon::Share, tr("Share"), false) {
-                self.share_stats(ui.ctx, s)
+        let today = today();
+        let choice = self.v.stats.choice;
+        let (_, from, to) = choice.days(today, today);
+        // Nothing is before or after all that was heard.
+        let left = if choice.reach == Reach::All { 0. } else { 80. };
+        if left > 0. {
+            if icon(ui, "stats-earlier", sub(a, 0., 2., 32., 32.), Icon::ChevronLeft, tr("Earlier"), false) {
+                self.v.stats.choice = choice.earlier()
+            }
+            // Nothing is heard in what is still to come.
+            let last = choice.going(today);
+            let opacity = ui.opacity;
+            if last {
+                ui.opacity *= 0.35
+            }
+            let later = icon(ui, "stats-later", sub(a, 36., 2., 32., 32.), Icon::ChevronRight, tr("Later"), false);
+            ui.opacity = opacity;
+            if later && !last {
+                self.v.stats.choice = choice.later(today)
             }
         }
-        text(ui, sub(a, 80., 0., room, 36.), &period(span, back, from, to), 18., Weight::Bold, WHITE)
-    }
-    /// What was heard in an hour of the day, pressed on its chart: each song when it began, and
+        let mut right = a.width();
+        // A card of what was heard, for days with something in them.
+        if let Some(s) = shown.filter(|s| s.plays > 0) {
+            right -= 32.;
+            if icon(ui, "stats-share", sub(a, right, 2., 32., 32.), Icon::Share, tr("Share"), false) {
+                self.share_stats(ui.ctx, s)
+            }
+            right -= 8.
+        }
+        if choice.reach == Reach::Days {
+            right -= 32.;
+            let open = self.v.stats.picker.is_some();
+            if icon(ui, "stats-pick", sub(a, right, 2., 32., 32.), Icon::Calendar, tr("Choose days"), open) {
+                self.v.stats.picker = (!open).then(|| insights::Picker::at(to - 1))
+            }
+            right -= 8.
+        }
+        text(ui, sub(a, left, 0., (right - left).max(0.), 36.), &title(choice.reach, choice.back, from, to), 18., Weight::Bold, WHITE);
+        if choice.reach == Reach::Days {
+            self.stats_days(ui, today)
+        }
+    }    /// What was heard in an hour of the day, pressed on its chart: each song when it began, and
     /// how long it played in that hour.
     fn stats_hour(&mut self, ui: &mut Ui, s: &Summary, hour: usize) {
         let heard = heard_in(s, hour);
@@ -1493,52 +1728,105 @@ impl Desk {
             }
         }
     }
-    /// A top list, of the songs, the artists or the albums `kind` names.
-    fn stats_top(&mut self, ui: &mut Ui, kind: &'static str, title: &str, list: &[Ranked]) {
+    /// A top list of the songs, the artists or the albums, with the way to `tab`, which has all
+    /// `count` of them.
+    fn stats_top(&mut self, ui: &mut Ui, tab: insights::Tab, title: &str, list: &[Ranked], count: usize) {
         if list.is_empty() {
             return;
         }
-        let artists = kind == "artists";
         ui.space(30.);
-        section_title(ui, title);
+        let a = row(ui, 32.);
+        mark_heading(ui, a, title);
+        let mut room = a.width();
+        if count > list.len() {
+            let label = tr("Show all");
+            let w = ui.ctx.measure(label, 13., Weight::Semibold).x.ceil() + 12.;
+            room -= w + 8.;
+            let b = sub(a, a.width() - w, 2., w, 28.);
+            let (r, h) = hit(ui, ("stats-all", tab), b, label);
+            center(ui, b, label, 13., Weight::Semibold, MUTED.lerp(WHITE, h));
+            if r.clicked() {
+                self.v.stats.tab = tab;
+                self.v.stats.top = true
+            }
+        }
+        text(ui, sub(a, 0., 0., room, 32.), title, section_size(), Weight::Bold, WHITE);
         ui.space(8.);
         for (n, r) in list.iter().enumerate() {
-            let a = row(ui, 58.);
-            let w = a.width();
-            let link = Route::link(&r.uri);
-            if let Some(route) = link {
-                let (hit, h) = hit_line(ui, ("stats-top", kind, n), a, &r.name);
-                ui.painter().fill(a, 10., Color::white(0.07 * h));
-                if hit.clicked() {
-                    self.go(route)
-                }
+            let a = row(ui, ROW);
+            self.stats_row(ui, ("stats-top", tab, n), a, r, RowLook { place: n as u32 + 1, round: tab == insights::Tab::Artists, ..Default::default() })
+        }
+    }
+    /// A line of a list: its place, its cover, and how often and how long it was heard. Pressed, it
+    /// opens its page.
+    pub(crate) fn stats_row(&mut self, ui: &mut Ui, key: impl Hash, a: Rect, r: &Ranked, look: RowLook) {
+        let w = a.width();
+        if let Some(route) = Route::link(&r.uri) {
+            let (hit, h) = hit_line(ui, key, a, &r.name);
+            ui.painter().fill(a, 10., Color::white(0.07 * h));
+            if hit.clicked() {
+                self.go(route)
             }
-            center(ui, sub(a, 0., 0., 34., 58.), &(n + 1).to_string(), 15., Weight::Bold, MUTED);
-            let fallback = if artists { Icon::User } else { Icon::Music };
-            self.cover(ui, sub(a, 42., 7., 44., 44.), &cover(&r.art), artists, fallback);
-            let plays = i18n::tn("{count} play", "{count} plays", u64::from(r.plays));
-            // A narrow page has the plays under the name, and no room for the time.
-            let narrow = w < 440.;
-            let words = if narrow { w - 104. } else { w - 98. - 150. };
-            let detail = match (narrow, r.detail.is_empty()) {
-                (true, true) => plays.clone(),
-                (true, false) => format!("{} · {plays}", r.detail),
-                (false, _) => r.detail.clone(),
-            };
-            if detail.is_empty() {
-                text(ui, sub(a, 98., 0., words, 58.), &r.name, 15., Weight::Semibold, WHITE)
-            } else {
-                text(ui, sub(a, 98., 9., words, 22.), &r.name, 15., Weight::Semibold, WHITE);
-                text(ui, sub(a, 98., 30., words, 20.), &detail, 13., Weight::Regular, MUTED)
-            }
-            if !narrow {
-                right(ui, sub(a, w - 150., 9., 138., 22.), &plays, 14., Weight::Medium, WHITE);
-                right(ui, sub(a, w - 150., 30., 138., 20.), &format_duration_long(r.ms), 13., Weight::Regular, MUTED)
-            }
+        }
+        // Long lists have places with many digits.
+        let size = if look.place < 1_000 { 15. } else { 12. };
+        let y = if look.moved.is_some() { 10. } else { 18. };
+        center(ui, sub(a, -2., y, 38., 22.), &look.place.to_string(), size, Weight::Bold, MUTED);
+        if let Some(moved) = look.moved {
+            insights::moved(ui, sub(a, -2., 32., 38., 14.), moved)
+        }
+        let fallback = if look.round { Icon::User } else { Icon::Music };
+        let art = look.art.unwrap_or_else(|| cover(&r.art));
+        self.cover(ui, sub(a, 42., 7., 44., 44.), &art, look.round, fallback);
+        let plays = i18n::tn("{count} play", "{count} plays", u64::from(r.plays));
+        let time = format_duration_long(r.ms);
+        let (main, other) = if look.by_time { (time, plays) } else { (plays, time) };
+        // A narrow page has the plays, or the time of a list by the time, under the name.
+        let narrow = w < 440.;
+        let words = if narrow { w - 104. } else { w - 98. - 150. };
+        let detail = match (narrow, r.detail.is_empty()) {
+            (true, true) => main.clone(),
+            (true, false) => format!("{} · {main}", r.detail),
+            (false, _) => r.detail.clone(),
+        };
+        if detail.is_empty() {
+            text(ui, sub(a, 98., 0., words, ROW), &r.name, 15., Weight::Semibold, WHITE)
+        } else {
+            text(ui, sub(a, 98., 9., words, 22.), &r.name, 15., Weight::Semibold, WHITE);
+            text(ui, sub(a, 98., 30., words, 20.), &detail, 13., Weight::Regular, MUTED)
+        }
+        if !narrow {
+            right(ui, sub(a, w - 150., 9., 138., 22.), &main, 14., Weight::Medium, WHITE);
+            right(ui, sub(a, w - 150., 30., 138., 20.), &other, 13., Weight::Regular, MUTED)
         }
     }
 }
 
+/// The height of a line of a list.
+pub(crate) const ROW: f32 = 58.;
+/// How a line of a list is shown.
+#[derive(Default)]
+pub(crate) struct RowLook {
+    pub place: u32,
+    pub moved: Option<insights::Moved>,
+    /// A round cover, of an artist.
+    pub round: bool,
+    /// The time comes before the plays.
+    pub by_time: bool,
+    /// A cover that is not the one of the plays.
+    pub art: Option<ImageSet>,
+}
+/// While the first summary, list or habits are worked out.
+pub(crate) fn stats_wait(ui: &mut Ui) {
+    ui.space(60.);
+    let a = row(ui, 40.);
+    spinner(ui, a.center(), 1.)
+}
+/// Nothing was heard in the days on show.
+pub(crate) fn stats_empty(ui: &mut Ui) {
+    ui.space(24.);
+    state(ui, Icon::Chart, tr("Nothing heard yet"), tr("Songs you listen to for at least 30 seconds show up here."), None);
+}
 /// The time, the plays, the songs and the artists of the span.
 fn stats_tiles(ui: &mut Ui, s: &Summary) {
     let tiles = [
@@ -1604,7 +1892,10 @@ fn stats_chart(ui: &mut Ui, s: &Summary, picked: Option<usize>) -> Option<usize>
             tooltip(ui.ctx, r.id, bar, &tip)
         }
         if let Some(label) = bar_label(s, i) {
-            center(ui, rect(x - 16., base + 6., w + 32., 16.), &label, 11.5, Weight::Medium, MUTED)
+            // A label of the first or the last bar stays on the page.
+            let wide = ui.ctx.measure(&label, 11.5, Weight::Medium).x.ceil() + 2.;
+            let left = (x + (w - wide) * 0.5).clamp(a.left() - 4., (a.right() + 4. - wide).max(a.left() - 4.));
+            center(ui, rect(left, base + 6., wide, 16.), &label, 11.5, Weight::Medium, MUTED)
         }
     }
     pressed
@@ -2428,6 +2719,66 @@ mod tests {
         assert_eq!(percent(12), "12%");
     }
 
+    #[test]
+    fn a_choice_moves_by_its_own_length() {
+        let today = model::days_from_civil(2026, 12, 30);
+        let first = today - 400;
+        assert_eq!(Choice::of(Span::Day, 2).days(today, first), (today - 3, today - 2, today - 1));
+        let all = Choice { reach: Reach::All, ..Default::default() };
+        assert_eq!(all.days(today, first), (first, first, today + 1));
+        assert!(all.going(today) && Choice::of(Span::Year, 0).going(today) && !Choice::of(Span::Year, 1).going(today));
+        let ten = Choice { reach: Reach::Days, back: 0, chosen: (today - 13, today - 3) };
+        assert_eq!(ten.days(today, first), (today - 23, today - 13, today - 3));
+        assert!(!ten.going(today));
+        assert_eq!(ten.earlier().chosen, (today - 23, today - 13));
+        // Up to today, and no further.
+        let last = ten.later(today);
+        assert_eq!(last.chosen, (today - 9, today + 1));
+        assert!(last.going(today) && last.later(today) == last);
+        assert_eq!(Choice::of(Span::Week, 3).earlier().back, 4);
+        assert_eq!(Choice::of(Span::Week, 0).later(today).back, 0);
+    }
+
+    #[test]
+    fn a_bar_opens_the_days_it_stands_for() {
+        let today = model::days_from_civil(2026, 12, 30);
+        let of = |from: i64| ledger::of(&[]).summary(Reach::Days, (from, from, today + 1), None, &[]);
+        // Days of a fortnight, weeks of a quarter, months of a year and a half, and years.
+        assert_eq!(bar_span(&of(today - 13), 0, today), Some((Span::Day, 13)));
+        assert_eq!(bar_span(&of(today - 90), 0, today), Some((Span::Week, 13)));
+        assert_eq!(bar_span(&of(today - 90), 13, today), Some((Span::Week, 0)));
+        assert_eq!(bar_span(&of(today - 540), 1, today), Some((Span::Month, 16)));
+        assert_eq!(bar_span(&of(today - 2_000), 0, today), Some((Span::Year, 5)));
+        assert_eq!(bar_span(&of(today), 3, today), None);
+        if i18n::current() != i18n::Language::English {
+            return;
+        }
+        let label = |s: &Summary| (0..s.bars.len()).map(|i| bar_label(s, i).unwrap_or_default()).collect::<Vec<_>>();
+        assert_eq!(label(&of(today - 2)), ["Mon", "Tue", "Wed"]);
+        assert_eq!(label(&of(today - 13))[..4], ["Dec 17", "", "", "Dec 20"]);
+        assert_eq!(bar_name(&of(today - 2), 0), "Mon December 28");
+        assert_eq!(bar_name(&of(today - 90), 0), "October 1 – October 4, 2026");
+        assert_eq!(label(&of(model::days_from_civil(2025, 11, 9)))[..6], ["Nov", "", "2026", "", "Mar", ""]);
+        assert_eq!(bar_name(&of(model::days_from_civil(2025, 11, 9)), 2), "January 2026");
+        assert_eq!(label(&of(model::days_from_civil(2022, 5, 1))), ["2022", "2023", "2024", "2025", "2026"]);
+        assert_eq!(title(Reach::All, 0, 0, 9), "All time");
+        assert_eq!(title(Reach::Days, 0, model::days_from_civil(2025, 12, 31), today + 1), "December 31, 2025 – December 30, 2026");
+        assert_eq!(title(Reach::Days, 0, today, today + 1), "December 30, 2026");
+        assert_eq!(title(Span::Week.into(), 1, 0, 0), "Last week");
+    }
+
+    #[test]
+    fn songs_skipped_early_are_counted_here_only() {
+        let dir = std::env::temp_dir().join(format!("fourify-test-skips-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let day = model::days_from_civil(2026, 12, 31);
+        for (n, at, device) in [(1, day, ""), (2, day + 1, ""), (3, day, "Pixel"), (4, day - 40, "")] {
+            keep_skip(&dir, &Play { device: device.into(), ..play(&format!("spotify:track:{n}"), &["Ada"], at, 12, 4_000) }).unwrap()
+        }
+        assert_eq!((skips(&dir, day, day + 1), skips(&dir, day, day + 2), skips(&dir, day - 60, day + 2)), (1, 2, 3));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// A year and a half of plays: more at weekends, some days without any, Ada most of all.
     fn listening(today: i64) -> Vec<Play> {
         const TITLES: [&str; 6] = ["Midnight City", "Slow Lights", "Ocean Hours", "Paper Roads", "Northern Glow", "Late Bloom"];
@@ -2486,7 +2837,7 @@ mod tests {
                 section_title(&mut ui, tr("When you listened"));
                 ui.space(10.);
                 stats_chart(&mut ui, &self.summary, None);
-                history::with_artist(&mut ui, "Ada", &self.mine);
+                history::together(&mut ui, history::Whose::Artist, "Ada", &self.mine);
             }
         }
         let out = PathBuf::from(std::env::var_os("STATS_SHOTS").expect("STATS_SHOTS"));

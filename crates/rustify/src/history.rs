@@ -20,7 +20,7 @@ use std::sync::{Mutex, MutexGuard};
 pub const WEEKS: i64 = 53;
 /// The place of an artist among all of them is told up to this one.
 const RANKED: usize = 50;
-const LONG_WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+pub(crate) const LONG_WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 /// A streak that grew longer ago than this is no news when the window gets its next frame.
 const NEWS: u64 = 5_000;
 
@@ -81,18 +81,21 @@ pub struct Streak {
     pub to: i64,
 }
 
-/// What the listener has had of an artist, for the page of the artist.
+/// What the listener has had of an artist, a song or an album, for the page of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mine {
     pub first_day: i64,
     pub ms: u64,
     pub plays: u32,
-    /// Their song heard most often: its address, its title and its plays.
+    /// The song of the artist or the album heard most often: its address, its title and its plays.
     pub song: Option<(String, String, u32)>,
     /// The month they were heard longest in, as `year * 12 + month - 1`, and that time.
     pub month: Option<(i64, u64)>,
-    /// Their place among all artists by the time heard in the year asked for, from 1.
+    /// The place of the artist among all of them by the time heard in the year asked for, or that
+    /// of the song or the album by the plays, from 1.
     pub rank: Option<usize>,
+    /// The day a song was heard most often in, and its plays then, when there were two or more.
+    pub most: Option<(i64, u32)>,
 }
 
 impl History {
@@ -244,7 +247,11 @@ impl History {
         let month = a.months.iter().max_by(|x, y| x.1.cmp(y.1).then(y.0.cmp(x.0))).map(|(&m, &ms)| (m, ms));
         let this = a.years.get(&year).copied().unwrap_or(0);
         let rank = (this > 0).then(|| 1 + self.artists.values().filter(|o| o.years.get(&year).is_some_and(|&ms| ms > this)).count());
-        Some(Mine { first_day: a.first_day, ms: a.ms, plays: a.plays, song, month, rank })
+        Some(Mine { first_day: a.first_day, ms: a.ms, plays: a.plays, song, month, rank, most: None })
+    }
+    /// The first day with something heard, also of the plays in `live`.
+    pub fn first_day(&self, live: &[Play]) -> Option<i64> {
+        self.days.keys().next().copied().into_iter().chain(live.iter().map(Play::day)).min()
     }
 }
 
@@ -426,6 +433,45 @@ pub fn history(ctx: &mut Context) -> Option<Arc<History>> {
     h
 }
 
+/// Something worked out of the sums on a thread of its own, as it may take longer than a frame.
+/// What was there before stays until the new one is.
+pub struct Worked<K, T> {
+    shown: Option<(K, Arc<T>)>,
+    asked: Option<(K, mpsc::Receiver<T>)>,
+}
+impl<K, T> Default for Worked<K, T> {
+    fn default() -> Self {
+        Self { shown: None, asked: None }
+    }
+}
+impl<K: Copy + PartialEq, T: Send + 'static> Worked<K, T> {
+    /// What `work` makes of the sums for `key`, or what it made for a key before that is of the
+    /// `same` choice, and whether a newer one is on its way.
+    pub fn get(&mut self, ctx: &mut Context, key: K, same: fn(&K, &K) -> bool, work: impl FnOnce(&History) -> T + Send + 'static) -> (Option<Arc<T>>, bool) {
+        match self.asked.as_ref().map(|(k, rx)| (*k, rx.try_recv())) {
+            Some((k, Ok(v))) => {
+                self.shown = Some((k, Arc::new(v)));
+                self.asked = None
+            }
+            Some((_, Err(mpsc::TryRecvError::Disconnected))) => self.asked = None,
+            _ => {}
+        }
+        let fresh = self.shown.as_ref().is_some_and(|(k, _)| *k == key);
+        // One of the same choice on its way is shown first, however old it is by then: a song that
+        // plays makes it old all the time.
+        if !fresh && !self.asked.as_ref().is_some_and(|(k, _)| same(k, &key)) {
+            if let Some(h) = history(ctx) {
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(work(&h));
+                });
+                self.asked = Some((key, rx))
+            }
+        }
+        (self.shown.as_ref().filter(|(k, _)| same(k, &key)).map(|(_, v)| v.clone()), !fresh)
+    }
+}
+
 /// The streak that has just grown, and when.
 static GREW: Mutex<Option<(u32, u64)>> = Mutex::new(None);
 static TELL: AtomicBool = AtomicBool::new(false);
@@ -481,10 +527,14 @@ const LIVE: u64 = 10_000;
 /// What the window keeps worked out from the sums, until they change or the day does.
 #[derive(Default)]
 pub struct Cache {
-    key: (u64, i64, stats::Live),
+    key: Now,
     calendar: Option<Arc<Calendar>>,
     mine: HashMap<String, Option<Arc<Mine>>>,
+    /// Of songs and albums, whose place among all of them takes longer to work out.
+    own: HashMap<ledger::Own, Worked<Now, Option<Mine>>>,
 }
+/// The sums, the day, and what plays.
+type Now = (u64, i64, stats::Live);
 impl Cache {
     /// Whether the sums are there. They are asked for when not.
     fn fresh(&mut self, ctx: &mut Context) -> bool {
@@ -526,6 +576,23 @@ impl Cache {
         self.mine.insert(key.to_owned(), m.clone());
         m
     }
+    /// What the listener has had of a song or an album, once it is worked out. Nothing when they
+    /// never heard it.
+    pub fn own(&mut self, ctx: &mut Context, own: ledger::Own) -> Option<Arc<Mine>> {
+        if !self.fresh(ctx) {
+            return None;
+        }
+        let key = self.key;
+        if self.own.len() >= 16 && !self.own.contains_key(&own) {
+            self.own.clear()
+        }
+        let of = own.clone();
+        let (m, busy) = self.own.entry(own).or_default().get(ctx, key, |_, _| true, move |h| h.plays.own(&of, model::civil_from_days(key.1).0, &stats::live(h)));
+        if busy {
+            ctx.request_repaint_after(Duration::from_millis(60))
+        }
+        m.and_then(|m| (*m).clone()).map(Arc::new)
+    }
 }
 
 /// Between the days of the calendar.
@@ -547,7 +614,7 @@ pub fn fit(w: f32) -> (usize, f32) {
         ((room / (SMALLEST + GAP)).floor().max(1.) as usize, SMALLEST)
     }
 }
-fn shades() -> [Color; 5] {
+pub(crate) fn shades() -> [Color; 5] {
     let accent = accent_color();
     [Color::white(0.07), accent.fade(0.3), accent.fade(0.5), accent.fade(0.74), accent]
 }
@@ -658,7 +725,7 @@ fn month_name(n: i64) -> String {
     format!("{} {}", stats::month(n.rem_euclid(12) + 1), n.div_euclid(12))
 }
 /// "14 h" from an hour on, "52 min" below.
-fn hours(ms: u64) -> String {
+pub(crate) fn hours(ms: u64) -> String {
     if ms >= 3_600_000 {
         tf("{count} h", &[("count", &format_count(ms / 3_600_000))])
     } else {
@@ -675,41 +742,59 @@ pub fn line(m: &Mine) -> String {
     format!("{} · {}", brief(m), tf("since {date}", &[("date", &format!("{} {y}", stats::month(mo)))]))
 }
 
-/// What the listener and an artist have had, as tiles on the page of the artist. Returns the
-/// address of the song that was pressed.
-pub fn with_artist(ui: &mut Ui, name: &str, m: &Mine) -> Option<String> {
+/// What a page with the tiles of [`together`] is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose {
+    Artist,
+    Song,
+    Album,
+}
+/// What the listener and an artist, a song or an album have had, as tiles on the page of it.
+/// Returns the address of the song that was pressed.
+pub fn together(ui: &mut Ui, whose: Whose, name: &str, m: &Mine) -> Option<String> {
     ui.space(24.);
-    section_title(ui, &tf("You and {artist}", &[("artist", name)]));
+    let (title, rank) = match whose {
+        Whose::Artist => (tf("You and {artist}", &[("artist", name)]), "Your #{n} artist this year"),
+        Whose::Song => (tf("You and {name}", &[("name", name)]), "Your #{n} song this year"),
+        Whose::Album => (tf("You and {name}", &[("name", name)]), "Your #{n} album this year"),
+    };
+    section_title(ui, &title);
     if let Some(n) = m.rank.filter(|&n| n <= RANKED) {
         let a = row(ui, 20.);
-        text(ui, a, &tf("Your #{n} artist this year", &[("n", &n.to_string())]), 14., Weight::Regular, MUTED)
+        text(ui, a, &tf(rank, &[("n", &n.to_string())]), 14., Weight::Regular, MUTED)
     }
     ui.space(12.);
     let plays = |n: u32| i18n::tn("{count} play", "{count} plays", u64::from(n));
-    let mut tiles = vec![
+    let mut facts = vec![
         (tr("First listened"), stats::date(m.first_day, true), String::new()),
         (tr("Total"), format_duration_long(m.ms), plays(m.plays)),
     ];
     let top = m.song.as_ref().filter(|s| !s.1.is_empty());
     if let Some((_, title, n)) = top {
-        tiles.push((tr("Most played"), title.clone(), plays(*n)))
+        facts.push((tr("Most played"), title.clone(), plays(*n)))
+    }
+    if let Some((day, n)) = m.most {
+        facts.push((tr("Most in one day"), plays(n), stats::date(day, true)))
     }
     if let Some((month, ms)) = m.month {
-        tiles.push((tr("Busiest month"), month_name(month), format_duration_long(ms)))
+        facts.push((tr("Busiest month"), month_name(month), format_duration_long(ms)))
     }
     // The tile of the song opens it.
     let song = top.map(|s| s.0.as_str()).filter(|uri| Route::link(uri).is_some());
+    tiles(ui, "you-and-song", &facts, song.map(|_| 2)).then(|| song.map(str::to_owned)).flatten()
+}
+/// Facts as tiles, each with what it is, its value and more of it. The one at `link` can be
+/// pressed. Returns whether it was.
+pub fn tiles(ui: &mut Ui, key: &str, facts: &[(&str, String, String)], link: Option<usize>) -> bool {
     let cols = if ui.available_width() < 560. { 2 } else { 4 };
-    let mut pressed = None;
-    for (n, b) in cells(ui, tiles.len(), cols, vec2(12., 12.), 92.) {
-        let (label, value, detail) = &tiles[n];
+    let mut pressed = false;
+    for (n, b) in cells(ui, facts.len(), cols, vec2(12., 12.), 92.) {
+        let (label, value, detail) = &facts[n];
         let mut lit = 0.;
-        if let Some(uri) = song.filter(|_| n == 2) {
-            let (r, h) = hit(ui, "you-and-song", b, value);
+        if link == Some(n) {
+            let (r, h) = hit(ui, key, b, value);
             lit = h;
-            if r.clicked() {
-                pressed = Some(uri.to_owned())
-            }
+            pressed = r.clicked()
         }
         surface(ui, b, 16., lit);
         let w = b.width() - 36.;
@@ -1027,7 +1112,7 @@ mod tests {
         let heard = Day { ms: 84 * 60_000, plays: 23 };
         assert_eq!(day_text(day(2026, 3, 12), today, heard), "Thursday, March 12 · 1 hr 24 min · 23 plays");
         assert_eq!(day_text(day(2025, 12, 28), today, Day::default()), "Sunday, December 28, 2025 · No plays");
-        let m = Mine { first_day: day(2025, 3, 9), ms: 14 * HOUR as u64 + 60_000, plays: 312, song: None, month: None, rank: None };
+        let m = Mine { first_day: day(2025, 3, 9), ms: 14 * HOUR as u64 + 60_000, plays: 312, song: None, month: None, rank: None, most: None };
         assert_eq!(line(&m), "312 plays · 14 h · since March 2025");
         assert_eq!(brief(&Mine { ms: 52 * 60_000, plays: 1, ..m }), "1 play · 52 min");
         assert_eq!(month_name(2026 * 12 + 2), "March 2026");

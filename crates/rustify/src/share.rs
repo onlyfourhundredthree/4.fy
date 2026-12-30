@@ -209,8 +209,8 @@ fn weekday(day: i64) -> usize {
     (day + 3).rem_euclid(7) as usize
 }
 
-/// The card of `s`, which is `back` spans before the one of `today`. Nothing when nothing was
-/// heard in it. `calendar` has the streak, `all` the days of a year.
+/// The card of `s`, which is `back` spans before the one of `today`, or whose days are over when
+/// `back` is not 0. Nothing when nothing was heard in it. `calendar` has the streak, `all` the days of a year.
 pub fn stats_card(s: &stats::Summary, back: i64, calendar: Option<&history::Calendar>, all: Option<&history::History>, today: i64) -> Option<Card> {
     if s.plays == 0 {
         return None;
@@ -233,7 +233,7 @@ pub fn stats_card(s: &stats::Summary, back: i64, calendar: Option<&history::Cale
         .filter(|c| back == 0 && !c.empty && c.streak.current > 0)
         .map(|c| i18n::tn("{count}-day streak", "{count}-day streak", u64::from(c.streak.current)));
     let period = Period {
-        period: stats::period(s.span, back, s.from, s.to),
+        period: stats::title(s.reach, back, s.from, s.to),
         minutes: format_count(s.ms / 60_000),
         minutes_label: tr("Minutes listened").into(),
         plays: plays(s.plays),
@@ -250,21 +250,21 @@ pub fn stats_card(s: &stats::Summary, back: i64, calendar: Option<&history::Cale
 /// The days of a month or a year. A year needs `all`, the days of every year.
 fn strip(s: &stats::Summary, all: Option<&history::History>, today: i64) -> Option<Strip> {
     let shown = (today + 1).min(s.to);
-    match s.span {
-        stats::Span::Month => {
+    match s.reach {
+        stats::Reach::Span(stats::Span::Month) => {
             let n = (shown - s.from).clamp(0, s.bars.len() as i64) as usize;
             let t = history::thresholds(s.bars.iter().copied());
             let days = s.bars[..n].iter().map(|&ms| history::shade(ms, &t)).collect();
             Some(Strip { weeks: false, first: weekday(s.from), total: s.bars.len(), days })
         }
-        stats::Span::Year => {
+        stats::Reach::Span(stats::Span::Year) => {
             let h = all?;
             let ms: Vec<u64> = (s.from..shown).map(|d| h.days.get(&d).map_or(0, |v| v.ms)).collect();
             let t = history::thresholds(ms.iter().copied());
             let days = ms.iter().map(|&m| history::shade(m, &t)).collect();
             Some(Strip { weeks: true, first: weekday(s.from), total: (s.to - s.from).max(0) as usize, days })
         }
-        stats::Span::Day | stats::Span::Week => None,
+        _ => None,
     }
 }
 
@@ -948,7 +948,10 @@ impl Desk {
     pub fn share_stats(&mut self, ctx: &mut Context, s: &stats::Summary) {
         let calendar = self.v.stats.index.calendar(ctx);
         let all = history::history(ctx).map(|h| h.days_with(&stats::live(&h)));
-        if let Some(card) = stats_card(s, self.v.stats.back, calendar.as_deref(), all.as_ref(), stats::today()) {
+        let today = stats::today();
+        let choice = self.v.stats.choice;
+        let back = if choice.going(today) { 0 } else { choice.back.max(1) };
+        if let Some(card) = stats_card(s, back, calendar.as_deref(), all.as_ref(), today) {
             self.share(ctx, card)
         }
     }

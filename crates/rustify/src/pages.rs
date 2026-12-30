@@ -332,6 +332,11 @@ impl Desk {
                 ui.spacing = 10.;
                 self.page(ui, route, p)
             });
+            // The link to a full list of the stats is far down its page.
+            if *route == Route::Stats && std::mem::take(&mut self.v.stats.top) {
+                set_scroll_offset(ui, "page", Vec2::ZERO);
+                ui.ctx.request_repaint()
+            }
             position = scroll_position(ui, "page").y;
             if search && p.is_some() && !self.v.rendering_old {
                 let y = scroll_offset(ui, "page").y;
@@ -409,7 +414,7 @@ impl Desk {
                 }
                 // Only for an artist the listener has heard on this computer.
                 if let Some(m) = self.v.stats.index.mine(ui.ctx, &a.uri) {
-                    if let Some(route) = history::with_artist(ui, &a.name, &m).and_then(|uri| Route::link(&uri)) {
+                    if let Some(route) = history::together(ui, history::Whose::Artist, &a.name, &m).and_then(|uri| Route::link(&uri)) {
                         self.go(route)
                     }
                 }
@@ -431,7 +436,14 @@ impl Desk {
                     self.go(Route::Search(String::new()))
                 }
             }
-            Page::Track(t) => self.song(ui, t, h.rows),
+            Page::Track(t) => {
+                // Only for a song the listener has heard.
+                let song = stats::Play { uri: t.uri.clone(), title: t.title.clone(), artists: t.artists.clone(), ..Default::default() }.song();
+                if self.stats_own(ui, ledger::Own::Song { uri: t.uri.clone(), song }, &t.title) {
+                    ui.space(24.)
+                }
+                self.song(ui, t, h.rows)
+            }
             Page::List(l) => {
                 let picked = self.playlist_sort_control(ui, &l.uri, liked_list);
                 if Some(picked) != sort_setting {
@@ -448,6 +460,8 @@ impl Desk {
                 let art = h.rows.art && ui.available_width() >= TIGHT;
                 self.rows(ui, Rows { art, order: None, ..h.rows });
                 if let Page::Album(a) = p {
+                    // Only for an album the listener has heard something of.
+                    self.stats_own(ui, ledger::Own::Album(a.uri.clone()), &a.title);
                     ui.space(16.);
                     para(ui, &a.copyright)
                 }
