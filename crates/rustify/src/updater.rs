@@ -1435,7 +1435,7 @@ impl News {
         let top = chrome::top_inset(36.);
         let body = sub(screen, 0., top, screen.width(), screen.height() - top);
         ctx.interact(Id::new("news-block"), body, screen, layer, Sense::Click);
-        let blur = !ctx.theme.reduce_motion && ctx.quality != Quality::Low;
+        let blur = !ctx.theme.reduce_motion && !ctx.quality_in_effect().at_most_low();
         let mut p = ctx.painter(layer, screen);
         if blur && t > 0.01 {
             p.blur(body, 0., 6. * t);

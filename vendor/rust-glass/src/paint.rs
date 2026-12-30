@@ -151,6 +151,8 @@ pub(crate) struct Paint {
     pub reduce_transparency: bool,
     pub flat: Option<Color>,
     pub software: bool,
+    /// Glass is painted as in [`Self::software`], on a GPU that cannot keep up with more.
+    pub plain: bool,
     pub increase_contrast: bool,
 }
 
@@ -675,7 +677,8 @@ impl Painter<'_> {
         let m: &Material = &g.material;
         // WARP executes the blur pyramid and refraction on CPU. Keep the
         // original geometry, clipping, theme and input with a single tint pass.
-        if self.paint.software {
+        // A GPU that cannot keep up with glass gets the same, see `Quality::Plain`.
+        if self.paint.software || self.paint.plain {
             let base = Color::hex(0xf3f7ff).lerp(Color::hex(0x121e3a),g.darkness);
             for sh in &g.shapes {
                 let lens = m.glass_tint_response < 0.1 || m.blur <= 0.01;

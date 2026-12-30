@@ -705,12 +705,14 @@ fn status(ui: &mut Ui, info: &FrameInfo) {
 
 | Value | Meaning |
 | --- | --- |
-| `Auto` | The default for windows. Full quality, one step lower after three large frames over `Quality::AUTO_BUDGET_MS` (14 ms) of GPU time, and back up after 120 frames with plenty of room. Needs a GPU that can time frames. |
+| `Auto` | The default for windows. Full quality, one step lower after three large frames over `Quality::AUTO_BUDGET_MS` (14 ms) of GPU time, as far as `Plain`, and back up after 240 frames with plenty of room. Each time a step proves too slow, going back to it waits twice as long, and eight times as long when all three frames took over twice the budget. Needs a GPU that can time frames. |
+| `AutoReduced`, `AutoLow` | The same, starting at `Reduced` or `Low` and never above it. |
 | `Full` | Always full quality. `Headless` starts with it. |
 | `Reduced` | Glass casts no shadow, so it covers only its body. On integrated GPUs glass costs by the pixels it covers, so this saves the most: about 12 percent of a 4K frame on Intel UHD Graphics, and a fifth of opening a menu or a sheet. |
 | `Low` | Also no rainbow edges, no light spilled onto edges, and plain filtered blur. |
+| `Plain` | Glass is a tinted surface with a thin light edge, as with the software renderer: nothing is blurred or bent. For a phone GPU that needs a fifth of a second for one frame of real glass. |
 
-`info.gpu.quality` is the step a frame was drawn with.
+`info.gpu.quality` is the step a frame was drawn with, and `ctx.quality_in_effect()` the step glass is painted for. `Quality::at_most_low()` tells whether that is `Low` or below, for an app that also drops its own costly effects then.
 
 Widgets that select, such as the rows of `nav_list`, react when the button goes down (`Sense::Press`), not when it is released. When input changes state that was already drawn earlier in the same frame, for example the page next to a sidebar drawn before it, call `ctx.request_relayout()`: the frame runs again before it is shown. `nav_list` does that for you.
 

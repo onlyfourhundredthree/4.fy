@@ -1890,10 +1890,11 @@ impl Desk {
         self.remember_played();
         self.dj_tick(ctx);
         self.sleep_poll(Some(ctx));
+        // At most this, and less on a GPU that cannot keep up with it: as far as plain glass.
         ctx.quality = if self.extra.eco {
-            Quality::Low
+            Quality::AutoLow
         } else {
-            Quality::Reduced
+            Quality::AutoReduced
         };
         ctx.theme.reduce_motion = self.extra.reduce;
         self.import_dropped();

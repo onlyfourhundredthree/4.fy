@@ -291,6 +291,8 @@ pub struct Context {
     /// start with [`Quality::Auto`](crate::Quality::Auto), which steps down
     /// only on a GPU that cannot keep up.
     pub quality: crate::Quality,
+    /// What the renderer drew the last frame with, for an automatic `quality`.
+    pub(crate) quality_drawn: Option<crate::Quality>,
     /// Mouse cursor for this frame. Widgets set it while hovered.
     pub cursor: Cursor,
     /// Requests to the window host, handled after the frame.
@@ -392,6 +394,7 @@ impl Context {
             pixels_per_point: 1.0,
             clear_color: Color::gray(0.85),
             quality: crate::Quality::Auto,
+            quality_drawn: None,
             cursor: Cursor::Default,
             host_commands: Vec::new(),
             uploads: Vec::new(),
@@ -465,6 +468,7 @@ impl Context {
         self.paint.glass_tint = self.theme.glass_tint;
         self.paint.reduce_transparency = self.theme.reduce_transparency;
         self.paint.flat = self.theme.flat;
+        self.paint.plain = self.quality_in_effect() == crate::Quality::Plain;
         self.paint.increase_contrast = self.theme.increase_contrast;
         self.text.begin_frame(ppp, time);
 
@@ -839,6 +843,19 @@ impl Context {
     /// True when the window uses the CPU rasterizer instead of GPU shaders.
     pub fn software_renderer(&self) -> bool {
         self.paint.software
+    }
+
+    /// The quality frames are drawn with: [`Self::quality`], or the step an automatic one took
+    /// on this GPU.
+    pub fn quality_in_effect(&self) -> crate::Quality {
+        use crate::Quality::*;
+        match (self.quality, self.quality_drawn) {
+            (q, Some(drawn)) if q.automatic() => drawn,
+            (Auto, None) => Full,
+            (AutoReduced, None) => Reduced,
+            (AutoLow, None) => Low,
+            (q, _) => q,
+        }
     }
 
     /// Returns a painter for the whole window, behind all widgets.
@@ -1513,6 +1530,37 @@ mod tests {
         ctx.begin_frame(vec2(200.0, 200.0), 1.0, t, ev);
         f(ctx);
         ctx.end_frame();
+    }
+
+    #[test]
+    fn plain_quality_paints_glass_as_fills() {
+        use crate::Quality::*;
+        let mut c = Context::new();
+        // Glass elements and shapes drawn by one frame of one glass panel.
+        let run = |c: &mut Context, quality, drawn| {
+            c.quality = quality;
+            c.quality_drawn = drawn;
+            frame(c, &[], |c| {
+                let layer = c.layer(Id::new("l"), Order::Content);
+                let mut ui = crate::ui::Ui::new(c, layer, Id::new("u"), rect(0., 0., 200., 200.));
+                let g = Glass::new(rect(20., 20., 120., 60.), 16., crate::material::Material::blur(12.));
+                ui.painter().glass(&g);
+            });
+            (c.paint.data.glasses.len(), c.paint.data.shapes.len())
+        };
+        assert_eq!(run(&mut c, Reduced, None).0, 1);
+        let (glass, shapes) = run(&mut c, Plain, None);
+        assert_eq!(glass, 0);
+        assert!(shapes > 0, "plain glass is still seen");
+        // An automatic quality follows the step the renderer is at.
+        assert_eq!(run(&mut c, AutoReduced, None).0, 1);
+        assert_eq!(run(&mut c, AutoReduced, Some(Low)).0, 1);
+        assert_eq!(run(&mut c, AutoReduced, Some(Plain)).0, 0);
+        assert_eq!(run(&mut c, Reduced, Some(Plain)).0, 1, "a fixed quality is kept");
+        assert!(!c.quality_in_effect().at_most_low());
+        c.quality_drawn = Some(Low);
+        c.quality = AutoLow;
+        assert!(c.quality_in_effect().at_most_low());
     }
 
     #[test]

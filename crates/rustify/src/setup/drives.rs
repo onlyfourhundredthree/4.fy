@@ -332,7 +332,7 @@ impl Picker {
         );
         let layer = ctx.layer(Id::new("drive-dismiss"), Order::Modal);
         let shade = t * (1. - drag / height).clamp(0., 1.);
-        let blur = !ctx.theme.reduce_motion && ctx.quality != Quality::Low;
+        let blur = !ctx.theme.reduce_motion && !ctx.quality_in_effect().at_most_low();
         {
             let mut painter = ctx.painter(layer, screen);
             if blur && shade > 0.01 {

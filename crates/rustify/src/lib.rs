@@ -597,7 +597,7 @@ impl App for Fourify {
         add_fonts(ctx);
         self.apply_skin(ctx);
         ctx.theme.reduce_motion = self.stored_reduce;
-        ctx.quality = Quality::Reduced;
+        ctx.quality = Quality::AutoReduced;
         self.css.poll();
         css::apply_to_context(ctx, ACCENT);
         self.glow = Some(glow(ctx));

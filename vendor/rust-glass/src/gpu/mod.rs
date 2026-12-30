@@ -182,9 +182,9 @@ struct Globals {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Quality {
     /// Full quality, a step lower while large frames take longer than
-    /// [`Quality::AUTO_BUDGET_MS`] on the GPU, and back up once there is room
-    /// again. The default for windows. It needs a GPU that can time frames;
-    /// elsewhere it stays at full quality.
+    /// [`Quality::AUTO_BUDGET_MS`] on the GPU, as far as [`Quality::Plain`],
+    /// and back up once there is room again. The default for windows. It needs
+    /// a GPU that can time frames; elsewhere it stays at full quality.
     #[default]
     Auto,
     /// Always full quality. [`Headless`](crate::headless::Headless) starts
@@ -193,20 +193,30 @@ pub enum Quality {
     /// Glass casts no shadow, so it covers only its own body. This saves the
     /// most: glass costs by the pixels it covers.
     Reduced,
-    /// The least work: no shadow, no rainbow edges, no light spilled onto
-    /// edges, and blur read with plain filtering.
+    /// Blur read with plain filtering, and no shadow, no rainbow edges and no light
+    /// spilled onto edges.
     Low,
+    /// Glass is a plain tinted surface that reads nothing behind it, as it is on
+    /// a CPU without a GPU. The least a GPU can be asked to do.
+    Plain,
+    /// [`Quality::Reduced`], a step lower while large frames take longer than
+    /// [`Quality::AUTO_BUDGET_MS`] on the GPU, as far as [`Quality::Plain`],
+    /// and back up once there is room again.
+    AutoReduced,
+    /// The same from [`Quality::Low`].
+    AutoLow,
 }
 
 impl Quality {
-    /// GPU time per frame above which [`Quality::Auto`] steps down.
+    /// GPU time per frame above which an automatic quality steps down.
     pub const AUTO_BUDGET_MS: f32 = 14.0;
 
     fn step(self) -> u32 {
         match self {
             Quality::Auto | Quality::Full => 0,
-            Quality::Reduced => 1,
-            Quality::Low => 2,
+            Quality::Reduced | Quality::AutoReduced => 1,
+            Quality::Low | Quality::AutoLow => 2,
+            Quality::Plain => PLAIN_STEP,
         }
     }
 
@@ -214,12 +224,25 @@ impl Quality {
         match step {
             0 => Quality::Full,
             1 => Quality::Reduced,
-            _ => Quality::Low,
+            2 => Quality::Low,
+            _ => Quality::Plain,
         }
+    }
+
+    /// Whether the renderer picks the step, and from which one it starts.
+    pub(crate) fn automatic(self) -> bool {
+        matches!(self, Quality::Auto | Quality::AutoReduced | Quality::AutoLow)
+    }
+
+    /// Low or less: what an app may take as a hint to move less as well.
+    pub fn at_most_low(self) -> bool {
+        matches!(self, Quality::Low | Quality::Plain | Quality::AutoLow)
     }
 }
 
-/// Frames in a row over the budget before [`Quality::Auto`] steps down.
+/// The step of [`Quality::Plain`], the last an automatic quality goes down to.
+const PLAIN_STEP: u32 = 3;
+/// Frames in a row over the budget before an automatic quality steps down.
 const AUTO_OVER: u32 = 3;
 /// Frames in a row with room to spare before it steps back up.
 const AUTO_UNDER: u32 = 120;
@@ -228,19 +251,34 @@ const AUTO_UNDER: u32 = 120;
 /// large part of the window.
 #[derive(Default)]
 struct AutoQuality {
+    /// The step in use, never above `top`.
     step: u32,
+    /// The best step it may take.
+    top: u32,
     over: u32,
     under: u32,
+    /// The fastest of the frames over the budget in a row.
+    least: f32,
+    /// How often each step was too slow. A step that was gets a longer try before it comes back.
+    strikes: [u32; PLAIN_STEP as usize + 1],
 }
 
 impl AutoQuality {
+    fn from(top: u32) -> Self {
+        Self { step: top, top, ..Default::default() }
+    }
+
     /// Takes the time of one frame. Returns true when the step changed.
     fn feed(&mut self, ms: f32) -> bool {
         let budget = Quality::AUTO_BUDGET_MS;
         if ms > budget {
             self.under = 0;
+            self.least = if self.over == 0 { ms } else { self.least.min(ms) };
             self.over += 1;
-            if self.over >= AUTO_OVER && self.step < 2 {
+            if self.over >= AUTO_OVER && self.step < PLAIN_STEP {
+                // A step that was far too slow, not only on a GPU that had just woken, waits longer.
+                let strikes = &mut self.strikes[self.step as usize];
+                *strikes = (*strikes + if self.least > budget * 2.0 { 3 } else { 1 }).min(8);
                 self.step += 1;
                 self.over = 0;
                 return true;
@@ -249,7 +287,8 @@ impl AutoQuality {
             // A step up costs more than this frame did; only with room to spare.
             self.over = 0;
             self.under += 1;
-            if self.under >= AUTO_UNDER && self.step > 0 {
+            let up = self.step.saturating_sub(1) as usize;
+            if self.step > self.top && self.under >= AUTO_UNDER << self.strikes[up] {
                 self.step -= 1;
                 self.under = 0;
                 return true;
@@ -1720,7 +1759,7 @@ impl Renderer {
                 *s = Some(s.map_or(ms, |old| old * 0.9 + ms * 0.1));
                 self.frame_stats.gpu_ms_last = Some(ms);
                 // A frame that redrew a small part says little about the rest.
-                if self.quality == Quality::Auto && t.large && self.auto.feed(ms) {
+                if self.quality.automatic() && t.large && self.auto.feed(ms) {
                     self.damage.valid = false;
                     log::debug!("quality step {} after a frame of {ms:.1} ms", self.auto.step);
                 }
@@ -1751,17 +1790,23 @@ impl Renderer {
     /// Sets how far glass may be simplified to keep up.
     pub fn set_quality(&mut self, quality: Quality) {
         if self.quality != quality {
-            if self.quality.step() != quality.step() || quality == Quality::Auto {
+            let before = self.quality_step();
+            self.quality = quality;
+            self.auto = AutoQuality::from(quality.step());
+            if self.quality_step() != before {
                 self.damage.valid = false;
             }
-            self.quality = quality;
-            self.auto = AutoQuality::default();
         }
     }
 
-    /// The quality step in use: 0 full, 1 reduced, 2 low.
+    /// The quality step in use: 0 full, 1 reduced, 2 low, 3 plain.
     fn quality_step(&self) -> u32 {
-        if self.quality == Quality::Auto { self.auto.step } else { self.quality.step() }
+        if self.quality.automatic() { self.auto.step } else { self.quality.step() }
+    }
+
+    /// The quality the next frame is drawn with: what an automatic one stepped to.
+    pub fn quality_in_effect(&self) -> Quality {
+        Quality::from_step(self.quality_step())
     }
 
     pub fn stats_pending(&self) -> bool {
@@ -2406,14 +2451,33 @@ mod tests {
         q.feed(over);
         q.feed(Quality::AUTO_BUDGET_MS - 1.0);
         assert!(!q.feed(over));
-        // Frames with little room keep the step; plenty of room brings it back.
+        // Frames with little room keep the step; plenty of room brings it back, after a longer
+        // try than the first, as the step above was too slow once.
         for _ in 0..500 {
             q.feed(Quality::AUTO_BUDGET_MS * 0.8);
         }
         assert_eq!(q.step, 1);
         let fast = Quality::AUTO_BUDGET_MS * 0.3;
-        let ups = (0..AUTO_UNDER).filter(|_| q.feed(fast)).count();
+        let ups = (0..AUTO_UNDER * 2).filter(|_| q.feed(fast)).count();
         assert_eq!((ups, q.step), (1, 0));
+    }
+
+    #[test]
+    fn a_gpu_that_cannot_keep_up_ends_with_plain_glass_and_stays_there_longer() {
+        let mut q = AutoQuality::from(Quality::AutoReduced.step());
+        // As on a phone with an Adreno 610: 226 ms a frame with Reduced, 60 with Low.
+        let feed = |q: &mut AutoQuality, ms: f32, n: u32| (0..n).filter(|_| q.feed(ms)).count();
+        assert_eq!((feed(&mut q, 226.0, 3), q.step), (1, 2));
+        assert_eq!((feed(&mut q, 60.0, 3), q.step), (1, PLAIN_STEP));
+        assert_eq!(Quality::from_step(q.step), Quality::Plain);
+        assert_eq!(feed(&mut q, 400.0, 10), 0, "nothing is below plain");
+        // Low was far too slow, so it gets its next try only after eight times the usual wait.
+        let fast = Quality::AUTO_BUDGET_MS * 0.3;
+        assert_eq!((feed(&mut q, fast, AUTO_UNDER * 8 - 1), q.step), (0, PLAIN_STEP));
+        assert_eq!((feed(&mut q, fast, 1), q.step), (1, 2));
+        // Above where it started it never goes.
+        let mut q = AutoQuality::from(Quality::AutoReduced.step());
+        assert_eq!((feed(&mut q, fast, AUTO_UNDER * 300), q.step), (0, 1));
     }
 
     fn plan(d: &DrawData) -> Plan {

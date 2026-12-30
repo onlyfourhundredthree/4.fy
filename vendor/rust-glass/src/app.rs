@@ -961,7 +961,11 @@ impl<A: App> Host<A> {
         self.wake_at = None;
         self.paced = false;
 
-        if let Some(renderer) = &mut live.renderer { self.ctx.apply_stats(renderer.poll_stats()); }
+        if let Some(renderer) = &mut live.renderer {
+            self.ctx.apply_stats(renderer.poll_stats());
+            // Glass is painted for the step an automatic quality is at now.
+            self.ctx.quality_drawn = Some(renderer.quality_in_effect());
+        }
         let scale = live.window.scale_factor();
         let ppp = pixels_per_point(PhysicalSize { width, height }, scale, self.app.zoom(), self.options.min_size);
         let size = vec2(width as f32, height as f32) / ppp;

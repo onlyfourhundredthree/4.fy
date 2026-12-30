@@ -2100,7 +2100,7 @@ fn sign_out_dialog(
         Sense::Click,
     );
     let dismiss = escape || ctx.pressed_outside(area);
-    if !ctx.theme.reduce_motion && ctx.quality != Quality::Low && t > 0.01 {
+    if !ctx.theme.reduce_motion && !ctx.quality_in_effect().at_most_low() && t > 0.01 {
         ctx.painter(layer, screen).blur(screen, 0., 8. * t);
     }
     ctx.painter(layer, screen)
