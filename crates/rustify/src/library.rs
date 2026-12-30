@@ -1914,6 +1914,7 @@ impl Desk {
             note(ui, tr("Spotify can’t show songs of YouTube Music or files of this computer, so Fourify shows them on its own card."));
         }
         lastfm_settings(ui, &q);
+        sync_settings(ui, &q);
         if !searching { group(ui, tr("Storage")); }
         if let Some(a) = self.setting(ui, tr("Cache limit after restart")) {
             let limits = [128, 256, 512, 1024, 2048];
@@ -2540,6 +2541,91 @@ fn lastfm_settings(ui: &mut Ui, q: &str) {
             note(ui, &text)
         }
     }
+}
+
+/// When the stats sync last went through: the time, and the day too when it was not today.
+fn synced_at(ms: u64) -> String {
+    let local = ms as i64 + i64::from(stats::utc_offset()) * 60_000;
+    let (day, min) = (local.div_euclid(stats::DAY), local.rem_euclid(stats::DAY) / 60_000);
+    let time = format!("{:02}:{:02}", min / 60, min % 60);
+    if day == stats::today() {
+        return time;
+    }
+    let (y, m, d) = model::civil_from_days(day);
+    format!("{d:02}.{m:02}.{y} {time}")
+}
+
+/// The stats sync between the devices of the account (see [`crate::sync`]).
+fn sync_settings(ui: &mut Ui, q: &str) {
+    use crate::sync::{self, Phase};
+    let searching = !q.is_empty();
+    if searching {
+        if !settings_hit_any(q, &["Stats sync", "Sync stats across your devices", "sync", "devices"]) {
+            return;
+        }
+        settings_mark()
+    } else {
+        group(ui, tr("Stats sync"))
+    }
+    let note = |ui: &mut Ui, s: &str| {
+        if !searching {
+            ui.styled_text(s, TextStyle::new(14.).wrap(ui.available_width()), muted_color());
+        }
+    };
+    let s = sync::status();
+    let label = tr("Sync stats across your devices");
+    if s.phase == Phase::Removed {
+        let again = tr("Join again");
+        let w = button_width(ui, again, 14., 32., 64.);
+        let b = setting_row(ui, label, w);
+        if pill(ui, "sync-join", sub(b, 0., 0., w, 34.), again, None, false) {
+            sync::join_again()
+        }
+    } else {
+        let a = setting_row(ui, label, 52.);
+        let mut on = s.phase != Phase::Off;
+        let r = ui.in_rect("sync-on", sub(a, 0., 1., 52., 32.), |ui| ui.add(Toggle::new(&mut on).scale(0.86).tint(accent_color())));
+        ui.ctx.access_label(r.id, label);
+        if r.changed() {
+            sync::set_on(on)
+        }
+    }
+    let synced;
+    note(
+        ui,
+        match s.phase {
+            Phase::Off => tr("Sync is off. Your stats stay on this device."),
+            Phase::Unready => tr("The sync server isn’t set up yet. Fourify will try again later."),
+            Phase::Unreachable => tr("Couldn’t reach the sync server. Fourify will try again later."),
+            Phase::Full => tr("Your account already has 8 devices in sync. Remove one from another device."),
+            Phase::Removed => tr("This device was removed from sync on another device."),
+            _ if s.synced > 0 => {
+                synced = tf("Last synced at {time}.", &[("time", &synced_at(s.synced))]);
+                &synced
+            }
+            _ => tr("Syncing…"),
+        },
+    );
+    if matches!(s.phase, Phase::Off | Phase::Removed) {
+        return;
+    }
+    for d in &s.devices {
+        let name = tr(sync::kind_name(&d.kind));
+        if d.here {
+            setting_row(ui, &format!("{name} · {}", tr("This device")), 0.);
+            continue;
+        }
+        let remove = tr("Remove");
+        let w = button_width(ui, remove, 14., 32., 64.);
+        let b = setting_row(ui, name, w);
+        if pill(ui, ("sync-remove", &d.id), sub(b, 0., 0., w, 34.), remove, None, false) {
+            sync::remove(&d.id)
+        }
+        if !d.shares {
+            note(ui, tr("Its plays come here once Fourify opens on it."))
+        }
+    }
+    note(ui, tr("Your plays are encrypted before they leave this device, so only your devices can read them. A new device gets the plays of another once Fourify opens there."))
 }
 #[cfg(test)]
 mod tests {

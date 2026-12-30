@@ -1138,6 +1138,24 @@
  "Approve on the Spotify page that opened. Code: {code}  ·  {time}": "Açılan Spotify sayfasında onaylayın. Kod: {code}  ·  {time}",
  "That is another Spotify account. Approve with the one signed in here.": "Bu başka bir Spotify hesabı. Burada giriş yapılmış hesapla onaylayın.",
  "Spotify didn’t give the permission. Try again.": "Spotify izni vermedi. Tekrar deneyin.",
- "Fourify now counts what your other devices play.": "Fourify artık diğer cihazlarınızda çalınanları da sayıyor."
+ "Fourify now counts what your other devices play.": "Fourify artık diğer cihazlarınızda çalınanları da sayıyor.",
+ "Stats sync": "İstatistik eşitleme",
+ "Sync stats across your devices": "İstatistikleri cihazlarınız arasında eşitle",
+ "Sync is off. Your stats stay on this device.": "Eşitleme kapalı. İstatistikleriniz bu cihazda kalır.",
+ "The sync server isn’t set up yet. Fourify will try again later.": "Eşitleme sunucusu henüz hazır değil. Fourify daha sonra yeniden dener.",
+ "Couldn’t reach the sync server. Fourify will try again later.": "Eşitleme sunucusuna ulaşılamadı. Fourify daha sonra yeniden dener.",
+ "Your account already has 8 devices in sync. Remove one from another device.": "Hesabınızda zaten 8 cihaz eşitleniyor. Başka bir cihazdan birini kaldırın.",
+ "This device was removed from sync on another device.": "Bu cihaz başka bir cihazdan eşitlemeden çıkarıldı.",
+ "Last synced at {time}.": "Son eşitleme: {time}.",
+ "Syncing…": "Eşitleniyor…",
+ "Join again": "Yeniden katıl",
+ "This device": "Bu cihaz",
+ "Remove": "Kaldır",
+ "Windows computer": "Windows bilgisayar",
+ "Android phone": "Android telefon",
+ "Linux computer": "Linux bilgisayar",
+ "Its plays come here once Fourify opens on it.": "Bu cihazda Fourify bir kez açılınca dinlemeleri buraya gelir.",
+ "Your plays are encrypted before they leave this device, so only your devices can read them. A new device gets the plays of another once Fourify opens there.": "Dinlemeleriniz bu cihazdan çıkmadan şifrelenir; onları yalnızca sizin cihazlarınız okuyabilir. Yeni bir cihaz, diğerinin dinlemelerini o cihazda Fourify bir kez açılınca alır.",
+ "Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. Your devices on this account share these stats, encrypted.": "Fourify, Spotify'dan, YouTube Music'ten ve kendi dosyalarınızdan çaldığınız şarkıları en az 30 saniye çaldıktan sonra sayar; diğer cihazlarınızda Spotify'da çalınanları da sayar. Bu hesaptaki cihazlarınız bu istatistikleri şifreli olarak paylaşır."
 }
 

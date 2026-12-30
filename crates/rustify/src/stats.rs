@@ -4,7 +4,7 @@
 //!
 //! A song counts once it was heard for 30 seconds, or for half of a shorter one, as Spotify counts
 //! it. Each play is a line in the file of its month in `stats/`. Nothing of it leaves this
-//! computer.
+//! computer but encrypted, for the other devices of the account (see [`crate::sync`]).
 use super::*;
 use rust_glass::context::Sense;
 use serde::{Deserialize, Serialize};
@@ -60,6 +60,10 @@ pub struct Play {
     /// told of it later. None for this computer.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub device: String,
+    /// The device of the stats sync this play came from, by its id there (see [`crate::sync`]).
+    /// None for what was heard here, or told of here by Connect or Spotify.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub via: String,
     /// How long the song is, in milliseconds, for Last.fm. Not kept.
     #[serde(skip)]
     pub length: u64,
@@ -90,12 +94,18 @@ pub(crate) fn same_play(a: &Play, b: &Play) -> bool {
     // Their clocks may be a little apart, but less than half of the song.
     let near = (a.ms.min(b.ms) as i64 / 2).min(60_000);
     let overlap = a1.min(b1) - a0.max(b0);
-    same_song(a, b) && ((a0 - b0).abs() <= near || (a1 - b1).abs() <= near || overlap * 2 >= a.ms.min(b.ms) as i64)
+    // The time first, which most plays are told apart by without a word of their names.
+    ((a0 - b0).abs() <= near || (a1 - b1).abs() <= near || overlap * 2 >= a.ms.min(b.ms) as i64) && same_song(a, b)
 }
 /// Whether two plays are of the same song, which may have two addresses on Spotify.
 fn same_song(a: &Play, b: &Play) -> bool {
     let first = |p: &Play| p.artists.first().map(|a| a.name.to_lowercase());
     a.uri == b.uri || !a.title.is_empty() && a.title.to_lowercase() == b.title.to_lowercase() && first(a) == first(b)
+}
+/// [`same_play`] for a play of another device of the sync: when one of the two is what Spotify
+/// told of later, whose time is only about right, as [`heard_then`] tells.
+pub(crate) fn same_synced(a: &Play, b: &Play) -> bool {
+    same_play(a, b) || a.device == "Spotify" && heard_then(a, b) || b.device == "Spotify" && heard_then(b, a)
 }
 
 /// What Spotify tells of the songs heard last on any device of the listener.
@@ -162,7 +172,7 @@ fn recent_plays(v: &serde_json::Value, after: u64, tz: i32) -> Vec<Play> {
         let images = t["album"]["images"].as_array().into_iter().flatten();
         let sources = images.map(|i| ImageSource { url: text(&i["url"]), width: i["width"].as_u64().map(|w| w as u32), height: i["height"].as_u64().map(|h| h as u32) });
         let art = web_cover(&ImageSet { sources: sources.filter(|s| !s.url.is_empty()).collect() });
-        out.push(Play { at, ms: end - at, tz, uri, title: text(&t["name"]), artists, album, art, device: "Spotify".into(), length });
+        out.push(Play { at, ms: end - at, tz, uri, title: text(&t["name"]), artists, album, art, device: "Spotify".into(), via: String::new(), length });
     }
     out
 }
@@ -172,7 +182,7 @@ fn recent_plays(v: &serde_json::Value, after: u64, tz: i32) -> Vec<Play> {
 fn heard_then(told: &Play, kept: &Play) -> bool {
     let (len, end) = (told.length.max(told.ms) as i64, (told.at + told.ms) as i64);
     let (k0, k1) = (kept.at as i64, (kept.at + kept.ms) as i64);
-    same_song(told, kept) && k0 < end + len + 60_000 && k1 > end - 2 * len - 60_000
+    k0 < end + len + 60_000 && k1 > end - 2 * len - 60_000 && same_song(told, kept)
 }
 
 /// Keeps the songs Spotify tells were heard last that are not kept yet: those of the other
@@ -369,6 +379,7 @@ impl Tracker {
                     album: t.album.clone(),
                     art: web_cover(&t.art),
                     device: self.device.clone(),
+                    via: String::new(),
                     length: 0,
                 },
                 generation: s.playback_generation,
@@ -542,7 +553,8 @@ pub fn watch(player: Player, connect: Option<tokio::sync::watch::Receiver<connec
             };
             if let Some(p) = ended {
                 crate::lastfm::played(&p);
-                history::record(&dir, &p)
+                history::record(&dir, &p);
+                crate::sync::soon()
             }
             aside.update(&dir, going.as_ref(), now);
             crate::lastfm::heard(&s);
@@ -555,7 +567,8 @@ pub fn watch(player: Player, connect: Option<tokio::sync::watch::Receiver<connec
                     t.observe(&s, now, wall, utc_offset)
                 };
                 if let Some(p) = ended {
-                    history::record(&dir, &p)
+                    history::record(&dir, &p);
+                    crate::sync::soon()
                 }
             }
         }
@@ -1093,7 +1106,14 @@ impl Desk {
             self.stats_top(ui, "albums", tr("Top albums"), &s.top_albums);
         }
         ui.space(30.);
-        para(ui, tr("Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. These stats stay on this computer."));
+        para(
+            ui,
+            if crate::sync::on() {
+                tr("Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. Your devices on this account share these stats, encrypted.")
+            } else {
+                tr("Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. These stats stay on this computer.")
+            },
+        );
         if RECENT_DENIED.load(Ordering::Relaxed) || self.v.stats.grant != Grant::Idle {
             ui.space(10.);
             para(ui, tr("To count what your other devices play while Fourify is closed, Spotify has to allow it once."));

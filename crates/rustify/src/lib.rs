@@ -61,6 +61,7 @@ mod skin;
 mod smoke;
 mod spotify;
 mod stats;
+mod sync;
 mod themes;
 mod toolbar;
 mod tray;

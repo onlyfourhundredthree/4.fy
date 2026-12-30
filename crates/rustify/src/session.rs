@@ -381,6 +381,7 @@ impl Desk {
             stats::watch(d.player.clone(), Some(d.connect.watcher()));
             d.jobs.recent_plays();
             d.jobs.split_long_plays();
+            crate::sync::start(d.jobs.api.clone(), d.jobs.user.clone());
             crate::lastfm::start();
             d.jobs.dj_access();
             // YouTube Music is always on, so its first song, or a Jam's, need not wait for yt-dlp.
