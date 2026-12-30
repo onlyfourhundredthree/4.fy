@@ -56,8 +56,9 @@ pub struct History {
     pub days: BTreeMap<i64, Day>,
     /// By [`key`].
     pub artists: HashMap<String, Artist>,
-    /// The title of each song as it was last heard, and when that began.
-    titles: HashMap<String, (u64, String)>,
+    /// The title of each song as it was last heard, when that began, and what tells the song
+    /// apart, the same for each of its addresses.
+    titles: HashMap<String, (u64, String, String)>,
 }
 
 /// How an artist is told apart, as the summaries of the Stats page do: by the address, or by the
@@ -101,9 +102,9 @@ impl History {
         let month = y * 12 + m - 1;
         match self.titles.get_mut(&p.uri) {
             Some(t) if t.0 > p.at => {}
-            Some(t) => *t = (p.at, p.title.clone()),
+            Some(t) => *t = (p.at, p.title.clone(), p.song()),
             None => {
-                self.titles.insert(p.uri.clone(), (p.at, p.title.clone()));
+                self.titles.insert(p.uri.clone(), (p.at, p.title.clone(), p.song()));
             }
         }
         // An artist named twice on a song heard it once.
@@ -197,13 +198,24 @@ impl History {
     /// What was heard of the artist of `key`, and their place among all artists in `year`.
     pub fn mine(&self, key: &str, year: i64) -> Option<Mine> {
         let a = self.artists.get(key)?;
+        // The addresses of a song together: its plays, its time, and its address and title of the
+        // latest one. That of Spotify is the one to open, if it has one.
+        let mut songs: HashMap<&str, (u32, u64, (bool, u64, &str), &str)> = HashMap::new();
+        for (uri, &(plays, ms)) in &a.songs {
+            let (at, title, song) = self.titles.get(uri).map_or((0, "", uri.as_str()), |t| (t.0, t.1.as_str(), t.2.as_str()));
+            let address = (uri.starts_with("spotify:"), at, uri.as_str());
+            let s = songs.entry(song).or_insert((0, 0, address, title));
+            (s.0, s.1) = (s.0 + plays, s.1 + ms);
+            if address >= s.2 {
+                (s.2, s.3) = (address, title)
+            }
+        }
         // Of two heard as often, the longer one, and else the first address, so that it does
         // not change from frame to frame.
-        let song = a
-            .songs
-            .iter()
-            .max_by(|x, y| x.1 .0.cmp(&y.1 .0).then(x.1 .1.cmp(&y.1 .1)).then_with(|| y.0.cmp(x.0)))
-            .map(|(uri, (plays, _))| (uri.clone(), self.titles.get(uri).map(|t| t.1.clone()).unwrap_or_default(), *plays));
+        let song = songs
+            .values()
+            .max_by(|x, y| x.0.cmp(&y.0).then(x.1.cmp(&y.1)).then_with(|| y.2 .2.cmp(x.2 .2)))
+            .map(|(plays, _, (_, _, uri), title)| ((*uri).to_owned(), (*title).to_owned(), *plays));
         let month = a.months.iter().max_by(|x, y| x.1.cmp(y.1).then(y.0.cmp(x.0))).map(|(&m, &ms)| (m, ms));
         let this = a.years.get(&year).copied().unwrap_or(0);
         let rank = (this > 0).then(|| 1 + self.artists.values().filter(|o| o.years.get(&year).is_some_and(|&ms| ms > this)).count());

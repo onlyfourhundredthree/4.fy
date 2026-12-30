@@ -97,6 +97,18 @@ pub enum UpcomingSource {
     Autoplay(usize),
 }
 
+/// Where the current song came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SongSource {
+    /// The playback context itself: the list, the album or the lone song that was played.
+    #[default]
+    Context,
+    /// The user queue.
+    Queue,
+    /// The continuation after the context.
+    Autoplay,
+}
+
 #[derive(Clone, Debug)]
 pub struct UpcomingItem {
     pub source: UpcomingSource,
@@ -111,6 +123,8 @@ pub struct PlayerState {
     pub context_len: usize,
     pub context_revision: u64,
     pub context_index: usize,
+    /// Where the current song came from.
+    pub source: SongSource,
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub auto_advance: bool,
@@ -158,6 +172,7 @@ impl Default for PlayerState {
             context_len: 0,
             context_revision: 0,
             context_index: 0,
+            source: SongSource::Context,
             shuffle: false,
             repeat: RepeatMode::Off,
             auto_advance: true,
@@ -466,6 +481,8 @@ pub struct QueueModel {
     autoplay_tracks: Vec<Track>,
     autoplay_next: usize,
     autoplay_current: Option<usize>,
+    /// The current song came from the user queue.
+    from_queue: bool,
     seen_uris: HashSet<String>,
     before_dj: Option<(bool, RepeatMode, bool)>,
     revision: u64,
@@ -512,6 +529,7 @@ impl Default for QueueModel {
             autoplay_tracks: Vec::new(),
             autoplay_next: 0,
             autoplay_current: None,
+            from_queue: false,
             seen_uris: HashSet::new(),
             before_dj: None,
             revision: 0,
@@ -599,6 +617,7 @@ impl QueueModel {
         self.autoplay_tracks.clear();
         self.autoplay_next = 0;
         self.autoplay_current = None;
+        self.from_queue = false;
         self.radio_more = None;
         self.seen_uris.clear();
         for t in &self.context_tracks {
@@ -796,6 +815,17 @@ impl QueueModel {
         self.context_tracks.get(self.context_index).cloned()
     }
 
+    /// Where the current song came from.
+    pub fn source(&self) -> SongSource {
+        if self.from_queue {
+            SongSource::Queue
+        } else if self.autoplay_current.is_some() {
+            SongSource::Autoplay
+        } else {
+            SongSource::Context
+        }
+    }
+
     pub fn set_shuffle(&mut self, on: bool) {
         if self.shuffle == on {
             return;
@@ -860,6 +890,7 @@ impl QueueModel {
         while let Some(track) = self.up_next.first().cloned() {
             self.up_next.remove(0);
             if track.is_playable() && !self.is_blocked(&track) {
+                self.from_queue = true;
                 return Some(track);
             }
         }
@@ -875,6 +906,7 @@ impl QueueModel {
                     && !(self.skip_dj_speech && track.narration.is_some())
                 {
                     self.autoplay_current = None;
+                    self.from_queue = false;
                     return Some(track.clone());
                 }
             }
@@ -885,6 +917,7 @@ impl QueueModel {
             if let Some(track) = self.autoplay_tracks.get(idx).cloned() {
                 if track.is_playable() && !self.is_blocked(&track) {
                     self.autoplay_current = Some(idx);
+                    self.from_queue = false;
                     return Some(track);
                 }
             }
@@ -939,6 +972,12 @@ impl QueueModel {
 
     /// Returns the previous track (caller handles >3s restart behavior itself).
     pub fn previous_track(&mut self) -> Option<Track> {
+        let track = self.earlier_track()?;
+        self.from_queue = false;
+        Some(track)
+    }
+
+    fn earlier_track(&mut self) -> Option<Track> {
         let len = self.context_tracks.len();
         if len == 0 {
             return None;
@@ -1014,6 +1053,7 @@ impl QueueModel {
         let track = self.context_tracks.get(idx)?.clone();
         self.context_index = idx;
         self.autoplay_current = None;
+        self.from_queue = false;
         if self.shuffle {
             self.reset_shuffle(idx);
         }
@@ -1220,6 +1260,7 @@ impl QueueModel {
             UpcomingSource::UserQueue(i) => {
                 if i < self.up_next.len() {
                     let track = self.up_next.remove(i);
+                    self.from_queue = true;
                     Some(track)
                 } else {
                     None
@@ -1231,6 +1272,7 @@ impl QueueModel {
                     return None;
                 }
                 self.autoplay_current = Some(idx);
+                self.from_queue = false;
                 self.autoplay_next = idx + 1;
                 self.autoplay_tracks.get(idx).cloned()
             }
@@ -1622,6 +1664,7 @@ impl Engine {
         self.state.context_len = self.queue.context_tracks.len();
         self.state.context_revision = self.queue.revision;
         self.state.context_index = self.queue.context_index;
+        self.state.source = self.queue.source();
         self.state.shuffle = self.queue.shuffle;
         self.state.repeat = self.queue.repeat;
         self.state.auto_advance = self.queue.auto_advance;
@@ -3421,6 +3464,33 @@ mod tests {
         assert_eq!(q.next_track(true).unwrap().title, "q2");
         assert_eq!(q.next_track(true).unwrap().title, "b");
         assert_eq!(q.context_index, 1);
+    }
+
+    #[test]
+    fn the_queue_knows_where_its_song_came_from() {
+        let mut q = QueueModel::new();
+        q.set_context("ctx".into(), "spotify:playlist:p".into(), vec![track("a"), track("b")], 0);
+        assert_eq!(q.source(), SongSource::Context);
+        q.append_autoplay(vec![track("x"), track("y"), track("z")]);
+        q.add_to_queue(track("q1"));
+        assert_eq!(q.source(), SongSource::Context, "the song that plays is still the one of the list");
+        let next = |q: &mut QueueModel| (q.next_track(true).unwrap().title, q.source());
+        assert_eq!(next(&mut q), ("q1".into(), SongSource::Queue));
+        assert_eq!(next(&mut q), ("b".into(), SongSource::Context));
+        assert_eq!(next(&mut q), ("x".into(), SongSource::Autoplay));
+        q.add_to_queue(track("q2"));
+        assert_eq!(next(&mut q), ("q2".into(), SongSource::Queue));
+        assert_eq!(next(&mut q), ("y".into(), SongSource::Autoplay));
+        let before = |q: &mut QueueModel| (q.previous_track().unwrap().title, q.source());
+        assert_eq!(before(&mut q), ("x".into(), SongSource::Autoplay));
+        assert_eq!(before(&mut q), ("b".into(), SongSource::Context));
+        // Chosen from what comes next.
+        q.add_to_queue(track("q3"));
+        let choose = |q: &mut QueueModel, i: usize| (q.select_upcoming(i).unwrap().title, q.source());
+        assert_eq!(choose(&mut q, 0), ("q3".into(), SongSource::Queue));
+        assert_eq!(choose(&mut q, 1), ("y".into(), SongSource::Autoplay));
+        q.set_single(track("alone"));
+        assert_eq!(q.source(), SongSource::Context);
     }
 
     #[test]

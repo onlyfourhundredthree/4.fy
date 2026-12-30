@@ -218,24 +218,76 @@ impl Jobs {
         stats::set_recent_denied(false);
         Grant::Done
     }
-    /// Once, a minute after Fourify starts: splits the plays of songs on repeat that were kept as
-    /// one play, before each turn was a play, by the lengths of the songs that Spotify tells.
-    pub fn split_long_plays(&self) {
+    /// A minute after Fourify starts, mends the plays kept by a Fourify of before, by what Spotify
+    /// tells of their songs.
+    pub fn mend_plays(&self) {
         let j = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(60)).await;
-            let dir = stats::folder();
-            let look = dir.clone();
-            let Ok(Some(songs)) = tokio::task::spawn_blocking(move || stats::long_songs(&look)).await else { return };
-            let tracks = rustify_core::catalog::load_tracks(&j.api, &songs).await;
-            let lengths: HashMap<String, u64> =
-                songs.iter().zip(tracks).filter(|(_, t)| t.playable && t.duration_ms > 0).map(|(uri, t)| (uri.clone(), t.duration_ms)).collect();
-            // Spotify told of none: again at the next start.
-            if lengths.is_empty() && !songs.is_empty() {
-                return;
-            }
-            let _ = tokio::task::spawn_blocking(move || stats::split_long_plays(&dir, &lengths)).await;
+            j.split_long_plays().await;
+            j.fill_plays().await;
         });
+    }
+    /// Once: splits the plays of songs on repeat that were kept as one play, before each turn was
+    /// a play, by the lengths of the songs.
+    async fn split_long_plays(&self) {
+        let dir = stats::folder();
+        let look = dir.clone();
+        let Ok(Some(songs)) = tokio::task::spawn_blocking(move || stats::long_songs(&look)).await else { return };
+        let tracks = rustify_core::catalog::load_tracks(&self.api, &songs).await;
+        let lengths: HashMap<String, u64> =
+            songs.iter().zip(tracks).filter(|(_, t)| t.playable && t.duration_ms > 0).map(|(uri, t)| (uri.clone(), t.duration_ms)).collect();
+        // Spotify told of none: again at the next start.
+        if lengths.is_empty() && !songs.is_empty() {
+            return;
+        }
+        let _ = tokio::task::spawn_blocking(move || stats::split_long_plays(&dir, &lengths)).await;
+    }
+    /// Adds the album and the length of their song to the plays kept without them.
+    async fn fill_plays(&self) {
+        let dir = stats::folder();
+        let look = dir.clone();
+        let Ok(Some(l)) = tokio::task::spawn_blocking(move || stats::lacking(&look)).await else { return };
+        let tracks = if l.ask.is_empty() { Vec::new() } else { rustify_core::catalog::load_tracks(&self.api, &l.ask).await };
+        let told: Vec<(String, stats::Known)> = l.ask.iter().zip(&tracks).filter_map(|(uri, t)| Some((uri.clone(), stats::Known::of(t)?))).collect();
+        // Spotify told of none: again at the next start.
+        if told.is_empty() && !l.ask.is_empty() {
+            return;
+        }
+        // Some songs are gone from Spotify. Many untold are an ask that broke off, and are asked
+        // for again at the next start.
+        let all = !l.more && told.len() * 10 >= l.ask.len() * 9;
+        let mut known = l.known;
+        for (uri, k) in told {
+            known.entry(uri).or_default().add(k)
+        }
+        let _ = tokio::task::spawn_blocking(move || stats::fill(&dir, &known, all)).await;
+    }
+    /// Where the stats ask for the album of a song that plays without it. Ends with the
+    /// [`stats::watch`] that asks.
+    pub fn song_facts(&self) -> tokio::sync::mpsc::UnboundedSender<String> {
+        /// The songs kept in mind, for one on repeat.
+        const MOST: usize = 500;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let j = self.clone();
+        tokio::spawn(async move {
+            let mut known: HashMap<String, stats::Known> = HashMap::new();
+            while let Some(uri) = rx.recv().await {
+                if !known.contains_key(&uri) {
+                    let asked = rustify_core::catalog::load_tracks(&j.api, std::slice::from_ref(&uri));
+                    let Ok(tracks) = tokio::time::timeout(Duration::from_secs(20), asked).await else { continue };
+                    let Some(k) = tracks.first().and_then(stats::Known::of) else { continue };
+                    if known.len() >= MOST {
+                        known.clear()
+                    }
+                    known.insert(uri.clone(), k);
+                }
+                if let Some(k) = known.get(&uri) {
+                    stats::tell(&uri, k)
+                }
+            }
+        });
+        tx
     }
     /// Changes the display name of the signed-in listener.
     pub fn set_profile_name(&self, username: String, name: String) {

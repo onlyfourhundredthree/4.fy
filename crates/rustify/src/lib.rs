@@ -84,7 +84,7 @@ use rustify_core::{
     user_data::{self, Preferences},
     youtube, ApiClient, AudioCache, AuthSession, Pathfinder, SpClient, SpotifyError,
 };
-use rustify_player::{Player, PlayerCommand, PlayerState, RepeatMode, EQ_BANDS, EQ_MAX_DB};
+use rustify_player::{Player, PlayerCommand, PlayerState, RepeatMode, SongSource, EQ_BANDS, EQ_MAX_DB};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,

@@ -131,8 +131,7 @@ pub fn art_url(id: &str) -> String {
 
 /// A song, the same whether it played from Spotify or from YouTube Music.
 fn song_key(name: &str, by: &str) -> String {
-    let first = by.split(", ").next().unwrap_or("");
-    format!("{}\u{1f}{}", name.trim().to_lowercase(), first.trim().to_lowercase())
+    stats::name_key(name, by.split(", ").next().unwrap_or(""))
 }
 fn artist_key(i: &Item) -> String {
     history::key(&i.uri, &i.name)
@@ -203,7 +202,9 @@ fn part(span: Span, from: i64, to: i64, upto: i64, plays: &[Play]) -> Part {
         let by = p.artists.iter().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ");
         let art = art_id(&p.art);
         let song = songs.entry(song_key(&p.title, &by)).or_default();
-        song.uri.clone_from(&p.uri);
+        if stats::better(&p.uri, &song.uri) {
+            song.uri.clone_from(&p.uri)
+        }
         song.name.clone_from(&p.title);
         song.by = by;
         if !art.is_empty() {

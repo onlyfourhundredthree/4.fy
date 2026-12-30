@@ -378,9 +378,9 @@ impl Desk {
             d.save();
         }
         if !cfg!(test) {
-            stats::watch(d.player.clone(), Some(d.connect.watcher()));
+            stats::watch(d.player.clone(), Some(d.connect.watcher()), d.jobs.song_facts());
             d.jobs.recent_plays();
-            d.jobs.split_long_plays();
+            d.jobs.mend_plays();
             crate::sync::start(d.jobs.api.clone(), d.jobs.user.clone());
             crate::lastfm::start();
             d.jobs.dj_access();

@@ -446,7 +446,6 @@ pub fn cycle(server: &dyn Server, here: &Here, token: &mut dyn FnMut() -> Option
             for mut plays in list.iter().filter_map(|c| open_plays(&theirs, &p.key, c.as_str()?)) {
                 for q in &mut plays {
                     q.via.clone_from(&p.id);
-                    q.length = 0;
                     if q.device.is_empty() {
                         q.device = label(&p.kind)
                     }
@@ -930,6 +929,30 @@ mod tests {
         fn id(&self) -> String {
             load(&self.file).device
         }
+    }
+
+    #[test]
+    fn all_that_is_known_of_a_play_goes_with_it_but_not_what_was_skipped() {
+        let site = Fake::default();
+        let (mut pc, mut phone) = (Dev::new("pc-all", "windows"), Dev::new("phone-all", "android"));
+        let heard = Play {
+            length: 210_000,
+            from: "spotify:playlist:p".into(),
+            from_name: "Road trip".into(),
+            source: "autoplay".into(),
+            shuffle: true,
+            jam: true,
+            ending: stats::Ending::Skip,
+            ..play("spotify:track:a", T, 200_000, "")
+        };
+        append(&pc.stats, &heard);
+        fs::write(pc.stats.join("skips-2026-12.jsonl"), format!("{}\n", serde_json::to_string(&play("spotify:track:b", T, 9_000, "")).unwrap())).unwrap();
+        for _ in 0..2 {
+            pc.sync(&site);
+            phone.sync(&site);
+        }
+        assert_eq!(phone.plays(), [Play { device: "Fourify (Windows)".into(), via: pc.id(), ..heard }]);
+        let _ = [&pc.stats, &phone.stats].map(|d| fs::remove_dir_all(d.parent().unwrap()));
     }
 
     #[test]

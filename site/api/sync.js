@@ -18,7 +18,7 @@ const LIMITS = {
   devices: 8,
   // Characters of one chunk of plays, which is base64.
   chunk: 400000,
-  // Characters kept for one device, about 60 000 plays.
+  // Characters kept for one device, about 55 000 plays.
   device: 8000000,
   // Characters and chunks in one answer.
   answer: 3000000,

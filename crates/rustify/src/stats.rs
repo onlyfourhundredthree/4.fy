@@ -37,7 +37,35 @@ const MONTHS: [&str; 12] = [
 ];
 pub(crate) const WEEKDAYS: [&str; 7] = ["Mon|weekday", "Tue|weekday", "Wed|weekday", "Thu|weekday", "Fri|weekday", "Sat|weekday", "Sun|weekday"];
 
-/// One song heard.
+/// How a play ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ending {
+    /// The song was heard to its end.
+    Done,
+    /// Another song took its place before that.
+    Skip,
+    /// It stopped there: Fourify closed, or the song began again.
+    Stop,
+    /// Not known, as of the plays kept before this was, and of what Spotify told of later.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+impl Ending {
+    fn unknown(&self) -> bool {
+        *self == Ending::Unknown
+    }
+}
+fn zero(n: &u64) -> bool {
+    *n == 0
+}
+fn no(b: &bool) -> bool {
+    !b
+}
+
+/// One song heard. What was not kept from the start may be missing from a line, and a Fourify
+/// that knows less of a play than one that syncs with it leaves the rest out.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Play {
     /// When it began to sound, in milliseconds since 1970 (UTC).
@@ -64,11 +92,71 @@ pub struct Play {
     /// None for what was heard here, or told of here by Connect or Spotify.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub via: String,
-    /// How long the song is, in milliseconds, for Last.fm. Not kept.
-    #[serde(skip)]
+    /// How long the song is, in milliseconds. 0 when that is not known.
+    #[serde(default, skip_serializing_if = "zero")]
     pub length: u64,
+    /// The list, the album or the artist it played from, by its address, and its name then. None
+    /// for a song played alone, and for one of the queue.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from_name: String,
+    /// What put it on when that was not the listener or the list: [`QUEUE`] or [`AUTOPLAY`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "no")]
+    pub shuffle: bool,
+    /// Heard together with others, in a Jam.
+    #[serde(default, skip_serializing_if = "no")]
+    pub jam: bool,
+    #[serde(default, skip_serializing_if = "Ending::unknown")]
+    pub ending: Ending,
 }
+/// The [`Play::source`] of a song of the queue, and of one that played on after the list.
+const QUEUE: &str = "queue";
+const AUTOPLAY: &str = "autoplay";
+
+/// The songs that many albums of an artist each have one of their own of, by the same name.
+const SHARED_NAMES: [&str; 7] = ["intro", "outro", "interlude", "skit", "prelude", "intermission", "epilogue"];
+/// How a song is told apart: by its name and its first artist, as it may have an address on each
+/// album it is on, and one more on YouTube Music.
+pub(crate) fn name_key(title: &str, artist: &str) -> String {
+    format!("{}\u{1f}{}", title.trim().to_lowercase(), artist.trim().to_lowercase())
+}
+
 impl Play {
+    /// The song it is of, the same for each address of the song. A song that cannot be told by
+    /// its name is told by its address.
+    pub(crate) fn song(&self) -> String {
+        let artist = self.artists.first().map_or("", |a| a.name.trim());
+        let title = self.title.trim();
+        let own = title.is_empty() || artist.is_empty() || self.uri.starts_with("spotify:episode:");
+        if own || SHARED_NAMES.iter().any(|n| title.eq_ignore_ascii_case(n)) { self.uri.clone() } else { name_key(title, artist) }
+    }
+    fn has_album(&self) -> bool {
+        self.album.as_ref().is_some_and(|a| !a.name.is_empty())
+    }
+    /// Whether Spotify can tell something of its song that is not kept with it.
+    fn lacks(&self) -> bool {
+        self.uri.starts_with("spotify:track:") && (!self.has_album() || self.length == 0)
+    }
+    /// Adds what is `known` of its song and is not kept with it. Returns whether there was any.
+    fn fill(&mut self, known: &Known) -> bool {
+        let mut filled = false;
+        if !self.has_album() && known.album.is_some() {
+            self.album.clone_from(&known.album);
+            filled = true
+        }
+        if self.length == 0 && known.length > 0 {
+            self.length = known.length;
+            filled = true
+        }
+        if self.art.is_empty() && !known.art.is_empty() {
+            self.art.clone_from(&known.art);
+            filled = true
+        }
+        filled
+    }
     /// When it began, on the clock of this computer.
     pub(crate) fn local(&self) -> i64 {
         self.at as i64 + i64::from(self.tz) * 60_000
@@ -155,12 +243,12 @@ fn parse_time(s: &str) -> Option<u64> {
 /// before it ended.
 fn recent_plays(v: &serde_json::Value, after: u64, tz: i32) -> Vec<Play> {
     let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
-    let mut items: Vec<(u64, &serde_json::Value)> =
-        v["items"].as_array().into_iter().flatten().filter_map(|i| Some((parse_time(i["played_at"].as_str()?)?, &i["track"]))).collect();
+    let mut items: Vec<(u64, &serde_json::Value)> = v["items"].as_array().into_iter().flatten().filter_map(|i| Some((parse_time(i["played_at"].as_str()?)?, i))).collect();
     items.sort_by_key(|(end, _)| *end);
     let mut before = 0;
     let mut out = Vec::new();
-    for (end, t) in items {
+    for (end, i) in items {
+        let t = &i["track"];
         let length = t["duration_ms"].as_u64().unwrap_or(0);
         let at = end.saturating_sub(length).max(before).min(end);
         before = end;
@@ -173,7 +261,8 @@ fn recent_plays(v: &serde_json::Value, after: u64, tz: i32) -> Vec<Play> {
         let images = t["album"]["images"].as_array().into_iter().flatten();
         let sources = images.map(|i| ImageSource { url: text(&i["url"]), width: i["width"].as_u64().map(|w| w as u32), height: i["height"].as_u64().map(|h| h as u32) });
         let art = web_cover(&ImageSet { sources: sources.filter(|s| !s.url.is_empty()).collect() });
-        out.push(Play { at, ms: end - at, tz, uri, title: text(&t["name"]), artists, album, art, device: "Spotify".into(), via: String::new(), length });
+        let from = clip(i["context"]["uri"].as_str().unwrap_or_default(), 300);
+        out.push(Play { at, ms: end - at, tz, uri, title: text(&t["name"]), artists, album, art, device: "Spotify".into(), length, from, ..Default::default() });
     }
     out
 }
@@ -243,9 +332,9 @@ fn turns(p: &Play, length: u64) -> Option<Vec<Play>> {
         return None;
     }
     let (n, left) = (p.ms / length, p.ms % length);
-    let mut out: Vec<Play> = (0..n).map(|k| Play { at: p.at + k * length, ms: length, ..p.clone() }).collect();
+    let mut out: Vec<Play> = (0..n).map(|k| Play { at: p.at + k * length, ms: length, length, ..p.clone() }).collect();
     if counts(left, length) {
-        out.push(Play { at: p.at + n * length, ms: left, ..p.clone() })
+        out.push(Play { at: p.at + n * length, ms: left, length, ..p.clone() })
     } else if let Some(last) = out.last_mut() {
         last.ms += left
     }
@@ -298,22 +387,152 @@ pub fn split_long_plays(dir: &Path, lengths: &HashMap<String, u64>) -> std::io::
             }
         }
         for (f, (lines, changed)) in &months {
-            if !changed {
-                continue;
+            if *changed {
+                replace(f, lines, Some("jsonl.bak"))?
             }
-            let bak = f.with_extension("jsonl.bak");
-            if f.exists() && !bak.exists() {
-                fs::copy(f, &bak)?;
-            }
-            let part = f.with_extension("jsonl.part");
-            fs::write(&part, lines.iter().map(|l| format!("{l}\n")).collect::<String>())?;
-            fs::rename(&part, f)?;
         }
         fs::write(dir.join(SPLIT), b"")?;
         KEPT.fetch_add(1, Ordering::Relaxed);
         Ok(split)
     })
 }
+/// Writes the `lines` of a month file anew, whole or not at all. As it was before, it is kept next
+/// to itself with the ending `bak`, unless one with that ending is there already.
+fn replace(f: &Path, lines: &[String], bak: Option<&str>) -> std::io::Result<()> {
+    if let Some(bak) = bak.map(|b| f.with_extension(b)).filter(|b| f.exists() && !b.exists()) {
+        fs::copy(f, &bak)?;
+    }
+    let part = f.with_extension("jsonl.part");
+    fs::write(&part, lines.iter().map(|l| format!("{l}\n")).collect::<String>())?;
+    fs::rename(&part, f)
+}
+
+/// What Spotify tells of a song that a play of it may lack: the songs of the list of an artist
+/// come without the names of their albums.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Known {
+    album: Option<AlbumRef>,
+    art: String,
+    length: u64,
+}
+impl Known {
+    /// Nothing for a song that Spotify could not tell of.
+    pub fn of(t: &Track) -> Option<Self> {
+        let known = Self { album: t.album.clone().filter(|a| !a.name.is_empty()), art: web_cover(&t.art), length: t.duration_ms };
+        (known.album.is_some() || known.length > 0).then_some(known)
+    }
+    /// Adds what `other` knows and this does not.
+    pub fn add(&mut self, other: Self) {
+        if self.album.is_none() {
+            self.album = other.album
+        }
+        if self.art.is_empty() {
+            self.art = other.art
+        }
+        if self.length == 0 {
+            self.length = other.length
+        }
+    }
+}
+
+/// There once the plays of all months were looked at for what they lack. After that, only those of
+/// the last two are, which a Fourify of before on another device may still add to.
+const FILLED: &str = "fill-v1.done";
+
+/// The plays kept without the album or the length of their song.
+#[derive(Debug, Default)]
+pub struct Lacking {
+    /// Their songs, by what other plays of them tell.
+    pub known: HashMap<String, Known>,
+    /// The songs that no play tells all of, those heard most often first.
+    pub ask: Vec<String>,
+    /// There are more songs than Spotify is asked for at once.
+    pub more: bool,
+}
+
+fn months_to_fill(dir: &Path) -> Vec<PathBuf> {
+    let mut files = month_files(dir);
+    if dir.join(FILLED).exists() {
+        files.drain(..files.len().saturating_sub(2));
+    }
+    files
+}
+/// The plays that lack something. None when there are none.
+pub fn lacking(dir: &Path) -> Option<Lacking> {
+    let mut known: HashMap<String, Known> = HashMap::new();
+    let mut wanted: HashMap<String, u32> = HashMap::new();
+    for f in months_to_fill(dir) {
+        let Ok(text) = fs::read_to_string(&f) else { continue };
+        for p in text.lines().filter_map(|l| serde_json::from_str::<Play>(l).ok()).filter(|p| p.uri.starts_with("spotify:track:")) {
+            if p.lacks() {
+                *wanted.entry(p.uri.clone()).or_default() += 1
+            }
+            let told = Known { album: p.album.filter(|a| !a.name.is_empty()), art: p.art, length: p.length };
+            known.entry(p.uri).or_default().add(told)
+        }
+    }
+    if wanted.is_empty() {
+        return None;
+    }
+    known.retain(|uri, _| wanted.contains_key(uri));
+    let mut ask: Vec<(String, u32)> = wanted.into_iter().filter(|(uri, _)| known.get(uri).is_none_or(|k| k.album.is_none() || k.length == 0)).collect();
+    ask.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let more = ask.len() > LONG_SONGS;
+    ask.truncate(LONG_SONGS);
+    Some(Lacking { known, ask: ask.into_iter().map(|(uri, _)| uri).collect(), more })
+}
+
+/// Adds what is `known` of their songs to the plays that lack it, and leaves all else as it is.
+/// `all` tells that no song is left to ask of, after which the older months are not looked at
+/// again. The first time, a month file is kept as it was as `.fill.bak`. Returns how many plays
+/// were filled.
+pub fn fill(dir: &Path, known: &HashMap<String, Known>, all: bool) -> std::io::Result<usize> {
+    history::rewrite(|| {
+        let first = !dir.join(FILLED).exists();
+        let mut filled = 0;
+        for f in months_to_fill(dir) {
+            let mut changed = false;
+            let fill = |line: &str| {
+                let mut p = serde_json::from_str::<Play>(line).ok().filter(Play::lacks)?;
+                p.fill(known.get(&p.uri)?).then(|| serde_json::to_string(&p).ok()).flatten()
+            };
+            let mut lines = Vec::new();
+            for line in fs::read_to_string(&f)?.lines() {
+                match fill(line) {
+                    Some(line) => {
+                        lines.push(line);
+                        (filled, changed) = (filled + 1, true)
+                    }
+                    None => lines.push(line.to_owned()),
+                }
+            }
+            if changed {
+                replace(&f, &lines, first.then_some("jsonl.fill.bak"))?
+            }
+        }
+        if all {
+            fs::write(dir.join(FILLED), b"")?
+        }
+        if filled > 0 {
+            KEPT.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(filled)
+    })
+}
+
+/// The first `most` letters of `s`.
+fn clip(s: &str, most: usize) -> String {
+    s.chars().take(most).collect()
+}
+
+/// How long a song without an album is heard before Spotify is asked for it, so that it is not for
+/// one that is skipped at once.
+const ASK: u64 = 5_000;
+/// A song left this near to its end was heard to it: the player is looked at every second, and
+/// what another device plays is told of a little late.
+const NEAR: u64 = 10_000;
+/// The shortest time heard that a song skipped is kept for.
+const GLANCE: u64 = 1_000;
 
 struct Current {
     play: Play,
@@ -321,8 +540,12 @@ struct Current {
     /// Grows when a song ends, and when one on repeat begins again in place.
     finished: u64,
     length: u64,
+    /// Where in the song it was at the last look.
+    position: u64,
     last: Instant,
     playing: bool,
+    /// Spotify was asked for the album.
+    asked: bool,
 }
 impl Current {
     fn heard(&mut self, now: Instant) {
@@ -332,9 +555,20 @@ impl Current {
         }
         self.last = now
     }
-    fn counted(mut self) -> Option<Play> {
-        self.play.length = self.length;
-        counts(self.play.ms, self.length).then_some(self.play)
+    /// The play as it is kept.
+    fn told(&self) -> Play {
+        Play { length: if self.length > 0 { self.length } else { self.play.length }, ..self.play.clone() }
+    }
+    /// How it ended, by what the player does after it.
+    fn ending(&self, s: &PlayerState) -> Ending {
+        let near = self.length > 0 && self.position + NEAR.min(self.length / 5) >= self.length;
+        if near || s.finished_serial != self.finished {
+            Ending::Done
+        } else if s.now_playing.as_ref().is_some_and(|t| t.uri != self.play.uri) {
+            Ending::Skip
+        } else {
+            Ending::Stop
+        }
     }
 }
 
@@ -343,10 +577,14 @@ pub struct Tracker {
     current: Option<Current>,
     /// The device a play that begins is heard on, when it is not this computer.
     device: String,
+    /// Others hear it too, in a Jam.
+    jam: bool,
+    /// The song that was just skipped before it counted.
+    skipped: Option<Play>,
 }
 impl Tracker {
     pub const fn new() -> Self {
-        Self { current: None, device: String::new() }
+        Self { current: None, device: String::new(), jam: false, skipped: None }
     }
     /// What the player does at `now`, which is `wall` on the clock. Returns the play that has just
     /// ended, when it counts.
@@ -364,11 +602,25 @@ impl Tracker {
                 }
                 c.playing = playing;
                 c.length = c.length.max(s.duration_ms);
+                if playing {
+                    c.position = s.position_ms;
+                    c.play.jam |= self.jam
+                }
                 return None;
             }
         }
-        let ended = self.current.take().and_then(Current::counted);
+        let ended = self.current.take().and_then(|c| {
+            let p = Play { ending: c.ending(s), ..c.told() };
+            if counts(p.ms, p.length) {
+                return Some(p);
+            }
+            if p.ending == Ending::Skip && p.ms >= GLANCE {
+                self.skipped = Some(p)
+            }
+            None
+        });
         if let Some(t) = track {
+            let (from, from_name, source) = origin(s, t);
             self.current = Some(Current {
                 play: Play {
                     at: wall,
@@ -380,14 +632,20 @@ impl Tracker {
                     album: t.album.clone(),
                     art: web_cover(&t.art),
                     device: self.device.clone(),
-                    via: String::new(),
-                    length: 0,
+                    from,
+                    from_name,
+                    source,
+                    shuffle: s.shuffle,
+                    jam: self.jam,
+                    ..Default::default()
                 },
                 generation: s.playback_generation,
                 finished: s.finished_serial,
                 length: s.duration_ms.max(t.duration_ms),
+                position: s.position_ms,
                 last: now,
                 playing,
+                asked: false,
             })
         }
         ended
@@ -396,13 +654,50 @@ impl Tracker {
     pub fn finish(&mut self, now: Instant) -> Option<Play> {
         let mut c = self.current.take()?;
         c.heard(now);
-        c.counted()
+        let still = PlayerState { finished_serial: c.finished, ..Default::default() };
+        let p = Play { ending: c.ending(&still), ..c.told() };
+        counts(p.ms, p.length).then_some(p)
     }
     /// The play that goes on, once it counts.
     pub fn going(&self) -> Option<Play> {
         let c = self.current.as_ref()?;
-        counts(c.play.ms, c.length).then(|| c.play.clone())
+        counts(c.play.ms, c.length).then(|| c.told())
     }
+    /// The song that the last look saw skipped, when it was not heard for long enough to count.
+    pub fn skipped(&mut self) -> Option<Play> {
+        self.skipped.take()
+    }
+    /// The song that goes on without its album, once, for Spotify to be asked for it.
+    fn wants(&mut self) -> Option<String> {
+        let c = self.current.as_mut().filter(|c| !c.asked && c.play.ms >= ASK)?;
+        if c.play.has_album() || !c.play.uri.starts_with("spotify:track:") {
+            return None;
+        }
+        c.asked = true;
+        Some(c.play.uri.clone())
+    }
+    /// What is `known` of the song `uri`, for the play of it that goes on.
+    fn tell(&mut self, uri: &str, known: &Known) {
+        if let Some(c) = self.current.as_mut().filter(|c| c.play.uri == uri) {
+            c.play.fill(known);
+        }
+    }
+}
+
+/// The list the song `t` plays from, by its address and its name, and what put it on when that
+/// was not the list.
+fn origin(s: &PlayerState, t: &Track) -> (String, String, String) {
+    let source = match s.source {
+        // The list behind the queue has nothing to do with it.
+        SongSource::Queue => return (String::new(), String::new(), QUEUE.into()),
+        SongSource::Autoplay => AUTOPLAY,
+        SongSource::Context => "",
+    };
+    // A song played alone is its own list.
+    if s.context_uri.is_empty() && s.context_label == t.title || s.context_uri == t.uri {
+        return (String::new(), String::new(), source.into());
+    }
+    (clip(&s.context_uri, 300), clip(&s.context_label, 200), source.into())
 }
 
 /// How often the play that goes on is kept aside, for a Fourify that does not get to close: one
@@ -478,6 +773,18 @@ static KEPT: AtomicU64 = AtomicU64::new(0);
 /// The one [`watch`] that looks at the player.
 static WATCHER: AtomicU64 = AtomicU64::new(0);
 
+/// Others hear what plays here, or this computer plays along with them.
+static JAM: AtomicBool = AtomicBool::new(false);
+pub fn set_jam(on: bool) {
+    JAM.store(on, Ordering::Relaxed)
+}
+
+/// What Spotify told of the song `uri`, which [`watch`] asked for.
+pub fn tell(uri: &str, known: &Known) {
+    tracker().tell(uri, known);
+    elsewhere().tell(uri, known)
+}
+
 fn tracker() -> std::sync::MutexGuard<'static, Tracker> {
     NOW.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -506,6 +813,7 @@ fn heard_elsewhere(c: &connect::ConnectState, wall: u64) -> Option<(PlayerState,
         // end of its song.
         let at = p.position_ms + (wall as i64 - p.timestamp_ms).max(0);
         let gone = length > 0 && at >= length as i64 + 30_000;
+        s.position_ms = p.position_at(wall);
         s.playing = p.is_active_playing() && !p.is_buffering && !gone;
         s.duration_ms = track.duration_ms.max(length);
         // Each time a song begins, on repeat too, it has a new playback.
@@ -513,6 +821,15 @@ fn heard_elsewhere(c: &connect::ConnectState, wall: u64) -> Option<(PlayerState,
         std::hash::Hash::hash(&p.playback_id, &mut h);
         s.playback_generation = std::hash::Hasher::finish(&h);
         s.now_playing = Some(track);
+        s.context_uri.clone_from(&p.context_uri);
+        let name = ["context_description", "context_title"].iter().find_map(|k| p.context_metadata.get(*k).filter(|n| !n.is_empty()));
+        s.context_label = name.cloned().unwrap_or_default();
+        s.shuffle = p.shuffle;
+        s.source = match t.provider.as_str() {
+            "queue" => SongSource::Queue,
+            "autoplay" => SongSource::Autoplay,
+            _ => SongSource::Context,
+        }
     }
     let device = cluster.active().map(|d| d.name.clone()).unwrap_or_default();
     Some((s, device))
@@ -532,8 +849,9 @@ pub(crate) fn folder() -> PathBuf {
 /// as it once stopped Connect.
 ///
 /// With `connect`, what the other devices of the listener play while Fourify runs is counted too:
-/// a phone, a speaker or another computer.
-pub fn watch(player: Player, connect: Option<tokio::sync::watch::Receiver<connect::ConnectState>>) {
+/// a phone, a speaker or another computer. A song that plays without its album goes to `ask`, and
+/// what Spotify says of it comes back by [`tell`].
+pub fn watch(player: Player, connect: Option<tokio::sync::watch::Receiver<connect::ConnectState>>, ask: tokio::sync::mpsc::UnboundedSender<String>) {
     static RECOVERED: AtomicBool = AtomicBool::new(false);
     let me = WATCHER.fetch_add(1, Ordering::Relaxed) + 1;
     let _ = std::thread::Builder::new().name("Stats".into()).spawn(move || {
@@ -547,11 +865,18 @@ pub fn watch(player: Player, connect: Option<tokio::sync::watch::Receiver<connec
             std::thread::sleep(Duration::from_secs(1));
             let s = player.snapshot();
             let (now, wall) = (Instant::now(), session::now_ms());
-            let (ended, going) = {
+            let (ended, skipped, going, wanted) = {
                 let mut t = tracker();
+                t.jam = JAM.load(Ordering::Relaxed);
                 let ended = t.observe(&s, now, wall, utc_offset);
-                (ended, t.going())
+                (ended, t.skipped(), t.going(), t.wants())
             };
+            if let Some(uri) = wanted {
+                let _ = ask.send(uri);
+            }
+            if let Some(p) = skipped {
+                let _ = keep_skip(&dir, &p);
+            }
             if let Some(p) = ended {
                 crate::lastfm::played(&p);
                 history::record(&dir, &p);
@@ -562,11 +887,17 @@ pub fn watch(player: Player, connect: Option<tokio::sync::watch::Receiver<connec
             // Another device tells Last.fm of its own songs.
             let other = connect.as_ref().and_then(|c| heard_elsewhere(&c.borrow(), wall));
             if let Some((s, device)) = other {
-                let ended = {
+                let (ended, skipped, wanted) = {
                     let mut t = elsewhere();
                     t.device = device;
-                    t.observe(&s, now, wall, utc_offset)
+                    (t.observe(&s, now, wall, utc_offset), t.skipped(), t.wants())
                 };
+                if let Some(uri) = wanted {
+                    let _ = ask.send(uri);
+                }
+                if let Some(p) = skipped {
+                    let _ = keep_skip(&dir, &p);
+                }
                 if let Some(p) = ended {
                     history::record(&dir, &p);
                     crate::sync::soon()
@@ -594,16 +925,25 @@ fn month_file(dir: &Path, y: i64, m: i64) -> PathBuf {
     dir.join(format!("{y:04}-{m:02}.jsonl"))
 }
 
-/// Adds a play to the file of its month.
-pub fn keep(dir: &Path, p: &Play) -> std::io::Result<()> {
-    let (y, m, _) = model::civil_from_days(p.day());
+fn append(dir: &Path, file: &Path, p: &Play) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     let mut line = serde_json::to_vec(p)?;
     line.push(b'\n');
     // In one write, so that no other line gets into the middle of it.
-    fs::OpenOptions::new().create(true).append(true).open(month_file(dir, y, m))?.write_all(&line)?;
+    fs::OpenOptions::new().create(true).append(true).open(file)?.write_all(&line)
+}
+/// Adds a play to the file of its month.
+pub fn keep(dir: &Path, p: &Play) -> std::io::Result<()> {
+    let (y, m, _) = model::civil_from_days(p.day());
+    append(dir, &month_file(dir, y, m), p)?;
     KEPT.fetch_add(1, Ordering::Relaxed);
     Ok(())
+}
+/// Adds a song that was skipped before it counted to the skips of its month. They are no plays:
+/// they are in a file of their own that no sum is made of, and stay on this device.
+fn keep_skip(dir: &Path, p: &Play) -> std::io::Result<()> {
+    let (y, m, _) = model::civil_from_days(p.day());
+    append(dir, &dir.join(format!("skips-{y:04}-{m:02}.jsonl")), p)
 }
 
 /// The plays of the days from `from` up to `to`. A line that is broken is left out.
@@ -789,6 +1129,12 @@ fn bar_at(span: Span, from: i64, t: i64) -> (usize, i64) {
     }
 }
 
+/// Whether the address `new` of a song is one to open it by rather than `old`, heard before it: the
+/// newest one, but one of Spotify before one of YouTube Music, which a phone cannot play.
+pub(crate) fn better(new: &str, old: &str) -> bool {
+    new.starts_with("spotify:") || !old.starts_with("spotify:")
+}
+
 /// The summary of the `plays` of a span alone.
 #[cfg(test)]
 pub fn summarize(span: Span, from: i64, to: i64, plays: &[Play], before: u64) -> Summary {
@@ -804,7 +1150,7 @@ fn summary_of(span: Span, from: i64, to: i64, plays: &[Play], spill: &[Play], be
         Span::Week | Span::Month => (to - from).max(0) as usize,
     };
     let mut bars = vec![0; n];
-    let mut songs: HashMap<&str, Ranked> = HashMap::new();
+    let mut songs: HashMap<String, Ranked> = HashMap::new();
     let mut artists: HashMap<String, Ranked> = HashMap::new();
     let mut albums: HashMap<String, Ranked> = HashMap::new();
     let mut ms = 0;
@@ -832,6 +1178,11 @@ fn summary_of(span: Span, from: i64, to: i64, plays: &[Play], spill: &[Play], be
     } else {
         Vec::new()
     };
+    // The song of each address, by the name it was last heard under.
+    let mut names: HashMap<&str, String> = HashMap::new();
+    for p in order.iter().rev() {
+        names.entry(p.uri.as_str()).or_insert_with(|| p.song());
+    }
     for p in order {
         ms += p.ms;
         if let Some(album) = p.album.as_ref().filter(|a| !a.name.is_empty()) {
@@ -848,8 +1199,13 @@ fn summary_of(span: Span, from: i64, to: i64, plays: &[Play], spill: &[Play], be
             r.plays += 1;
             r.ms += p.ms;
         }
-        let song = songs.entry(p.uri.as_str()).or_default();
-        song.uri.clone_from(&p.uri);
+        let song = match names.get(p.uri.as_str()).and_then(|name| songs.get_mut(name)) {
+            Some(song) => song,
+            None => songs.entry(names.get(p.uri.as_str()).cloned().unwrap_or_default()).or_default(),
+        };
+        if better(&p.uri, &song.uri) {
+            song.uri.clone_from(&p.uri)
+        }
         song.name.clone_from(&p.title);
         song.detail = p.artists.iter().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ");
         if !p.art.is_empty() {
@@ -1469,8 +1825,13 @@ mod tests {
         assert_eq!(ended.len(), 1);
         assert_eq!((ended[0].uri.as_str(), ended[0].ms, ended[0].tz, ended[0].at), ("spotify:track:a", 41_000, 180, 1_000_000));
         assert_eq!(ended[0].artists[0].name, "Ada");
+        assert_eq!((ended[0].length, ended[0].ending), (200_000, Ending::Skip));
+        assert_eq!(t.skipped(), None, "a counted");
         let c = song("spotify:track:c", 200_000, 3, true);
         assert!(listen(&mut t, &c, start, 51, 1).is_empty(), "b was skipped");
+        let b = t.skipped().expect("b was skipped");
+        assert_eq!((b.uri.as_str(), b.ms, b.length, b.ending), ("spotify:track:b", 10_000, 200_000, Ending::Skip));
+        assert_eq!(t.skipped(), None, "once");
         // The same song again is another play.
         let again = song("spotify:track:c", 200_000, 4, true);
         assert_eq!(listen(&mut t, &c, start, 52, 35).len(), 0);
@@ -1492,6 +1853,216 @@ mod tests {
         let second = listen(&mut t, &on, start, 120, 1);
         assert_eq!(second.len(), 1);
         assert_eq!((second[0].ms, second[0].at), (60_000, 1_000_000 + 60_000), "it began when it began again");
+    }
+
+    /// How a play of a song of 200 seconds ended that was heard for 100 seconds up to `position`,
+    /// when `next` is what the player does then.
+    fn ended_as(position: u64, next: PlayerState) -> Ending {
+        let start = Instant::now();
+        let mut t = Tracker::new();
+        let a = PlayerState { position_ms: position, ..song("spotify:track:a", 200_000, 1, true) };
+        listen(&mut t, &a, start, 0, 100);
+        t.observe(&next, start + Duration::from_secs(100), 0, || 0).expect("a play").ending
+    }
+
+    #[test]
+    fn a_play_knows_how_it_ended() {
+        let next = || song("spotify:track:b", 200_000, 2, true);
+        assert_eq!(ended_as(120_000, next()), Ending::Skip);
+        assert_eq!(ended_as(192_000, next()), Ending::Done, "the last seconds of it are its end");
+        // The player tells of an end by itself, as when one song is mixed into the next early.
+        assert_eq!(ended_as(150_000, PlayerState { finished_serial: 1, ..next() }), Ending::Done);
+        assert_eq!(ended_as(120_000, PlayerState::default()), Ending::Stop, "nothing plays");
+        assert_eq!(ended_as(120_000, song("spotify:track:a", 200_000, 2, true)), Ending::Stop, "from its start again");
+        // The words of the DJ in its place.
+        let mut dj = next();
+        dj.now_playing.as_mut().unwrap().narration = Some(rustify_core::dj::Clip::from_mp3(Vec::new(), "Up next".into()));
+        assert_eq!(ended_as(120_000, dj), Ending::Skip);
+        // The last fifth of a short one, not ten seconds of it.
+        let start = Instant::now();
+        let mut t = Tracker::new();
+        listen(&mut t, &PlayerState { position_ms: 12_000, ..song("spotify:track:s", 20_000, 1, true) }, start, 0, 12);
+        assert_eq!(t.observe(&next(), start + Duration::from_secs(12), 0, || 0).unwrap().ending, Ending::Skip);
+        // Fourify closes.
+        let mut t = Tracker::new();
+        listen(&mut t, &PlayerState { position_ms: 50_000, ..song("spotify:track:a", 200_000, 1, true) }, start, 0, 50);
+        let p = t.finish(start + Duration::from_secs(50)).unwrap();
+        assert_eq!((p.ending, p.length), (Ending::Stop, 200_000));
+        assert!(t.skipped().is_none());
+        // One that only began is no skip of a song heard.
+        let mut t = Tracker::new();
+        listen(&mut t, &song("spotify:track:a", 200_000, 1, true), start, 0, 1);
+        t.observe(&next(), start + Duration::from_millis(500), 0, || 0);
+        assert!(t.skipped().is_none());
+    }
+
+    #[test]
+    fn a_play_knows_where_it_was_played_from() {
+        let from = |s: &PlayerState, jam: bool| {
+            let start = Instant::now();
+            let mut t = Tracker::new();
+            t.jam = jam;
+            listen(&mut t, s, start, 0, 60);
+            let p = t.going().expect("it counts");
+            (p.from, p.from_name, p.source, p.shuffle, p.jam)
+        };
+        let list = |uri: &str, name: &str| PlayerState { context_uri: uri.into(), context_label: name.into(), ..song("spotify:track:a", 200_000, 1, true) };
+        let told = |uri: &str, name: &str, source: &str, shuffle, jam| (uri.to_string(), name.to_string(), source.to_string(), shuffle, jam);
+        let mut s = list("spotify:playlist:p", "Road trip");
+        assert_eq!(from(&s, false), told("spotify:playlist:p", "Road trip", "", false, false));
+        s.shuffle = true;
+        assert_eq!(from(&s, true), told("spotify:playlist:p", "Road trip", "", true, true));
+        s.source = SongSource::Autoplay;
+        assert_eq!(from(&s, false), told("spotify:playlist:p", "Road trip", AUTOPLAY, true, false));
+        s.source = SongSource::Queue;
+        assert_eq!(from(&s, false), told("", "", QUEUE, true, false), "not from the list behind the queue");
+        assert_eq!(from(&list("", "Title of spotify:track:a"), false), told("", "", "", false, false), "a song alone");
+        assert_eq!(from(&list("spotify:track:a", "Jam"), true), told("", "", "", false, true));
+        assert_eq!(from(&list("", "Search results"), false).1, "Search results");
+        // One who joins in the middle of a song hears the rest of it together.
+        let start = Instant::now();
+        let mut t = Tracker::new();
+        let s = list("spotify:playlist:p", "Road trip");
+        listen(&mut t, &s, start, 0, 40);
+        t.jam = true;
+        listen(&mut t, &s, start, 40, 2);
+        assert!(t.going().unwrap().jam);
+    }
+
+    #[test]
+    fn a_song_without_its_album_is_asked_for_once() {
+        let start = Instant::now();
+        let mut t = Tracker::new();
+        let a = song("spotify:track:a", 200_000, 1, true);
+        listen(&mut t, &a, start, 0, 5);
+        assert_eq!(t.wants(), None, "it may be skipped at once");
+        listen(&mut t, &a, start, 5, 2);
+        assert_eq!(t.wants().as_deref(), Some("spotify:track:a"));
+        assert_eq!(t.wants(), None);
+        let album = AlbumRef { uri: "spotify:album:x".into(), name: "X".into() };
+        let known = Known::of(&Track { album: Some(album.clone()), duration_ms: 199_000, ..Default::default() }).unwrap();
+        t.tell("spotify:track:b", &known);
+        listen(&mut t, &a, start, 7, 40);
+        assert_eq!(t.going().unwrap().album, None, "told of another song");
+        t.tell("spotify:track:a", &known);
+        let p = t.finish(start + Duration::from_secs(47)).unwrap();
+        assert_eq!((p.album, p.length), (Some(album.clone()), 200_000));
+        // With its album, or of YouTube Music, there is nothing to ask.
+        for (uri, album) in [("spotify:track:a", Some(album)), ("ytm:dQw4w9WgXcQ", None)] {
+            let mut s = song(uri, 200_000, 2, true);
+            s.now_playing.as_mut().unwrap().album = album;
+            let mut t = Tracker::new();
+            listen(&mut t, &s, start, 0, 30);
+            assert_eq!(t.wants(), None);
+        }
+        assert_eq!(Known::of(&Track { title: "Unavailable track".into(), ..Default::default() }), None);
+    }
+
+    #[test]
+    fn plays_of_other_versions_read() {
+        let old = r#"{"at":1000000,"ms":60000,"tz":180,"uri":"spotify:track:a","title":"A","artists":[{"uri":"spotify:artist:a","name":"Ada"}]}"#;
+        let p: Play = serde_json::from_str(old).unwrap();
+        assert_eq!((p.length, p.ending, p.from.as_str(), p.shuffle, p.jam), (0, Ending::Unknown, "", false, false));
+        assert_eq!(serde_json::to_string(&p).unwrap(), old, "and is written as it was");
+        // One that tells more, in words not known here.
+        let newer = old.replace("\"ms\":60000", r#""ms":60000,"length":200000,"ending":"rewound","mood":"blue""#);
+        let p: Play = serde_json::from_str(&newer).unwrap();
+        assert_eq!((p.length, p.ending), (200_000, Ending::Unknown));
+        let full = Play { ending: Ending::Skip, from: "spotify:playlist:p".into(), from_name: "Road trip".into(), source: AUTOPLAY.into(), shuffle: true, jam: true, ..p };
+        let line = serde_json::to_string(&full).unwrap();
+        assert!(line.contains(r#""ending":"skip""#));
+        assert_eq!(serde_json::from_str::<Play>(&line).unwrap(), full);
+    }
+
+    #[test]
+    fn songs_skipped_are_kept_apart_from_the_plays() {
+        let dir = std::env::temp_dir().join(format!("fourify-stats-{}", uuid::Uuid::new_v4()));
+        let day = model::days_from_civil(2026, 12, 30);
+        let heard = play("spotify:track:a", &["Ada"], day, 10, 60_000);
+        let skipped = Play { ending: Ending::Skip, ..play("spotify:track:b", &["Bo"], day, 11, 9_000) };
+        keep(&dir, &heard).unwrap();
+        keep_skip(&dir, &skipped).unwrap();
+        keep_skip(&dir, &skipped).unwrap();
+        assert_eq!(plays(&dir, day - 1, day + 2), [heard.clone()]);
+        assert_eq!(history::History::scan(&dir).days.values().map(|d| d.plays).sum::<u32>(), 1);
+        assert_eq!(month_files(&dir), [dir.join("2026-12.jsonl")]);
+        let kept = fs::read_to_string(dir.join("skips-2026-12.jsonl")).unwrap();
+        assert_eq!(kept.lines().map(|l| serde_json::from_str::<Play>(l).unwrap()).collect::<Vec<_>>(), [skipped.clone(), skipped]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plays_get_the_album_and_the_length_they_lack() {
+        let dir = std::env::temp_dir().join(format!("fourify-stats-{}", uuid::Uuid::new_v4()));
+        let (november, december) = (model::days_from_civil(2026, 11, 30), model::days_from_civil(2026, 12, 2));
+        let album = |n: &str| Some(AlbumRef { uri: format!("spotify:album:{n}"), name: n.to_uppercase() });
+        assert!(lacking(&dir).is_none(), "nothing was heard");
+        // `a` has its album in one play and none in another, `b` in none, and `c` is gone.
+        let whole = Play { album: album("x"), length: 200_000, ..play("spotify:track:a", &["Ada"], november, 9, 60_000) };
+        let bare = play("spotify:track:a", &["Ada"], november, 10, 60_000);
+        let nameless = Play { album: Some(AlbumRef { uri: "spotify:album:y".into(), name: String::new() }), length: 180_000, ..play("spotify:track:b", &["Bo"], december, 11, 60_000) };
+        let gone = play("spotify:track:c", &["Cy"], december, 12, 60_000);
+        let video = play("ytm:dQw4w9WgXcQ", &["Dee"], december, 13, 60_000);
+        for p in [&whole, &bare, &nameless, &nameless, &gone, &video] {
+            keep(&dir, p).unwrap()
+        }
+        let file = dir.join("2026-12.jsonl");
+        fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"{broken\n").unwrap();
+        fs::write(dir.join("2026-12.jsonl.bak"), b"older").unwrap();
+        let before = fs::read_to_string(&file).unwrap();
+        let l = lacking(&dir).unwrap();
+        assert_eq!((l.ask.as_slice(), l.more), (["spotify:track:b".to_string(), "spotify:track:c".to_string()].as_slice(), false), "the plays tell of a");
+        let mut known = l.known;
+        let b = Known::of(&Track { album: album("y"), duration_ms: 181_000, ..Default::default() }).unwrap();
+        known.entry("spotify:track:b".into()).or_default().add(b);
+        assert_eq!(fill(&dir, &known, false).unwrap(), 3);
+        let heard = plays(&dir, november, december + 1);
+        assert_eq!(heard[0], whole);
+        assert_eq!(heard[1], Play { album: album("x"), length: 200_000, ..bare });
+        assert_eq!(heard[2], Play { album: album("y"), ..nameless.clone() }, "the length it had stays");
+        assert_eq!((&heard[4], &heard[5]), (&gone, &video));
+        assert!(fs::read_to_string(&file).unwrap().contains("{broken"));
+        // As it was before is kept once, apart from what was kept before that.
+        assert_eq!(fs::read_to_string(dir.join("2026-12.jsonl.fill.bak")).unwrap(), before);
+        assert_eq!(fs::read_to_string(dir.join("2026-12.jsonl.bak")).unwrap(), "older");
+        // Nothing more is known: no file is touched.
+        let written = fs::metadata(&file).unwrap().modified().unwrap();
+        assert_eq!(fill(&dir, &known, true).unwrap(), 0);
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), written);
+        // From then on only the last two months are looked at.
+        keep(&dir, &play("spotify:track:d", &["Ada"], november - 40, 10, 60_000)).unwrap();
+        assert_eq!(lacking(&dir).unwrap().ask, ["spotify:track:c"]);
+        keep(&dir, &play("spotify:track:d", &["Ada"], december, 14, 60_000)).unwrap();
+        assert_eq!(lacking(&dir).unwrap().ask, ["spotify:track:c", "spotify:track:d"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_song_of_many_addresses_is_one_song() {
+        let today = model::days_from_civil(2026, 12, 26);
+        let of = |uri: &str, title: &str, artists: &[&str], hour: i64| Play { title: title.into(), ..play(uri, artists, today, hour, 60_000) };
+        let plays = [
+            of("spotify:track:single", "Halo", &["Ada"], 1),
+            of("spotify:track:album", "HALO ", &["ada", "Bo"], 2),
+            of("ytm:halo", "Halo", &["Ada"], 3),
+            of("spotify:track:cover", "Halo", &["Bo"], 4),
+            // Each album has an intro of its own, and a file may have no artist.
+            of("spotify:track:i1", "Intro", &["Ada"], 5),
+            of("spotify:track:i2", "Intro", &["Ada"], 6),
+            of("spotify:local:1", "Track 01", &[], 7),
+            of("spotify:local:2", "Track 01", &[], 8),
+            // A song that got another name is still one.
+            of("spotify:track:n", "Old Name", &["Cy"], 9),
+            of("spotify:track:n", "New Name", &["Cy"], 10),
+        ];
+        let s = summarize(Span::Day, today, today + 1, &plays, 0);
+        assert_eq!(s.songs, 7);
+        let top = &s.top_songs[0];
+        assert_eq!((top.uri.as_str(), top.name.as_str(), top.plays, top.ms), ("spotify:track:album", "Halo", 3, 180_000), "opened on Spotify");
+        assert_eq!((s.top_songs[1].name.as_str(), s.top_songs[1].plays), ("New Name", 2));
+        let mut h = history::History::default();
+        plays.iter().for_each(|p| h.add(p));
+        assert_eq!(h.mine("spotify:artist:Ada", 2026).unwrap().song, Some(("spotify:track:single".into(), "Halo".into(), 2)));
     }
 
     #[test]
@@ -1562,6 +2133,8 @@ mod tests {
         p.track.metadata.insert("artist_name".into(), "Ada".into());
         p.track.artist_uri = "spotify:artist:ada".into();
         (p.duration_ms, p.is_playing, p.playback_id, p.timestamp_ms) = (200_000, true, "one".into(), 1_000_000);
+        (p.playback_speed, p.context_uri, p.shuffle) = (1., "spotify:playlist:p".into(), true);
+        p.context_metadata.insert("context_description".into(), "Road trip".into());
         let mut c = connect::ConnectState { local_id: "me".into(), enabled: true, connected: true, cluster: Some(cluster), ..Default::default() };
         let start = Instant::now();
         let mut t = Tracker::new();
@@ -1586,11 +2159,13 @@ mod tests {
         let one = look(&c, 70).expect("a play");
         assert_eq!((one.uri.as_str(), one.title.as_str(), one.device.as_str()), ("spotify:track:p", "Phone Song", "Pixel"));
         assert_eq!((one.ms, one.at, one.artists[0].name.as_str()), (59_000 + STEP, 1_000_000, "Ada"));
+        assert_eq!((one.from.as_str(), one.from_name.as_str(), one.shuffle, one.length, one.ending), ("spotify:playlist:p", "Road trip", true, 200_000, Ending::Stop));
         // Long past the end of its song with no word from the phone, it is no longer heard.
         assert!((71..400).all(|n| look(&c, n).is_none()));
         next(&mut c, "spotify:ad:x", "three", 400);
         let two = look(&c, 400).expect("a play");
         assert_eq!(two.ms, 230_000, "up to half a minute past its end");
+        assert_eq!(two.ending, Ending::Done);
         // This computer plays, and its own player counts that.
         next(&mut c, "spotify:track:q", "four", 401);
         assert!((401..440).all(|n| look(&c, n).is_none()));
@@ -1621,7 +2196,7 @@ mod tests {
         };
         // The newest first, as Spotify tells them.
         let told = serde_json::json!({ "items": [
-            { "played_at": "2026-12-29T10:10:00.000Z", "track": track("c", 240_000) },
+            { "played_at": "2026-12-29T10:10:00.000Z", "track": track("c", 240_000), "context": { "type": "playlist", "uri": "spotify:playlist:p" } },
             { "played_at": "2026-12-29T10:06:00.000Z", "track": track("b", 200_000) },
             { "played_at": "2026-12-29T09:00:00.000Z", "track": track("a", 180_000) },
             { "played_at": "broken", "track": track("d", 180_000) }
@@ -1635,6 +2210,7 @@ mod tests {
         );
         assert_eq!((plays[0].title.as_str(), plays[0].artists[0].name.as_str(), plays[0].device.as_str(), plays[0].tz), ("A", "Ada", "Spotify", 180));
         assert_eq!(plays[0].album.as_ref().map(|a| a.name.as_str()), Some("X"));
+        assert_eq!((plays[0].from.as_str(), plays[2].from.as_str(), plays[2].length), ("", "spotify:playlist:p", 240_000));
         assert!(plays[0].art.starts_with("https://i.scdn.co/image/"));
         assert_eq!(recent_plays(&told, at(10, 6, 0), 180).len(), 1, "only those after the last asked for");
         // B played on this computer, and was kept then, by a clock a little apart.

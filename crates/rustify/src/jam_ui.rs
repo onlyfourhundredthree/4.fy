@@ -185,6 +185,9 @@ impl Desk {
         if let Some(said) = self.v.jam_notice.take() {
             ctx.toast(Some(Icon::Info), tr(said))
         }
+        // The stats keep of a song that it was heard together.
+        let with = |j: &Jam| if j.is_host() { !j.members.is_empty() } else { j.host.is_some() && !j.follower.alone };
+        stats::set_jam(self.jam.as_ref().is_some_and(with));
         let Some(jam) = self.jam.as_mut() else { return };
         let mut asks = Vec::new();
         let mut steers = Vec::new();
