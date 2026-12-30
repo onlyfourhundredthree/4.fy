@@ -210,6 +210,27 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      # Before the long build, and in words the summary shows: its log is only for those signed in.
+      - name: Open the key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          file="$RUNNER_TEMP/check.keystore"
+          trap 'rm -f "$file"' EXIT
+          if ! printf '%s' "$KEYSTORE" | tr -d ' \r\n' | base64 --decode > "$file" 2> /dev/null || [ ! -s "$file" ]; then
+            echo "::error::ANDROID_KEYSTORE is not a keystore in base64. Put it on the clipboard again with the command in the android job of release.yml, and paste only that into the secret (the password goes into ANDROID_KEYSTORE_PASSWORD)."
+            exit 1
+          fi
+          if ! keytool -list -keystore "$file" -storepass:env PASSWORD > /dev/null 2>&1; then
+            echo "::error::ANDROID_KEYSTORE_PASSWORD does not open the keystore in ANDROID_KEYSTORE: the password or the keystore is another."
+            exit 1
+          fi
+          if ! keytool -list -keystore "$file" -storepass:env PASSWORD -alias fourify > /dev/null 2>&1; then
+            echo "::error::The keystore in ANDROID_KEYSTORE has no key named fourify: make it with -alias fourify."
+            exit 1
+          fi
+          echo "The key opens."
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.14.3
