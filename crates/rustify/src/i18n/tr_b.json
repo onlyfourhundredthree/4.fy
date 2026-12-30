@@ -1154,6 +1154,7 @@
  "Linux computer": "Linux bilgisayar",
  "Its plays come here once Fourify opens on it.": "Bu cihazda Fourify bir kez açılınca dinlemeleri buraya gelir.",
  "Your plays are encrypted before they leave this device, so only your devices can read them. A new device gets the plays of another once Fourify opens there.": "Dinlemeleriniz bu cihazdan çıkmadan şifrelenir; onları yalnızca sizin cihazlarınız okuyabilir. Yeni bir cihaz, diğerinin dinlemelerini o cihazda Fourify bir kez açılınca alır.",
- "Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. Your devices on this account share these stats, encrypted.": "Fourify, Spotify'dan, YouTube Music'ten ve kendi dosyalarınızdan çaldığınız şarkıları en az 30 saniye çaldıktan sonra sayar; diğer cihazlarınızda Spotify'da çalınanları da sayar. Bu hesaptaki cihazlarınız bu istatistikleri şifreli olarak paylaşır."
+ "Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. Your devices on this account share these stats, encrypted.": "Fourify, Spotify'dan, YouTube Music'ten ve kendi dosyalarınızdan çaldığınız şarkıları en az 30 saniye çaldıktan sonra sayar; diğer cihazlarınızda Spotify'da çalınanları da sayar. Bu hesaptaki cihazlarınız bu istatistikleri şifreli olarak paylaşır.",
+ "Spotify didn’t confirm this account to the sync server. Fourify will try again later.": "Spotify bu hesabı eşitleme sunucusuna doğrulamadı. Fourify daha sonra yeniden dener."
 }
 

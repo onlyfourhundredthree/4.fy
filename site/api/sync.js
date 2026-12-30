@@ -287,14 +287,31 @@ function upstash(env) {
   };
 }
 
-/// The id of the Spotify account of `token`. It is asked once, when a device joins, and kept
-/// nowhere.
-async function spotify(token) {
-  const res = await fetch('https://api.spotify.com/v1/me', { headers: { Authorization: `Bearer ${token}` } });
-  if (res.status === 401 || res.status === 403) return null;
-  if (!res.ok) throw new Error(`spotify ${res.status}`);
-  const me = await res.json();
-  return typeof me.id === 'string' && me.id ? me.id : null;
+/// The Liked Songs of the account of a token, as Spotify gives them to its desktop app.
+const LIKED = 'https://spclient.wg.spotify.com/playlist/v2/playlist/37i9dQZF1F5p3rmiWPIYgZ?format=json';
+
+/// The id of the Spotify account of `token`: what the Web API says, or else the owner of its
+/// Liked Songs. The Web API refuses or slows down some tokens of Fourify, as that of the desktop
+/// app of Spotify on a computer; `fetch_current_username` in crates/rustify-core/src/login.rs
+/// asks the same two. It is asked once, when a device joins, and kept nowhere. Null when Spotify
+/// knows no such token.
+async function spotify(token, get = fetch) {
+  const auth = { Authorization: `Bearer ${token}` };
+  const field = async (res, name) => {
+    if (!res.ok) return null;
+    const v = await res.json().catch(() => null);
+    return v && typeof v[name] === 'string' && v[name] ? v[name] : null;
+  };
+  const me = await get('https://api.spotify.com/v1/me', { headers: auth });
+  const id = await field(me, 'id');
+  if (id) return id;
+  const liked = await get(LIKED, { headers: { ...auth, Accept: 'application/json', 'App-Platform': 'Win32' } });
+  const owner = await field(liked, 'ownerUsername');
+  if (owner) return owner;
+  // Refused by both: not a token of Spotify, or no longer one. Anything else may pass.
+  const refused = (status) => [400, 401, 403, 404].includes(status);
+  if (refused(me.status) && refused(liked.status)) return null;
+  throw new Error(`spotify ${me.status} ${liked.status}`);
 }
 
 let live;
@@ -303,4 +320,5 @@ module.exports = (req, res) => {
   return live(req, res);
 };
 module.exports.make = make;
+module.exports.spotify = spotify;
 module.exports.LIMITS = LIMITS;

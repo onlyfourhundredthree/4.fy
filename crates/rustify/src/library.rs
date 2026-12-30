@@ -2590,6 +2590,7 @@ fn sync_settings(ui: &mut Ui, q: &str) {
         match s.phase {
             Phase::Unready => tr("The sync server isn’t set up yet. Fourify will try again later."),
             Phase::Unreachable => tr("Couldn’t reach the sync server. Fourify will try again later."),
+            Phase::Spotify => tr("Spotify didn’t confirm this account to the sync server. Fourify will try again later."),
             Phase::Full => tr("Your account already has 8 devices in sync. Remove one from another device."),
             _ if s.synced > 0 => {
                 synced = tf("Last synced at {time}.", &[("time", &synced_at(s.synced))]);

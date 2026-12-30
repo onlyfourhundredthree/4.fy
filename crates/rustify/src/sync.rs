@@ -247,6 +247,8 @@ pub enum Fail {
     Said(u16, String),
     /// It could not be reached, or what it said does not read.
     Unreachable,
+    /// Spotify gave no token to join with, or did not tell the site whose it is.
+    Spotify,
     /// The files of this device could not be written.
     Disk,
 }
@@ -363,9 +365,10 @@ pub fn cycle(server: &dyn Server, here: &Here, token: &mut dyn FnMut() -> Option
         (Some(k), Some(s)) if st.account == here.account && !st.device.is_empty() && !st.secret.is_empty() => (k, s),
         _ => {
             let (secret, stream) = (random::<32>(), random::<32>());
-            let token = token().ok_or(Fail::Unreachable)?;
+            let token = token().ok_or(Fail::Spotify)?;
             let v = match server.call("join", &token, json!({ "key": B64.encode(public(&secret)), "kind": here.kind })) {
                 Err(Fail::Said(409, _)) => return Ok(Done::Full),
+                Err(Fail::Said(403 | 502, e)) if e == "spotify" => return Err(Fail::Spotify),
                 r => r?,
             };
             let text = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(str::to_owned).ok_or(Fail::Unreachable);
@@ -541,6 +544,8 @@ pub enum Phase {
     /// The site has no storage yet.
     Unready,
     Unreachable,
+    /// Spotify did not tell the site whose this device is: [`Fail::Spotify`].
+    Spotify,
 }
 /// What Settings shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -660,7 +665,10 @@ pub fn start(api: rustify_core::client::ApiClient, account: String) {
                 Ok(Done::Full) => (Phase::Full, Duration::from_secs(3600)),
                 Err(Fail::Said(503, _)) => (Phase::Unready, Duration::from_secs(30 * 60)),
                 // Again a little later each time: 2, 4, 8 and then every 30 minutes.
-                Err(_) => (Phase::Unreachable, Duration::from_secs((120u64 << failed.min(4)).min(30 * 60))),
+                Err(e) => {
+                    let phase = if *e == Fail::Spotify { Phase::Spotify } else { Phase::Unreachable };
+                    (phase, Duration::from_secs((120u64 << failed.min(4)).min(30 * 60)))
+                }
             };
             failed = if done.is_ok() { 0 } else { failed + 1 };
             if done.is_err() {
@@ -1026,6 +1034,19 @@ mod tests {
         assert!(matches!(pc.sync_with(&site, "bob", &[], COMPACT), Ok(Done::Synced { .. })));
         assert_ne!(pc.id(), before, "a device of another account");
         let _ = [&pc.stats, &old.stats].map(|d| fs::remove_dir_all(d.parent().unwrap()));
+    }
+
+    #[test]
+    fn a_device_that_spotify_does_not_vouch_for_says_so_and_keeps_nothing() {
+        let site = Fake::default();
+        let mut pc = Dev::new("spotify", "windows");
+        let here = Here { stats: &pc.stats, file: &pc.file, account: "ada", kind: pc.kind, compact: COMPACT };
+        // The Fake knows no such token, as Spotify said of it.
+        assert_eq!(cycle(&site, &here, &mut || Some("not of spotify".into()), &[], &mut pc.devices), Err(Fail::Spotify));
+        assert_eq!(cycle(&site, &here, &mut || None, &[], &mut pc.devices), Err(Fail::Spotify), "no token");
+        assert!(!pc.file.exists());
+        assert_eq!(pc.sync(&site), Done::Synced { got: 0, sent: 0 });
+        let _ = fs::remove_dir_all(pc.stats.parent().unwrap());
     }
 
     #[test]

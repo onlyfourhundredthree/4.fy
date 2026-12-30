@@ -212,4 +212,31 @@ if (process.argv.includes('--serve')) {
     assert.deepEqual(await run('POST'), [503, { error: 'unset' }]);
     assert.deepEqual(await run('GET'), [200, { ready: false }]);
   });
+
+  test('Spotify tells whose a token is through the Web API, or else through the Liked Songs', async () => {
+    // What Spotify answers, by the address asked.
+    const spotify = (me, liked) => {
+      const asked = [];
+      const get = async (url, { headers }) => {
+        assert.equal(headers.Authorization, 'Bearer t');
+        const [status, body] = url.includes('/v1/me') ? me : liked;
+        asked.push(url.includes('/v1/me') ? 'me' : 'liked');
+        return { ok: status < 300, status, json: async () => body };
+      };
+      return [(token) => require('../site/api/sync.js').spotify(token, get), asked];
+    };
+    let [me, asked] = spotify([200, { id: 'ada' }], [500, {}]);
+    assert.equal(await me('t'), 'ada');
+    assert.deepEqual(asked, ['me']);
+    // The token of the desktop app of Spotify, which the Web API refuses or slows down.
+    for (const status of [403, 429]) {
+      [me, asked] = spotify([status, {}], [200, { ownerUsername: 'ada' }]);
+      assert.equal(await me('t'), 'ada');
+      assert.deepEqual(asked, ['me', 'liked']);
+    }
+    [me] = spotify([401, {}], [401, {}]);
+    assert.equal(await me('t'), null, 'no token of Spotify');
+    [me] = spotify([429, {}], [503, {}]);
+    await assert.rejects(me('t'), /spotify 429 503/, 'Spotify did not answer: the device tries again');
+  });
 }
