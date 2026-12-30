@@ -95,9 +95,22 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
         lo -= e;
         hi += e;
     }
+    // Nothing shows outside the clip, so the GPU need not fill it: the rows of a list cut at its
+    // edges, a shadow under a bar. Half a pixel more keeps the pixels on the clip's edge, which
+    // `clip_coverage` lets through. An empty clip leaves no pixel at all.
+    let lo0 = lo;
+    let hi0 = hi;
+    let cut0 = s.clip.xy - 0.5;
+    let cut1 = s.clip.zw + 0.5;
+    lo = min(max(lo, cut0), cut1);
+    hi = min(max(hi, lo), cut1);
+    var f = c;
+    if (any(lo != lo0) || any(hi != hi0)) {
+        f = (mix(lo, hi, c) - lo0) / max(hi0 - lo0, vec2f(1e-6));
+    }
     var o: VOut;
     o.p = mix(lo, hi, c);
-    o.t = mix(s.uv.xy, s.uv.zw, c);
+    o.t = mix(s.uv.xy, s.uv.zw, f);
     o.pos = to_ndc(o.p);
     o.rect = s.rect;
     o.uv = s.uv;
@@ -146,6 +159,55 @@ fn fs_rich(in: VOut) -> @location(0) vec4f {
     return shade(in, s);
 }
 
+// Fills and text with no mask, which is most of what a window shows, have a pipeline of their
+// own too: one this small keeps more pixels in flight on a phone GPU than `fs` can.
+@fragment
+fn fs_lean(in: VOut) -> @location(0) vec4f {
+    let s = shape_of(in);
+    var c: vec4f;
+    if (s.kind == GLYPH) {
+        c = glyph(s, in.t, in.p);
+    } else {
+        c = fill(s, in.p);
+    }
+    let a = c.a * clip_coverage(s.clip, in.p);
+    return vec4f(c.rgb * a, a);
+}
+
+// The color of a glyph, its alpha times the coverage.
+fn glyph(s: Shape, t: vec2f, p: vec2f) -> vec4f {
+    let cov = textureSampleLevel(glyphs, samp, t, 0.0).r;
+    var color = s.color;
+    if (s.radius.y > 0.0) {
+        let edge = s.radius.x;
+        let amount = smoothstep(edge - s.radius.y, edge + s.radius.y, p.x);
+        color = mix(s.color2, s.color, amount);
+    }
+    return vec4f(color.rgb, color.a * cov);
+}
+
+// How much of a pixel a rounded rectangle, its outline or its shadow covers.
+fn rrect_coverage(s: Shape, p: vec2f) -> f32 {
+    let center = (s.rect.xy + s.rect.zw) * 0.5;
+    let half = (s.rect.zw - s.rect.xy) * 0.5;
+    let d = sd_squircle(p - center, half, s.radius, s.power).x;
+    if (s.stroke > 0.0) {
+        return edge_aa(abs(d + s.stroke * 0.5) - s.stroke * 0.5);
+    } else if (s.soft > 0.0) {
+        return 1.0 / (1.0 + exp(d / (s.soft * 0.42)));
+    }
+    return edge_aa(d);
+}
+
+// The color of a rounded rectangle that is not an image, its alpha times the coverage.
+fn fill(s: Shape, p: vec2f) -> vec4f {
+    let cov = rrect_coverage(s, p);
+    let half = (s.rect.zw - s.rect.xy) * 0.5;
+    let t = clamp(dot((p - s.rect.xy) / max(half * 2.0, vec2f(1.0)), s.uv.xy), 0.0, 1.0);
+    let color = mix(s.color, s.color2, t);
+    return vec4f(color.rgb, color.a * cov);
+}
+
 fn shade(in: VOut, s: Shape) -> vec4f {
     let p = in.p;
     var cov = 1.0;
@@ -158,12 +220,9 @@ fn shade(in: VOut, s: Shape) -> vec4f {
         return t * clip_coverage(s.clip, p) * mask_coverage(s.mask, p);
     }
     if (s.kind == GLYPH) {
-        cov = textureSampleLevel(glyphs, samp, in.t, 0.0).r;
-        if (s.radius.y > 0.0) {
-            let edge = s.radius.x;
-            let amount = smoothstep(edge - s.radius.y, edge + s.radius.y, p.x);
-            color = mix(s.color2, s.color, amount);
-        }
+        let c = glyph(s, in.t, p);
+        color = vec4f(c.rgb, 1.0);
+        cov = c.a;
     } else if (s.kind == SPRITE) {
         let t = textureSampleLevel(sprites, samp, in.t, 0.0);
         color = vec4f(t.rgb / max(t.a, 1e-4), t.a * s.color.a);
@@ -195,34 +254,31 @@ fn shade(in: VOut, s: Shape) -> vec4f {
             at = 0.0;
         }
         color = mix(s.color, s.color2, at);
+    } else if (s.kind != IMAGE) {
+        let c = fill(s, p);
+        color = vec4f(c.rgb, 1.0);
+        cov = c.a;
     } else {
-        let d = sd_squircle(p - center, half, s.radius, s.power).x;
-        if (s.stroke > 0.0) {
-            cov = edge_aa(abs(d + s.stroke * 0.5) - s.stroke * 0.5);
-        } else if (s.soft > 0.0) {
-            cov = 1.0 / (1.0 + exp(d / (s.soft * 0.42)));
+        cov = rrect_coverage(s, p);
+        let texels = abs(s.uv.zw - s.uv.xy) * vec2f(textureDimensions(image));
+        let ratio = texels / max(half * 2.0, vec2f(1.0));
+        let lod = max(log2(max(max(ratio.x, ratio.y), 0.001)), 0.0);
+        var t: vec4f;
+        if (lod <= 0.0) {
+            t = textureSampleLevel(image, samp, in.t, 0.0);
+        } else if (G.quality > 2.5) {
+            // Plain, for a GPU that cannot keep up: one sample of the mipmap closest in size.
+            t = textureSampleLevel(image, samp, in.t, lod);
         } else {
-            cov = edge_aa(d);
+            // The mipmap closest in size is a blurred one. Four samples of a finer one, spread
+            // over the pixel, keep more detail and flicker less while the image moves.
+            let fine = max(lod - 1.25, 0.0);
+            let q = (s.uv.zw - s.uv.xy) / max(half * 2.0, vec2f(1.0)) * 0.2 * min(lod, 1.0);
+            let r = vec2f(q.x, -q.y);
+            t = (textureSampleLevel(image, samp, in.t + q, fine) + textureSampleLevel(image, samp, in.t - q, fine)
+                + textureSampleLevel(image, samp, in.t + r, fine) + textureSampleLevel(image, samp, in.t - r, fine)) * 0.25;
         }
-        if (s.kind == IMAGE) {
-            let texels = abs(s.uv.zw - s.uv.xy) * vec2f(textureDimensions(image));
-            let ratio = texels / max(half * 2.0, vec2f(1.0));
-            let lod = max(log2(max(max(ratio.x, ratio.y), 0.001)), 0.0);
-            var t = textureSampleLevel(image, samp, in.t, 0.0);
-            if (lod > 0.0) {
-                // The mipmap closest in size is a blurred one. Four samples of a finer one, spread
-                // over the pixel, keep more detail and flicker less while the image moves.
-                let fine = max(lod - 1.25, 0.0);
-                let q = (s.uv.zw - s.uv.xy) / max(half * 2.0, vec2f(1.0)) * 0.2 * min(lod, 1.0);
-                let r = vec2f(q.x, -q.y);
-                t = (textureSampleLevel(image, samp, in.t + q, fine) + textureSampleLevel(image, samp, in.t - q, fine)
-                    + textureSampleLevel(image, samp, in.t + r, fine) + textureSampleLevel(image, samp, in.t - r, fine)) * 0.25;
-            }
-            color = vec4f(t.rgb * s.color.rgb, t.a * s.color.a);
-        } else {
-            let t = clamp(dot((p - s.rect.xy) / max(half * 2.0, vec2f(1.0)), s.uv.xy), 0.0, 1.0);
-            color = mix(s.color, s.color2, t);
-        }
+        color = vec4f(t.rgb * s.color.rgb, t.a * s.color.a);
     }
 
     let a = color.a * cov * clip_coverage(s.clip, p) * mask_coverage(s.mask, p);

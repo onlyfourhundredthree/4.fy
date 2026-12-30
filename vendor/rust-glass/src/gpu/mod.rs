@@ -323,6 +323,12 @@ impl Px {
     fn new(a: [f32; 4]) -> Self {
         Self { x0: a[0], y0: a[1], x1: a[2], y1: a[3] }
     }
+    fn array(&self) -> [f32; 4] {
+        [self.x0, self.y0, self.x1, self.y1]
+    }
+    fn contains(&self, o: &Px) -> bool {
+        self.x0 <= o.x0 && self.y0 <= o.y0 && self.x1 >= o.x1 && self.y1 >= o.y1
+    }
     fn union(&self, o: &Px) -> Px {
         Px { x0: self.x0.min(o.x0), y0: self.y0.min(o.y0), x1: self.x1.max(o.x1), y1: self.y1.max(o.y1) }
     }
@@ -481,10 +487,8 @@ fn mask_covers(masks: &[MaskInst], index: u32, r: &Px) -> bool {
         if !(r.x0 >= x0 + f[0] + 1.0 && r.y0 >= y0 + f[1] + 1.0 && r.x1 <= x1 - f[2] - 1.0 && r.y1 <= y1 - f[3] - 1.0) {
             return false;
         }
-        // Clear of the round corners: within the straight part across, or down. `sd_squircle`
-        // takes the radius as at most half the size.
-        let corner = |radius: f32, size: f32| radius.min(size * 0.5).max(0.001) + 1.0;
-        let (rx, ry) = (corner(m.radius[0], x1 - x0), corner(m.radius[1], y1 - y0));
+        // Clear of the round corners: within the straight part across, or down.
+        let (rx, ry) = (corner_reach(m.radius[0], x1 - x0), corner_reach(m.radius[1], y1 - y0));
         let across = r.x0 >= x0 + rx && r.x1 <= x1 - rx;
         let down = r.y0 >= y0 + ry && r.y1 <= y1 - ry;
         if !across && !down {
@@ -493,6 +497,71 @@ fn mask_covers(masks: &[MaskInst], index: u32, r: &Px) -> bool {
         i = m.parent;
     }
     index != 0
+}
+
+/// How far in from the side of a rounded rectangle its corner reaches, and a pixel more.
+/// `sd_squircle` takes the radius as at most half the size.
+fn corner_reach(radius: f32, size: f32) -> f32 {
+    radius.min(size * 0.5).max(0.001) + 1.0
+}
+
+/// Where mask `index` and the masks it is combined with can show anything: their rectangles,
+/// two pixels larger for the soft edge and the corner `sd_squircle` only estimates. Inverted
+/// masks show outside, so they set no bound. `None` without any bound.
+fn mask_bounds(masks: &[MaskInst], index: u32) -> Option<Px> {
+    let mut i = index;
+    let mut out: Option<Px> = None;
+    while i != 0 {
+        let m = masks.get(i as usize - 1)?;
+        if m.invert <= 0.5 {
+            let b = Px::new(m.rect).grow(2.0);
+            out = Some(out.map_or(b, |o| o.intersect(&b)));
+        }
+        i = m.parent;
+    }
+    out
+}
+
+/// The parts of an opaque fill that hide what lies under them fully: a pixel inside its edge,
+/// between its round corners across and down, and inside its clip and the window.
+fn opaque_parts(s: &ShapeInst, screen: &Px) -> Option<[Px; 2]> {
+    let [x0, y0, x1, y1] = s.rect;
+    if !s.opaque_fill() || !(x1 > x0 && y1 > y0) {
+        return None;
+    }
+    let (rx, ry) = (corner_reach(s.radius[0], x1 - x0), corner_reach(s.radius[1], y1 - y0));
+    let clip = Px::new(s.clip).intersect(screen);
+    let across = Px { x0: x0 + 1.0, y0: y0 + ry, x1: x1 - 1.0, y1: y1 - ry };
+    let down = Px { x0: x0 + rx, y0: y0 + 1.0, x1: x1 - rx, y1: y1 - 1.0 };
+    Some([across.intersect(&clip), down.intersect(&clip)])
+}
+
+/// The clip of a shape left out, which then fills no pixel.
+const HIDDEN: [f32; 4] = [0.0, 0.0, -1.0, -1.0];
+
+/// Leaves out the shapes of one pass that an opaque fill drawn after them hides fully, such as
+/// the page under a sheet or the background under a panel: the GPU would fill them for nothing.
+/// Glass reads a pass only once it is done, so what is hidden at its end is hidden for good.
+/// Only large fills count, of which a frame has few.
+fn hide_covered(list: &mut [ShapeInst], screen: Px, cover: &mut Vec<Px>) {
+    const LARGE: f32 = 64.0 * 64.0;
+    const MOST: usize = 32;
+    cover.clear();
+    for s in list.iter_mut().rev() {
+        let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
+        if r.empty() {
+            continue;
+        }
+        if cover.iter().any(|c| c.contains(&r)) {
+            s.clip = HIDDEN;
+            continue;
+        }
+        if cover.len() < MOST
+            && let Some(parts) = opaque_parts(s, &screen)
+        {
+            cover.extend(parts.into_iter().filter(|p| p.area() >= LARGE));
+        }
+    }
 }
 
 /// FNV-1a over 32 bit words.
@@ -695,9 +764,44 @@ impl Damage {
 
 #[derive(Clone, Copy, Debug)]
 enum Item {
-    /// `rich` for shapes drawn by `rich_pipe`.
-    Shapes { start: u32, end: u32, image: ImageId, rich: bool },
+    Shapes { start: u32, end: u32, image: ImageId, pipe: Pipe },
     Glass(u32),
+}
+
+/// The pipeline that draws a range of shapes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pipe {
+    /// `lean_pipe`, for shapes [`ShapeInst::lean`] holds for.
+    Lean,
+    /// `shape_pipe`, which draws every shape but the rich ones.
+    Full,
+    /// `rich_pipe`, for shapes [`ShapeInst::rich`] holds for.
+    Rich,
+}
+
+impl Pipe {
+    fn of(s: &ShapeInst) -> Self {
+        if s.rich() {
+            Pipe::Rich
+        } else if s.lean() {
+            Pipe::Lean
+        } else {
+            Pipe::Full
+        }
+    }
+
+    /// Whether a range drawn by `self` may take a shape that wants `pipe`. The full pipeline
+    /// draws lean shapes too, and takes small ones rather than switching for every glyph after
+    /// an icon or a cover.
+    fn takes(self, pipe: Pipe, r: &Px) -> bool {
+        self == pipe || (self == Pipe::Full && pipe == Pipe::Lean && r.area() < 64.0 * 64.0)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Draws every shape the lean pipeline would with the full one, to compare the two.
+    pub(crate) static NO_LEAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A glass element in a pass.
@@ -814,6 +918,10 @@ pub struct FrameStats {
     pub soft_px: u64,
     /// Of `shaded_px`, those of images.
     pub image_px: u64,
+    /// Of `shaded_px`, those the small pipeline of fills and text with no mask draws.
+    pub lean_px: u64,
+    /// Ranges of shapes drawn, each with one draw call.
+    pub draws: u32,
     /// The quality step the frame was drawn with: `Full`, `Reduced` or `Low`.
     pub quality: Quality,
 }
@@ -920,6 +1028,8 @@ pub struct Renderer {
     shape_pipe: wgpu::RenderPipeline,
     /// Shapes for which [`ShapeInst::rich`] holds: wallpaper waves and video frames.
     rich_pipe: wgpu::RenderPipeline,
+    /// Shapes for which [`ShapeInst::lean`] holds: fills and text with no mask.
+    lean_pipe: wgpu::RenderPipeline,
     glass_pipe: wgpu::RenderPipeline,
     half_pipe: wgpu::RenderPipeline,
     blur_pipe: wgpu::RenderPipeline,
@@ -1132,7 +1242,7 @@ impl Renderer {
         // and the window waits for them. Each is compiled on a thread of its own, the small ones
         // meanwhile here: as long as the slowest, not all of them.
         let quiet = QUIET.with(std::cell::Cell::get);
-        let (shape_pipe, rich_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, fit_pipe, stats_pipe) = std::thread::scope(|s| {
+        let (shape_pipe, rich_pipe, lean_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, fit_pipe, stats_pipe) = std::thread::scope(|s| {
             let pipe = &pipe;
             let (shape_pl, glass_pl, shape_mod, glass_mod) = (&shape_pl, &glass_pl, &shape_mod, &glass_mod);
             let quietly = move || if quiet { lower_priority() };
@@ -1143,6 +1253,10 @@ impl Renderer {
             let rich = s.spawn(move || {
                 quietly();
                 pipe("rich shape", shape_pl, shape_mod, ("vs", "fs_rich"), TriangleStrip, SCENE_FORMAT, Some(premultiplied), &[])
+            });
+            let lean = s.spawn(move || {
+                quietly();
+                pipe("lean shape", shape_pl, shape_mod, ("vs", "fs_lean"), TriangleStrip, SCENE_FORMAT, Some(premultiplied), &[])
             });
             let glass = s.spawn(move || {
                 quietly();
@@ -1166,7 +1280,7 @@ impl Renderer {
             let done = |h: std::thread::ScopedJoinHandle<'_, wgpu::RenderPipeline>| {
                 h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
             };
-            (done(shape), done(rich), done(glass), done(half), blur, present, fit, stats)
+            (done(shape), done(rich), done(lean), done(glass), done(half), blur, present, fit, stats)
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1245,6 +1359,7 @@ impl Renderer {
             queue,
             shape_pipe,
             rich_pipe,
+            lean_pipe,
             glass_pipe,
             half_pipe,
             blur_pipe,
@@ -1729,7 +1844,13 @@ impl Renderer {
             match *cmd {
                 Cmd::Shapes { start, end, image } => {
                     for s in &data.shapes[start as usize..end as usize] {
-                        let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
+                        let mut s = *s;
+                        // Nothing shows outside its masks either, which a shape such as a row
+                        // scrolled away may lie outside of while still in its clip.
+                        if let Some(b) = mask_bounds(&data.masks, s.mask) {
+                            s.clip = Px::new(s.clip).intersect(&b).array();
+                        }
+                        let r = shape_extent(&s).intersect(&Px::new(s.clip)).intersect(&screen);
                         if r.empty() {
                             continue;
                         }
@@ -1739,19 +1860,20 @@ impl Renderer {
                         grow(level as usize, passes, spare, pass_shapes);
                         let list = &mut pass_shapes[level as usize];
                         let at = list.len() as u32;
-                        let mut s = *s;
                         // Outside `r` the clip or the window leaves nothing to draw.
                         if mask_covers(&data.masks, s.mask, &r) {
                             s.mask = 0;
                         }
-                        let rich = s.rich();
+                        let pipe = Pipe::of(&s);
+                        #[cfg(test)]
+                        let pipe = if pipe == Pipe::Lean && NO_LEAN.with(std::cell::Cell::get) { Pipe::Full } else { pipe };
                         list.push(s);
                         let pass = &mut passes[level as usize];
                         match pass.items.last_mut() {
-                            Some(Item::Shapes { end, image: im, rich: was, .. }) if *im == image && *was == rich => {
+                            Some(Item::Shapes { end, image: im, pipe: was, .. }) if *im == image && was.takes(pipe, &r) => {
                                 *end = at + 1
                             }
-                            _ => pass.items.push(Item::Shapes { start: at, end: at + 1, image, rich }),
+                            _ => pass.items.push(Item::Shapes { start: at, end: at + 1, image, pipe }),
                         }
                     }
                 }
@@ -1781,7 +1903,9 @@ impl Renderer {
                 }
             }
         }
-        for (pass, list) in passes.iter_mut().zip(pass_shapes.iter()) {
+        let mut cover = Vec::new();
+        for (pass, list) in passes.iter_mut().zip(pass_shapes.iter_mut()) {
+            hide_covered(list, screen, &mut cover);
             let base = shapes.len() as u32;
             shapes.extend_from_slice(list);
             for i in &mut pass.items {
@@ -2123,13 +2247,15 @@ impl Renderer {
         };
         for p in passes {
             for item in &p.items {
-                let Item::Shapes { start, end, .. } = *item else { continue };
+                let Item::Shapes { start, end, pipe, .. } = *item else { continue };
+                fs.draws += 1;
                 for s in &plan.shapes[start as usize..end as usize] {
                     let px = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&area).area() as u64;
                     fs.shaded_px += px;
                     fs.masked_px += if s.mask != 0 { px } else { 0 };
                     fs.soft_px += if s.soft > 0.0 { px } else { 0 };
                     fs.image_px += if s.is_image() { px } else { 0 };
+                    fs.lean_px += if pipe == Pipe::Lean { px } else { 0 };
                 }
             }
         }
@@ -2290,11 +2416,15 @@ impl Renderer {
             }
             for item in &p.items {
                 match *item {
-                    Item::Shapes { start, end, image, rich } => {
-                        let want = if rich { 3 } else { 1 };
+                    Item::Shapes { start, end, image, pipe } => {
+                        let (want, pipeline) = match pipe {
+                            Pipe::Full => (1, &self.shape_pipe),
+                            Pipe::Rich => (3, &self.rich_pipe),
+                            Pipe::Lean => (4, &self.lean_pipe),
+                        };
                         if mode != want {
                             mode = want;
-                            rp.set_pipeline(if rich { &self.rich_pipe } else { &self.shape_pipe });
+                            rp.set_pipeline(pipeline);
                             rp.set_bind_group(0, &self.shape_group, &[]);
                             rp.set_bind_group(1, &self.atlas_group, &[]);
                         }
@@ -2614,27 +2744,72 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_leaves_out_masks_that_cover_fully_and_draws_rich_shapes_apart() {
+    fn the_plan_leaves_out_masks_that_cover_fully_and_picks_a_pipeline_for_each_range() {
         let mut d = DrawData { ppp: 1.0, ..Default::default() };
         d.masks.push(mask_of([0.0, 0.0, 400.0, 100.0], 10.0, [0.0; 4], 0));
-        for (x, w) in [(30.0, 40.0), (0.0, 40.0), (100.0, 40.0)] {
+        for (x, w) in [(30.0, 40.0), (0.0, 40.0), (100.0, 40.0), (150.0, 40.0)] {
             shape_at(&mut d, x, w);
             d.shapes.last_mut().unwrap().mask = 1;
         }
-        // Video, between the shapes inside and one at the edge.
-        d.shapes[2].kind = crate::paint::NV12;
+        d.shapes[3].kind = crate::paint::NV12;
+        // After the video, a fill large enough to switch pipelines for.
+        shape_at(&mut d, 200.0, 100.0);
+        d.shapes[4].rect[3] = 100.0;
         let p = plan(&d);
         let masks: Vec<u32> = p.shapes.iter().map(|s| s.mask).collect();
-        assert_eq!(masks, [0, 1, 0], "the shape over the edge keeps its mask");
-        let rich: Vec<bool> = p.passes[0]
+        assert_eq!(masks, [0, 1, 0, 0, 0], "the shape over the edge keeps its mask");
+        let ranges: Vec<(Pipe, u32)> = p.passes[0]
             .items
             .iter()
             .map(|i| match *i {
-                Item::Shapes { rich, .. } => rich,
+                Item::Shapes { pipe, start, end, .. } => (pipe, end - start),
                 Item::Glass(_) => panic!("no glass"),
             })
             .collect();
-        assert_eq!(rich, [false, true]);
+        let small_one_joins = (Pipe::Full, 2);
+        assert_eq!(ranges, [(Pipe::Lean, 1), small_one_joins, (Pipe::Rich, 1), (Pipe::Lean, 1)]);
+    }
+
+    fn fill_at(d: &mut DrawData, rect: [f32; 4], alpha: f32, radius: f32, mask: u32) {
+        let mut s: ShapeInst = Zeroable::zeroed();
+        s.rect = rect;
+        s.clip = [-1e6, -1e6, 1e6, 1e6];
+        s.color = [1.0, 1.0, 1.0, alpha];
+        s.color2 = s.color;
+        s.radius = [radius; 2];
+        s.power = 2.0;
+        s.mask = mask;
+        let at = d.shapes.len() as u32;
+        d.shapes.push(s);
+        d.cmds.push(Cmd::Shapes { start: at, end: at + 1, image: ImageId(0) });
+    }
+
+    #[test]
+    fn shapes_an_opaque_fill_hides_are_left_out() {
+        let mut d = DrawData { ppp: 1.0, ..Default::default() };
+        fill_at(&mut d, [100.0, 40.0, 140.0, 60.0], 1.0, 0.0, 0); // under the panel
+        fill_at(&mut d, [2.0, 22.0, 12.0, 32.0], 1.0, 0.0, 0); // in its round corner
+        fill_at(&mut d, [320.0, 30.0, 340.0, 50.0], 1.0, 0.0, 0); // under a see-through fill
+        fill_at(&mut d, [200.0, 140.0, 210.0, 150.0], 1.0, 0.0, 0); // under a small fill
+        fill_at(&mut d, [0.0, 20.0, 300.0, 100.0], 1.0, 16.0, 0); // the panel
+        fill_at(&mut d, [310.0, 20.0, 360.0, 70.0], 0.5, 0.0, 0);
+        fill_at(&mut d, [195.0, 135.0, 215.0, 155.0], 1.0, 0.0, 0);
+        fill_at(&mut d, [150.0, 40.0, 190.0, 60.0], 1.0, 0.0, 0); // on the panel
+        let p = plan(&d);
+        let hidden: Vec<bool> = p.shapes.iter().map(|s| s.clip == HIDDEN).collect();
+        assert_eq!(hidden, [true, false, false, false, false, false, false, false]);
+    }
+
+    #[test]
+    fn a_shape_outside_its_mask_is_left_out_and_one_inside_loses_it() {
+        let mut d = DrawData { ppp: 1.0, ..Default::default() };
+        d.masks.push(mask_of([0.0, 200.0, 100.0, 260.0], 0.0, [0.0; 4], 0));
+        fill_at(&mut d, [10.0, 300.0, 40.0, 320.0], 0.5, 0.0, 1);
+        fill_at(&mut d, [10.0, 210.0, 40.0, 230.0], 0.5, 0.0, 1);
+        let p = plan(&d);
+        assert_eq!(p.shapes.len(), 1, "the one outside is not drawn");
+        assert_eq!((p.shapes[0].rect[1], p.shapes[0].mask), (210.0, 0));
+        assert_eq!(p.shapes[0].clip, [-2.0, 198.0, 102.0, 262.0], "the clip ends where the mask does");
     }
 
     #[test]

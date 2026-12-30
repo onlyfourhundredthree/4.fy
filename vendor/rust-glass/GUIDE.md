@@ -686,7 +686,15 @@ Only the part of the window that changed is drawn again. Glass keeps the backdro
 
 Large blurred glass, such as a sidebar, a sheet or a page that blurs as it appears, draws its smooth inside at half resolution and scales it up. Only the edge, where the glass bends and catches the light, is drawn at full size. The picture stays the same within one step of 8 bit color. `RUST_GLASS_NO_HALF=1` turns it off.
 
-Phone GPUs fill pixels slowly, so the pixel work of shapes is kept small. Each shape is read from memory once a corner, not once a pixel. A shape that lies where its masks show it fully, as most rows of a scrolling list do, is drawn without them, and only shapes over a mask's round corner or fading edge work the mask out in every pixel. Wallpaper waves and video frames have a pipeline of their own, so the registers they need do not slow every other shape down.
+Phone GPUs fill pixels slowly, so the pixel work of shapes is kept small. Each shape is read from memory once a corner, not once a pixel. A shape that lies where its masks show it fully, as most rows of a scrolling list do, is drawn without them, and only shapes over a mask's round corner or fading edge work the mask out in every pixel. Wallpaper waves and video frames have a pipeline of their own, so the registers they need do not slow every other shape down. Fills, outlines, shadows and text with no mask, which is most of a window, have a small one too, which keeps more pixels in flight on a phone GPU; small ones after an icon or a cover stay with the full pipeline rather than switching for every glyph.
+
+No pixel is filled that cannot show:
+
+- A shape is drawn only inside its clip, and a row cut at the edge of a list fills only the part that shows. Images keep their place under the cut.
+- A shape that lies outside its masks, such as a row scrolled out of a list, is not drawn at all.
+- A shape hidden under an opaque fill drawn later in the same pass is left out. Only the straight middle of a rounded fill counts, and only fills of at least 64 by 64 pixels.
+
+The picture stays the same. At `Quality::Plain` an image smaller than its pixels takes one sample of the closest mipmap rather than four of a finer one.
 
 On a GPU that cannot keep up, a window lowers the quality of its glass by itself, and raises it again once there is room. `ctx.quality` sets how far it may go:
 

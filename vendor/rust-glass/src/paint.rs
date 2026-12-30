@@ -33,8 +33,22 @@ impl ShapeInst {
     pub fn rich(&self) -> bool {
         self.kind == WAVES || self.kind == NV12
     }
+    /// A fill, outline, shadow or glyph with no mask, which a small pipeline of its own draws.
+    pub fn lean(&self) -> bool {
+        (self.kind == RRECT || self.kind == GLYPH) && self.mask == 0
+    }
     pub fn is_image(&self) -> bool {
         self.kind == IMAGE
+    }
+    /// A fill with no soft edge, outline, mask or see-through color: nothing under its inside
+    /// shows.
+    pub fn opaque_fill(&self) -> bool {
+        self.kind == RRECT
+            && self.stroke == 0.0
+            && self.soft == 0.0
+            && self.mask == 0
+            && self.color[3] >= 1.0
+            && self.color2[3] >= 1.0
     }
 }
 

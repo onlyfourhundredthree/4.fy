@@ -258,6 +258,101 @@ mod tests {
         assert!(g.shaded_px >= 160 * 120, "{g:?}");
     }
 
+    /// Pixels in which two renders differ by more than one step.
+    fn differ(a: &[u8], b: &[u8]) -> usize {
+        a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 1).count()
+    }
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn the_lean_pipeline_draws_what_the_full_one_does() {
+        struct Scene;
+        impl App for Scene {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                let big = ctx.text.layout("Lean glyphs", &TextStyle::new(22.0));
+                let small = ctx.text.layout("and small ones", &TextStyle::new(11.0));
+                let mut p = ctx.background();
+                p.gradient(rect(0., 0., 200., 140.), 0., Color::hex(0x204080), Color::hex(0xf08020), vec2(0.3, 1.));
+                p.shadow(rect(20., 20., 120., 70.), 18., 10., Color::BLACK.fade(0.5));
+                p.fill(rect(20., 20., 120., 70.), 18., Color::hex(0xf0e8d0).fade(0.9));
+                p.stroke(rect(26., 26., 108., 58.), 12., 1.5, Color::hex(0x305070));
+                p.text(vec2(32., 34.), &big, Color::hex(0x101820));
+                p.text(vec2(32., 66.), &small, Color::hex(0x903010).fade(0.8));
+                p.fill(rect(150., 100., 40., 30.), 0., Color::hex(0x20c060));
+                p.line(vec2(150., 20.), vec2(190., 80.), 2., Color::WHITE);
+            }
+        }
+        let draw = |lean: bool| {
+            crate::gpu::NO_LEAN.with(|c| c.set(!lean));
+            let mut host = Headless::new(200, 140, 1.).unwrap();
+            host.step(&mut Scene, 0.016, &[]);
+            host.pixels()
+        };
+        let (lean, full) = (draw(true), draw(false));
+        crate::gpu::NO_LEAN.with(|c| c.set(false));
+        assert_eq!(differ(&lean, &full), 0);
+    }
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn what_an_opaque_panel_hides_is_left_out_without_a_trace() {
+        // `alpha` just under 1 makes the panel see-through, so nothing under it is left out.
+        struct Scene(f32);
+        impl App for Scene {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                let mut p = ctx.background();
+                p.fill(rect(0., 0., 160., 120.), 0., Color::hex(0x102040));
+                for i in 0..12 {
+                    let x = (i % 4) as f32 * 40.;
+                    let y = (i / 4) as f32 * 40.;
+                    p.fill(rect(x + 2., y + 2., 36., 36.), 6., Color::hex(0x30a0e0 + i * 0x0a0400));
+                }
+                p.fill(rect(4., 4., 152., 112.), 24., Color::hex(0xf0e8d0).fade(self.0));
+                p.fill(rect(60., 50., 40., 20.), 4., Color::hex(0xc02040));
+            }
+        }
+        let draw = |alpha| {
+            let mut host = Headless::new(160, 120, 1.).unwrap();
+            host.step(&mut Scene(alpha), 0.016, &[]);
+            host.pixels()
+        };
+        assert_eq!(differ(&draw(1.), &draw(0.999)), 0, "a shape left out showed, in a round corner say");
+    }
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn an_image_cut_by_its_clip_shows_the_same_pixels() {
+        /// 0 draws the image whole, 1 under a clip, 2 not at all.
+        struct Scene(Option<ImageId>, u8);
+        impl App for Scene {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                let id = *self.0.get_or_insert_with(|| {
+                    let pixels = (0..64 * 64u32).flat_map(|i| [(i % 64 * 4) as u8, (i / 64 * 4) as u8, 128, 255]).collect();
+                    ctx.add_image(64, 64, pixels)
+                });
+                let mut p = ctx.background();
+                p.fill(rect(0., 0., 160., 120.), 0., Color::hex(0x102040));
+                if self.1 == 1 {
+                    p.clip = rect(50., 30., 40., 30.);
+                }
+                if self.1 < 2 {
+                    p.image(rect(20., 20., 100., 60.), 8., id, rect(0., 0., 1., 1.), Color::WHITE);
+                }
+            }
+        }
+        let draw = |mode| {
+            let mut host = Headless::new(160, 120, 1.).unwrap();
+            host.step(&mut Scene(None, mode), 0.016, &[]);
+            host.pixels()
+        };
+        let (whole, cut, none) = (draw(0), draw(1), draw(2));
+        let inside = |i: usize| (50..90).contains(&(i / 4 % 160)) && (30..60).contains(&(i / 4 / 160));
+        let pick = |px: &[u8], keep: bool| px.iter().enumerate().filter(|(i, _)| inside(*i) == keep).map(|(_, v)| *v).collect::<Vec<u8>>();
+        assert_eq!(differ(&pick(&whole, true), &pick(&cut, true)), 0, "the image moved or stretched under its clip");
+        assert_ne!(differ(&pick(&whole, true), &pick(&none, true)), 0, "the image showed in the clip at all");
+        assert_eq!(differ(&pick(&cut, false), &pick(&none, false)), 0, "something showed outside the clip");
+    }
+
     #[test]
     #[ignore = "requires a graphics adapter"]
     fn a_frame_that_changed_nothing_need_not_be_sent() {
