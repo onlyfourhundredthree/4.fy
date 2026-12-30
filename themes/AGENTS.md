@@ -6,9 +6,10 @@ everyone: a finished one is proposed as a pull request, and once that is merged,
 the **Themes** page of the app with the name of its author.
 
 - A **theme** decides how the app looks. It starts from one of the two versions of the interface, changes
-  its shape, such as corners, gaps, sizes and glass, and may bring its own colors along. The gallery shows
-  it with pictures.
-- A **color theme** only changes colors. It goes with every theme, and listeners switch between them.
+  its shape, such as corners, gaps, sizes and glass, and may bring its own colors along. It stands under
+  **Appearance** on the Themes page.
+- A **color theme** only changes colors. It stands under **Colors** there, goes with every theme, and
+  listeners switch between them.
 
 This text comes with the app, and a test compares it with what the app reads, so it always fits the
 version it was copied from. Whatever is not named here has no effect.
@@ -126,7 +127,7 @@ A color theme has none, and only names colors:
    own together with the theme, as a second file in the same pull request.
 3. Write color variables into the theme itself. They lie over those of `@colors`, if there is that too.
 
-With 2 or 3 the colors are put on together with the theme, and **Default** under **Color themes** stands
+With 2 or 3 the colors are put on together with the theme, and **Default** under **Colors** stands
 for them. Listeners can still choose another color theme: it takes the place of all colors of the theme,
 and the shape stays.
 
@@ -135,9 +136,9 @@ default. **Background of the window > From the theme** on the Themes page shows 
 the Spotify version the gaps between the panels have the color of `--bg-top`, and the panels that of
 `--surface-bg` over it.
 
-Save the file in the themes folder. It appears on the Themes page at once: **Use theme** puts a theme on,
-and a press on a color theme does the same. From then on the app changes with every save. The page of the
-theme lists lines without effect and colors that are hard to read, and so does the Themes page under
+Save the file in the themes folder. It appears on the Themes page at once, and a press puts it on. From
+then on the app changes with every save. A press on the one that is on, or a right click, opens its page.
+That page lists lines without effect and colors that are hard to read, and so does the Themes page under
 **Suggest a theme**. Nothing may be left there.
 
 The sliders under **Settings > Glass** lie over the theme. If they were moved, press **Default** there
@@ -165,12 +166,12 @@ Sizes are in `px`. A value beyond the two ends is cut.
 
 | Variable | Value | What it changes | Liquid Glass | Spotify |
 | --- | --- | --- | --- | --- |
-| `--radius` | 0 to 42 | Corners of the panels. Spotify goes up to 24. | 26 | 8 |
+| `--radius` | 0 to 42 | Corners of the panels. Spotify goes up to 24. | 20 | 8 |
 | `--button-radius` | 0 to 24 | Corners of buttons and chips. 24 is fully round. The play button is always a circle. | 24 | 24 |
 | `--cover-radius` | 0 to 40 | Corners of a cover in a row of covers. Others follow by their size. | 8 | 6 |
 | `--gap` | 4 to 28 | Space around and between the panels. | 12 | 8 |
 | `--library-width` | 240 to 420 | Width of the library until the listener drags its edge. | 304 | 320 |
-| `--row-height` | 38 to 72 | Height of a song in a list. | 48 | 50 |
+| `--row-height` | 38 to 72 | Height of a song in a list. | 52 | 50 |
 | `--cover-size` | 110 to 260 | Width of a cover in a row of covers. | 155 | 155 |
 | `--cover-space` | 8 to 40 | Space between those covers. | 18 | 20 |
 | `--blur` | pixels | Blur behind the glass. | 28 | none |
@@ -189,7 +190,7 @@ Colors are `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()` or `hsla()
 | `--bg-glow` | color | A soft light at the top right, Liquid Glass. |
 | `--wallpaper-opacity` | 0 to 1 | How much of the blurred cover is seen over the background of the theme, Liquid Glass. Nothing of it without this. |
 | `--bg-overlay-opacity` | 0 to 1 | How much that cover is darkened, 1 is usual. |
-| `--accent` | color | The current song, switches, sliders, whatever is on. |
+| `--accent` | color | The current song and whatever is on. Liquid Glass takes a color from the cover without it. |
 | `--text` | color | Titles and names. |
 | `--muted` | color | Second lines: artists, notes. |
 | `--faint` | color | The least important text. |
@@ -197,7 +198,7 @@ Colors are `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()` or `hsla()
 | `--surface-bg` | color or `linear-gradient(a, b)` | Cards and lines on the glass. The panels of the Spotify version. Best half transparent. |
 | `--surface-border` | color | The edge of cards. |
 | `--surface-opacity` | 0 to 1 | Opacity of both. |
-| `--button-bg` | color or `linear-gradient(a, b)` | Buttons. Without it the buttons of Liquid Glass stay real glass, which looks best. |
+| `--button-bg` | color or `linear-gradient(a, b)` | Buttons. Without it the buttons of Liquid Glass are a light veil that fits every background, which looks best. |
 | `--button-bg-bottom` | color | The lower end of that. |
 | `--button-hover-bg` | color | A button under the pointer, together with `--button-bg`. |
 | `--button-color` | color | Words on buttons. |

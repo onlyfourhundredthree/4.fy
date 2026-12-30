@@ -1,17 +1,17 @@
 /**
  * @name Liquid Glass
  * @author onlyfourhundredthree
- * @description Panels of clear glass float over the cover of the song, bend the light at their edges and take on its colors.
- * @version 1.0.0
+ * @description One clear glass over the soft colors of the cover, and one color out of it. Nothing else.
+ * @version 2.0.0
  * @base glass
  */
 :root {
-  --radius: 26px;
+  --radius: 20px;
   --button-radius: 24px;
   --cover-radius: 8px;
   --gap: 12px;
   --library-width: 304px;
-  --row-height: 48px;
+  --row-height: 52px;
   --cover-size: 155px;
   --cover-space: 18px;
 

@@ -462,8 +462,8 @@ impl Desk {
         let on = self.mixes(&l.uri);
         if !css::spotify() {
             let a = self.v.head_actions;
-            let w = ui.ctx.measure(tr("Mix"), 14., Weight::Semibold).x + 51.;
-            if pill(ui, "mix", sub(a, a.width() - w, 1., w, 36.), tr("Mix"), Some(Icon::Sliders), on) {
+            let w = plain_width(ui, tr("Mix"));
+            if plain_button(ui, "mix", sub(a, a.width() - w, (a.height() - 34.) * 0.5, w, 34.), Icon::Sliders, tr("Mix"), on) {
                 self.request_mix_action(MixAction::Toggle(l.uri.clone()), ui.ctx)
             }
             return;

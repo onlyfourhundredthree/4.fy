@@ -157,8 +157,39 @@ impl TempoBlock {
         }
     }
 }
+/// What the glass version says after a song and its heart: the quality, and tempo and key in one
+/// line. Two quiet lines, or one in the middle.
+struct Notes {
+    lines: Vec<(String, Color)>,
+    width: f32,
+}
+impl Notes {
+    const SIZE: f32 = 12.;
+    const LINE: f32 = 18.;
+    fn new(ui: &mut Ui, format: Option<&str>, tempo: Option<&rustify_core::mix::Tempo>) -> Option<Self> {
+        let tempo = tempo.map(|t| bpm_text(t.bpm).into_iter().chain((!t.key.is_empty()).then(|| t.key.clone())).collect::<Vec<_>>().join(", "));
+        let lines: Vec<_> = format.map(|f| (f.to_owned(), muted_color())).into_iter().chain(tempo.filter(|t| !t.is_empty()).map(|t| (t, faint_color()))).collect();
+        let width = lines.iter().map(|(s, _)| ui.ctx.measure(s, Self::SIZE, Weight::Medium).x).fold(0., f32::max).ceil();
+        (!lines.is_empty()).then_some(Self { lines, width: width + 1. })
+    }
+    /// They begin at `left` and stand in the middle of `outer`.
+    fn draw(&self, ui: &mut Ui, key: impl Hash, left: f32, outer: Rect) {
+        let all = Rect::from_center_size(vec2(left + self.width * 0.5, outer.center().y), vec2(self.width, Self::LINE * self.lines.len() as f32));
+        let id = ui.make_id(key);
+        if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Label, all) {
+            n.label(self.lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(", "));
+        }
+        for (n, (s, color)) in self.lines.iter().enumerate() {
+            draw_text(ui, sub(all, 0., n as f32 * Self::LINE, self.width, Self::LINE), s, Self::SIZE, Weight::Medium, *color, false)
+        }
+    }
+}
 /// A narrower player puts the seek line on a row of its own.
 pub const SMALL_BAR: f32 = 640.;
+/// The icons for the song before and the next one in a small player.
+pub fn step_icons() -> (Icon, Icon) {
+    if css::spotify() { (Icon::Backward, Icon::Forward) } else { (Icon::SkipBack, Icon::SkipForward) }
+}
 /// The buttons at the right end of the player.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Tool {
@@ -234,6 +265,23 @@ impl Desk {
             Weight::Medium,
             MUTED,
         )
+    }
+    /// The seek line over the whole width of `a`, with the times below its ends.
+    pub fn progress_wide(&mut self, ui: &mut Ui, a: Rect) {
+        let duration = self.audio.duration_ms.max(1);
+        let mut pos = displayed_progress(self.audio.position_ms, duration, self.v.seek);
+        let line = sub(a, 0., 0., a.width(), 32.);
+        let r = ui.in_rect("seek", line, |ui| ui.add(Slider::new(&mut pos, 0.0..=1.0).tracking().scale(0.6).width(line.width()).tint(WHITE).track_color(Color::white(0.18))));
+        ui.ctx.access_label(r.id, tr("Seek"));
+        if r.held {
+            self.v.seek = Some(pos)
+        }
+        if r.released || r.changed && !r.held {
+            self.v.seek = None;
+            self.seek_active((duration as f32 * pos) as u64)
+        }
+        text(ui, sub(a, 0., 26., 90., 18.), &format_ms((duration as f32 * pos) as u64), 12.5, Weight::Medium, MUTED);
+        right(ui, sub(a, a.width() - 90., 26., 90., 18.), &format_ms(duration), 12.5, Weight::Medium, MUTED)
     }
     fn remote_volume_locked(&self) -> bool {
         self.remote_target().is_some_and(|id| {
@@ -429,7 +477,7 @@ impl Desk {
             && self.audio.now_playing.as_ref().is_some_and(|n| n.uri == t.uri))
         .then(|| quality_line(&self.audio.format_label))
         .flatten();
-        let three = (format_line.is_some() || old_format.is_some()) && a.height() >= size * 3.05;
+        let mut three = (format_line.is_some() || old_format.is_some()) && a.height() >= size * 3.05;
         fn name(t: &Track) -> &str {
             if t.title.is_empty() {
                 tr("Untitled")
@@ -441,7 +489,8 @@ impl Desk {
         const GAP: f32 = 8.;
         const HEART: f32 = 34.;
         let outer = a;
-        let block = if with_tempo { tempo.and_then(|t| TempoBlock::new(ui, t)) } else { None };
+        let glass = !css::spotify();
+        let block = if with_tempo && !glass { tempo.and_then(|t| TempoBlock::new(ui, t)) } else { None };
         let show_tempo = block.as_ref().filter(|b| tempo_fits(a.width(), b.width));
         let natural = |ui: &mut Ui, t: &Track| {
             let title = ui.ctx.measure(name(t), size, Weight::Semibold).x;
@@ -455,6 +504,10 @@ impl Desk {
             title.max(artists + if t.explicit { 24. } else { 0. }).ceil()
         };
         let can_like = !local_files::is_local_uri(&t.uri) && !youtube::is_track(&t.uri) && t.narration.is_none();
+        // In the glass version they stand after the heart, as long as most of a name fits as well.
+        let wants_notes = |w: f32| outer.width() >= 104. + GAP + HEART + GAP + w;
+        let notes = if glass && with_tempo { Notes::new(ui, format_line.as_ref().map(|f| f.0.as_str()), tempo).filter(|n| wants_notes(n.width)) } else { None };
+        three &= notes.is_none();
         let show_heart;
         if let Some(b) = show_tempo {
             // Tempo sits right after the text, with the heart after it as on Spotify's bar.
@@ -464,12 +517,14 @@ impl Desk {
             a.max.x = a.left() + natural(ui, &t).min(room);
         } else {
             show_heart = a.width() >= 72. + GAP + HEART && can_like;
-            if show_heart {
+            let after = notes.as_ref().map_or(0., |n| GAP + n.width);
+            if show_heart || notes.is_some() {
                 // artist_links lays out each name and separator independently.
                 let column = natural(ui, &t);
-                a.max.x = (a.left() + column).min(a.right() - GAP - HEART);
+                a.max.x = (a.left() + column).min(a.right() - after - if show_heart { GAP + HEART } else { 0. });
             }
         }
+        let notes_at = a.right() + GAP + if show_heart { HEART + GAP } else { 0. };
         let tempo_at = show_tempo.map(|b| (b, a.right() + TEMPO_GAP + b.width));
         let heart = tempo_at.map_or_else(
             || rect(a.right() + GAP, a.center().y - HEART * 0.5, HEART, HEART),
@@ -493,7 +548,7 @@ impl Desk {
                 text(ui, low.translate(by), i18n::label(&s.artist_names), size * 0.87, Weight::Regular, MUTED);
             }
             if let Some(fr) = format_rect {
-                let format_color = |lossless: bool| if lossless { crate::ui_kit::SPOTIFY_GREEN } else { MUTED };
+                let format_color = |lossless: bool| if lossless && !glass { crate::ui_kit::SPOTIFY_GREEN } else { MUTED };
                 if let Some((line, lossless)) = old_format.as_ref() {
                     ui.opacity = base * (1. - x);
                     text(ui, fr.translate(vec2(-26. * x * self.v.bar_sign, 0.)), line, size * 0.74, Weight::Regular, format_color(*lossless));
@@ -503,7 +558,12 @@ impl Desk {
                     text(ui, fr.translate(vec2(26. * (1. - x) * self.v.bar_sign, 0.)), line, size * 0.74, Weight::Regular, format_color(*lossless));
                 }
             }
-            if with_tempo {
+            if glass && with_tempo {
+                if let Some(n) = &notes {
+                    ui.opacity = base * x;
+                    n.draw(ui, "tempo", notes_at, outer)
+                }
+            } else if with_tempo {
                 // The tempo follows its song across while the next one comes in.
                 ui.clip = clip.intersect(outer);
                 if let Some((b, at)) = tempo_at {
@@ -550,12 +610,15 @@ impl Desk {
                 line,
                 size * 0.74,
                 Weight::Regular,
-                if *lossless { crate::ui_kit::SPOTIFY_GREEN } else { MUTED },
+                if *lossless && !glass { crate::ui_kit::SPOTIFY_GREEN } else { MUTED },
             );
         }
         ui.clip = clip.intersect(outer);
         if let Some((b, at)) = tempo_at {
             b.draw(ui, "tempo", at, outer);
+        }
+        if let Some(n) = &notes {
+            n.draw(ui, "tempo", notes_at, outer)
         }
         ui.clip = clip;
         if show_heart {
@@ -580,23 +643,17 @@ impl Desk {
             RepeatMode::Context => (Icon::Repeat, tr("Repeating all")),
             RepeatMode::Track => (Icon::RepeatOne, tr("Repeating this song")),
         };
-        let flat = css::spotify();
         for (dx, i, label, on, shown) in [
             (-104f32, Icon::Shuffle, tr("Shuffle"), a.shuffle, !dj),
-            (-54., Icon::Backward, tr("Previous"), false, true),
-            (54., Icon::Forward, tr("Next"), false, true),
+            (-54., Icon::SkipBack, tr("Previous"), false, true),
+            (54., Icon::SkipForward, tr("Next"), false, true),
             (104., repeat, repeats, !dj && a.repeat != RepeatMode::Off, !dj || speaks),
         ] {
-            let drawn = match i {
-                Icon::Backward if flat => Icon::SkipBack,
-                Icon::Forward if flat => Icon::SkipForward,
-                i => i,
-            };
-            if shown && icon(ui, dx as i32, Rect::from_center_size(mid + vec2(dx * k, 0.), Vec2::splat(38. * k)), drawn, label, on) {
+            if shown && icon(ui, dx as i32, Rect::from_center_size(mid + vec2(dx * k, 0.), Vec2::splat(38. * k)), i, label, on) {
                 match i {
                     Icon::Shuffle => self.toggle_shuffle_active(),
-                    Icon::Backward => self.skip(-1),
-                    Icon::Forward => self.skip(1),
+                    Icon::SkipBack => self.skip(-1),
+                    Icon::SkipForward => self.skip(1),
                     Icon::Music => self.dj_skip_speech(ui.ctx),
                     _ => self.cycle_repeat_active(),
                 }
@@ -688,13 +745,14 @@ impl Desk {
     }
     fn steps(&mut self, ui: &mut Ui, mid: Vec2) {
         let busy = self.audio.audio_loading || self.v.pending_play.is_some();
-        if icon(ui, "prev", Rect::from_center_size(mid - vec2(40., 0.), vec2(34., 34.)), Icon::Backward, tr("Previous"), false) {
+        let (back, forward) = step_icons();
+        if icon(ui, "prev", Rect::from_center_size(mid - vec2(40., 0.), vec2(34., 34.)), back, tr("Previous"), false) {
             self.skip(-1)
         }
         if play(ui, "play", Rect::from_center_size(mid, vec2(38., 38.)), self.audio.is_playing(), busy) {
             self.toggle()
         }
-        if icon(ui, "next", Rect::from_center_size(mid + vec2(40., 0.), vec2(34., 34.)), Icon::Forward, tr("Next"), false) {
+        if icon(ui, "next", Rect::from_center_size(mid + vec2(40., 0.), vec2(34., 34.)), forward, tr("Next"), false) {
             self.skip(1)
         }
     }
@@ -933,7 +991,7 @@ impl Desk {
             if flat {
                 return self.side_row(ui, b, &recent_item_from_track(t), t.explicit, h, false);
             }
-            ui.painter().fill(b, 12., Color::white(0.085 * h));
+            ui.painter().fill(b, 10., Color::white(0.075 * h));
             // On a phone the menu button of the song stands after its time.
             let menu = if phone::touch() { 36. } else { 0. };
             if menu > 0. {

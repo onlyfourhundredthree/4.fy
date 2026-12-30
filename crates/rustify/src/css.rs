@@ -1,6 +1,6 @@
 use crate::{
     model::Skin,
-    ui_kit::{ACCENT, FAINT, INK, MUTED, WHITE},
+    ui_kit::{active_button, GLASS_FAINT, GLASS_GROUND, GLASS_INK, GLASS_MUTED, GLASS_TEXT},
 };
 use rust_glass::{prelude::*, winit::window::Window};
 use rustify_core::user_data;
@@ -200,13 +200,13 @@ impl CustomTheme {
     /// On the way to another theme. What neither of them names stays as the usual glass has it.
     fn toward(self, to: Self, t: f32) -> Self {
         let usual = Self {
-            bg_top: Some(Color::hex(0x211c38)),
-            bg_bottom: Some(Color::hex(0x090911)),
-            accent: Some(ACCENT),
-            text: Some(WHITE),
-            muted: Some(MUTED),
-            faint: Some(FAINT),
-            ink: Some(INK),
+            bg_top: Some(GLASS_GROUND.0),
+            bg_bottom: Some(GLASS_GROUND.1),
+            accent: Some(cover()),
+            text: Some(GLASS_TEXT),
+            muted: Some(GLASS_MUTED),
+            faint: Some(GLASS_FAINT),
+            ink: Some(GLASS_INK),
             ..Default::default()
         };
         let (a, b) = (self.over(usual), to.over(usual));
@@ -247,6 +247,17 @@ thread_local! {
     static FADE: Cell<Option<(CustomTheme, f32)>> = const { Cell::new(None) };
     static COLORS: RefCell<ThemeColors> = RefCell::new(ThemeColors::default());
     static SKIN: Cell<Skin> = const { Cell::new(Skin::Glass) };
+    /// The accent of the glass version while no style has one.
+    static COVER: Cell<Option<Color>> = const { Cell::new(None) };
+}
+
+/// What stands out in the glass version when no style says so: a light shade of the color of the
+/// song that plays.
+pub fn cover() -> Color {
+    COVER.get().unwrap_or_else(|| crate::ui_kit::accent_of(crate::ui_kit::CALM))
+}
+pub fn set_cover(color: Color) {
+    COVER.set(Some(color))
 }
 
 pub fn active() -> CustomTheme {
@@ -359,6 +370,7 @@ pub fn set_skin(skin: Skin) {
 pub fn apply_to_context(ctx: &mut Context, default_accent: Color) {
     let t = active();
     ctx.theme.accent = t.accent.unwrap_or(default_accent);
+    ctx.theme.chosen = (!spotify()).then(|| active_button(&t)).map(|(fill, _, words)| (fill, words));
     ctx.theme.control_corner = t.button_radius.map_or(Corner::Capsule, Corner::Radius);
     if let Some(tint) = t.glass_tint.or(t.glass_opacity) {
         ctx.theme.glass_tint = tint.clamp(0.0, 1.0);
@@ -1917,7 +1929,7 @@ mod tests {
         ctx.dt = 0.1;
         tick(&mut ctx);
         let between = active().text.unwrap();
-        assert!(between != blue && between != WHITE);
+        assert!(between != blue && between != GLASS_TEXT);
         for _ in 0..5 {
             tick(&mut ctx)
         }

@@ -289,7 +289,7 @@ impl Setup {
                 &self.error,
                 14.,
                 Weight::Medium,
-                PINK,
+                warn_color(),
             );
         }
         let label = if self.remove {
@@ -325,7 +325,9 @@ impl App for Setup {
         ctx.theme.body_size = 15.;
         ctx.theme.scroll_bars = false;
         ctx.theme.control_height = 40.;
-        ctx.theme.accent = Color::hex(0x518fff);
+        css::set_cover(accent_of(DUSK));
+        ctx.theme.accent = css::cover();
+        (ctx.theme.thick, ctx.theme.regular) = glass::materials();
         ctx.quality = Quality::AutoReduced;
         self.glow = Some(glow(ctx));
         if !self.remove {
@@ -338,7 +340,7 @@ impl App for Setup {
         if self.task.is_none() && ctx.input.take_key(Key::Escape) {
             ctx.host_commands.push(HostCommand::Close);
         }
-        background(ctx, self.glow.unwrap(), 0x8056fa);
+        background(ctx, self.glow.unwrap(), DUSK);
         let now = ctx.time;
         let t = if ctx.theme.reduce_motion {
             1.
@@ -450,7 +452,7 @@ fn setup_screens() {
     struct Preview(updater::News, ImageId, bool);
     impl App for Preview {
         fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
-            background(ctx, self.1, 0x8364ff);
+            background(ctx, self.1, DUSK);
             self.2 = self.0.show(ctx);
         }
     }

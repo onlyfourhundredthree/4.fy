@@ -221,7 +221,8 @@ impl Desk {
             ctx,
             wall.filter(|_| !self.extra.plain),
             g,
-            hint.or(color).unwrap_or(0x9a60ac),
+            hint.or(color).unwrap_or(CALM),
+            color.or(hint).unwrap_or(CALM),
             self.look.light,
         );
     }
@@ -239,7 +240,7 @@ impl Desk {
             self.v.look_from = from
         }
         self.look.apply(ctx);
-        css::apply_to_context(ctx, ACCENT);
+        css::apply_to_context(ctx, css::cover());
         self.extra.glass.apply(ctx)
     }
     pub fn shell(&mut self, ctx: &mut Context, g: ImageId) {
@@ -346,7 +347,7 @@ impl Desk {
         self.dj.anchor = dj::NOWHERE;
         if expand < 0.999 {
             // Denser than other glass: bright covers scroll right below the times.
-            let dense = Material { dark_range: (0.05, 0.2), ..ctx.theme.thick };
+            let dense = Material { dark_range: phone::DOCK, ..ctx.theme.thick };
             Panel::new("player", bar).padding(0.).corner(t.radius).material(dense).presence(1. - expand).show(ctx, |ui| {
                 let opacity = ui.opacity;
                 ui.opacity = opacity * lang_alpha;
@@ -366,7 +367,7 @@ impl Desk {
                 self.mix_edge(ctx, &mix)
             }
             // Over the page it has to be easier to read than glass is.
-            let dense = Material { dark_range: (0.05, 0.16), ..ctx.theme.thick };
+            let dense = Material { dark_range: (0.1, 0.2), ..ctx.theme.thick };
             Panel::new("mix-panel", mix.now).padding(0.).corner(t.radius).material(dense).presence(1. - expand).show(ctx, |ui| {
                 ui.clip = ui.clip.intersect(mix.now);
                 self.mix_panel(ui)
@@ -743,7 +744,12 @@ impl Desk {
         // The icon and the margins of the field take 50 points.
         let short = fitted(ui, hint, &TextStyle::new(ui.ctx.theme.body_size), w - 50.);
         let hint = short.as_ref().map_or(hint, |t| t.as_str());
-        let r = ui.add(TextEdit::new(&mut self.v.query).search().hint(hint).width(w));
+        let mut edit = TextEdit::new(&mut self.v.query).search().hint(hint).width(w);
+        if !css::spotify() {
+            // The glass it lies on is the field.
+            edit = edit.plain()
+        }
+        let r = ui.add(edit);
         ui.ctx.access_label(r.id, tr("Search"));
         (self.v.search_rect, self.v.search_id) = (r.rect, Some(r.id));
         if std::mem::take(&mut self.v.focus_search) {

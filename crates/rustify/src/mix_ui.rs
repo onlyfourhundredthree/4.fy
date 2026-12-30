@@ -32,7 +32,7 @@ fn wave_button(hover: f32) -> Color {
     if css::spotify() {
         Color::hex(0x454545).lerp(Color::hex(0x616161), hover)
     } else {
-        Color::hex(0x2c2836).lerp(Color::hex(0x4a4459), hover)
+        Color::hex(0x2c2c30).lerp(Color::hex(0x4a4a50), hover)
     }
 }
 /// Corners are rounder in glass.

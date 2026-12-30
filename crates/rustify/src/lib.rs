@@ -636,7 +636,7 @@ impl App for Fourify {
             if let Some(d) = self.desk.as_mut() {
                 d.tick(ctx)
             }
-            background(ctx, self.glow.unwrap(), 0x8056fa);
+            background(ctx, self.glow.unwrap(), DUSK);
             if let Some(skin) = skin::choose(ctx) {
                 self.stored_skin = Some(skin);
                 match self.desk.as_mut() {
@@ -716,7 +716,7 @@ impl App for Fourify {
         } else {
             if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
             self.apply_skin(ctx);
-            background(ctx, self.glow.unwrap(), 0x8056fa);
+            background(ctx, self.glow.unwrap(), DUSK);
             self.login_screen(ctx)
         }
         if drew_mini {

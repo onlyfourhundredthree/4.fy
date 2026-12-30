@@ -148,7 +148,8 @@ impl Widget for Segmented<'_> {
         let ppp = ui.ctx.pixels_per_point;
         let inset = (0.5 * k * ppp).round().max(1.0) / ppp;
         let rest = vec2(cell_w, h - 2.0 * inset);
-        let lifted = vec2(cell_w * 1.07 + 4.0 * k, h * 1.34);
+        let plain = ui.ctx.theme.chosen;
+        let lifted = if plain.is_some() { rest } else { vec2(cell_w * 1.07 + 4.0 * k, h * 1.34) };
         let follow =
             if drag.held.is_some() && drag.moving { Tuning::new(0.13, 0.9) } else { Tuning::new(0.36, 0.80) };
         if r.changed && d.lift.value < 0.3 {
@@ -165,6 +166,10 @@ impl Widget for Segmented<'_> {
         let track_c = self.track.unwrap_or(ui.surface.fill_color());
         let text_c = Color::BLACK.lerp(Color::WHITE, ui.surface.darkness());
         let quiet_c = ui.surface.secondary_color().fade(0.78);
+        let (knob, text_c, quiet_c) = match plain {
+            Some((fill, words)) => (fill, words, ui.surface.text_color().fade(0.85)),
+            None => (knob, text_c, quiet_c),
+        };
         // The face is painted as a separate platter below the labels, so the
         // labels stay sharp on top of it and both bend in the lens.
         let mut glass = thumb_glass(ui.ctx, thumb, &f, knob, k);
@@ -182,7 +187,7 @@ impl Widget for Segmented<'_> {
         glass.material.saturation = 1.0;
         glass.material.light_range.0 = 0.0;
         glass.material.dark_range.0 = 0.0;
-        let grow = 1.0 + 0.15 * lift;
+        let grow = if plain.is_some() { 1.0 } else { 1.0 + 0.15 * lift };
         let corner = ui.ctx.theme.control_corner;
         // The thumb lies a little inside the track.
         let inner = match corner {
@@ -201,14 +206,16 @@ impl Widget for Segmented<'_> {
                 p.text_centered(*c, &texts[i].0, quiet_c, 1.0);
             }
         });
-        p.fill(thumb, inner, knob.fade(lerp(1.0, clear, lift)));
+        p.fill(thumb, inner, if plain.is_some() { knob } else { knob.fade(lerp(1.0, clear, lift)) });
         let inside = p.add_mask(thumb, inner, false, Feather::default());
         p.with_mask(inside, |p| {
             for (i, c) in cells.iter().enumerate() {
                 p.text_centered(*c, &texts[i].1, text_c, grow);
             }
         });
-        p.glass(&glass);
+        if plain.is_none() {
+            p.glass(&glass);
+        }
         ui.focus_ring(r.id, rect, corner);
         r
     }

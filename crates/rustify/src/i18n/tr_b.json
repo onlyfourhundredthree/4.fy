@@ -1243,5 +1243,8 @@
  "New songs": "Yeni şarkılar",
  "Your #{n} song this year": "Bu yıl en çok dinlediğiniz {n}. şarkı",
  "Your #{n} album this year": "Bu yıl en çok dinlediğiniz {n}. albüm",
- "Swipe a song to the right to queue it": "Sıraya eklemek için bir şarkıyı sağa kaydırın"
+ "Swipe a song to the right to queue it": "Sıraya eklemek için bir şarkıyı sağa kaydırın",
+ "The color of the cover, plain glass": "Kapağın rengi, sade cam",
+ "Like the desktop app, the lightest one": "Masaüstü gibi, en hafifi",
+ "They go with every look.": "Her görünümle çalışır."
 }

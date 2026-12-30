@@ -1,0 +1,179 @@
+//! Both versions of the interface on every kind of window, as PNGs in `LAB_OUT`.
+//!
+//! Nothing is played: the song in the player is put there. Two runs over the same code give the
+//! same pictures, so those of the version that a change should leave alone can be compared byte by
+//! byte. `LOOKS` names what is drawn, such as `glass-phone,theme`, and `LOOKS_PLAIN` draws the glass
+//! as the slowest GPUs do. `LOOKS_STILL` reduces motion, and `LOOKS_THEME` puts on a theme from the
+//! gallery of the fixture or from the themes folder below `LOCALAPPDATA`.
+use super::*;
+use rust_glass::{headless::Headless, input::Event as E};
+use rustify_player::{UpcomingItem, UpcomingSource};
+
+struct Demo(Desk, ImageId, Arc<PlayerState>, bool);
+impl App for Demo {
+    fn zoom(&self) -> f32 {
+        1.
+    }
+    fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+        self.0.tick(ctx);
+        (self.0.audio, self.0.v.bar_old) = (self.2.clone(), None);
+        if self.3 {
+            ctx.quality = rust_glass::Quality::Plain
+        }
+        self.0.shell(ctx, self.1)
+    }
+}
+struct First(ImageId, bool);
+impl App for First {
+    fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+        if self.1 {
+            ctx.quality = rust_glass::Quality::Plain
+        }
+        background(ctx, self.0, DUSK);
+        skin::choose(ctx);
+    }
+}
+
+/// The second song of an album, stopped in the middle, and what follows it.
+fn song() -> PlayerState {
+    let all = fixture::all_tracks();
+    PlayerState {
+        now_playing: Some(all[1].clone()),
+        context_uri: "spotify:album:water".into(),
+        context_label: "Long Way Down to Water".into(),
+        context_len: 10,
+        context_index: 1,
+        paused: true,
+        position_ms: 74_000,
+        duration_ms: all[1].duration_ms,
+        volume: 0.6,
+        shuffle: true,
+        format_label: "FLAC 16-bit".into(),
+        stream_format: Some(16),
+        upcoming: Arc::new((2..12).map(|i| UpcomingItem { source: UpcomingSource::Context(i), track: all[i * 3].clone() }).collect()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn looks() {
+    assert!(fixture::active(), "set RUSTIFY_FIXTURE, or this test would sign in for real");
+    std::env::set_var("SPOTIFY_ACCESS_TOKEN", "fixture");
+    let out = PathBuf::from(std::env::var_os("LAB_OUT").expect("LAB_OUT names a folder"));
+    std::fs::create_dir_all(&out).unwrap();
+    let only = std::env::var("LOOKS").unwrap_or_default();
+    let wanted = |name: &str| only.is_empty() || only.split(',').any(|o| o.split('+').all(|o| name.contains(o)));
+    let (plain, theme) = (std::env::var_os("LOOKS_PLAIN").is_some(), std::env::var("LOOKS_THEME").ok());
+    i18n::set(i18n::Language::Turkish);
+    for (tag, skin) in [("glass", Skin::Glass), ("spotify", Skin::Spotify)] {
+        for (size, w, h, ppp) in [("desk", 1440, 900, 1.), ("small", 760, 560, 1.), ("wide", 1904, 1026, 1.), ("phone", 720, 1600, 2.)] {
+            let name = |s: &str| format!("{tag}-{size}-{s}");
+            let screens = [
+                "first", "home", "list", "listdown", "album", "artist", "search", "browse", "library", "stage", "lyrics", "stagelist", "queue", "details", "themes", "themesdown", "theme",
+                "settings", "settingsdown", "menu",
+            ];
+            if !screens.iter().any(|s| wanted(&name(s))) {
+                continue;
+            }
+            let mut host = Headless::new(w, h, ppp).expect("a GPU");
+            host.ctx.theme.dark = true;
+            host.ctx.theme.accent = ACCENT;
+            host.ctx.theme.body_size = 15.;
+            add_fonts(&mut host.ctx);
+            css::set_skin(skin);
+            Look::of(skin, &Default::default()).apply(&mut host.ctx);
+            css::apply_to_context(&mut host.ctx, ACCENT);
+            let glow = glow(&mut host.ctx);
+            let save = |host: &Headless, name: &str| image::RgbaImage::from_raw(w, h, host.pixels()).expect("a full frame").save(out.join(format!("{name}.png"))).expect("a writable folder");
+            if wanted(&name("first")) {
+                host.settle(&mut First(glow, plain), 1.);
+                save(&host, &name("first"))
+            }
+            let mut desk = Desk::new(AuthSession::from_default().await.expect("fixture session"));
+            desk.extra.skin = Some(skin);
+            desk.extra.reduce = std::env::var_os("LOOKS_STILL").is_some();
+            desk.look = Look::of(skin, &Default::default());
+            desk.extra.language = Some(i18n::Language::Turkish);
+            i18n::set(i18n::Language::Turkish);
+            (desk.updater, desk.news, desk.v.restore) = (Default::default(), None, None);
+            let mut app = Demo(desk, glow, Arc::new(song()), plain);
+            // Until pages and covers have arrived and motion has settled.
+            let settle = |host: &mut Headless, app: &mut Demo| {
+                let start = Instant::now();
+                loop {
+                    for _ in 0..3 {
+                        host.step(app, 1. / 60., &[]);
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                    if start.elapsed().as_millis() > 500 && app.0.loading.is_empty() && app.0.art.idle() {
+                        break;
+                    }
+                    assert!(start.elapsed().as_secs() < 25, "still loading: {:?}", app.0.loading.keys());
+                }
+                host.settle(app, 2.5)
+            };
+            settle(&mut host, &mut app);
+            if let Some(id) = &theme {
+                app.0.go(Route::Themes);
+                settle(&mut host, &mut app);
+                app.0.use_theme_named(&mut host.ctx, id);
+            }
+            for s in screens.into_iter().skip(1).filter(|s| wanted(&name(s))) {
+                let v = &mut app.0.v;
+                (v.expanded, v.pane, v.menu, v.stage.mode) = (false, Pane::None, None, 0);
+                let mut scroll = 0.;
+                let route = match s {
+                    "list" => Route::item("spotify:playlist:m_road"),
+                    "listdown" => {
+                        scroll = 520.;
+                        Route::item("spotify:playlist:m_road")
+                    }
+                    "album" => Route::item("spotify:album:arcade"),
+                    "artist" => Route::item("spotify:artist:vera"),
+                    "search" => Route::Search("vera".into()),
+                    "browse" => Route::Search(String::new()),
+                    "library" => Route::library(),
+                    "themes" => Route::Themes,
+                    "themesdown" => {
+                        scroll = 700.;
+                        Route::Themes
+                    }
+                    "theme" => Route::Theme(themes::official(skin).into()),
+                    "settings" => Route::Settings,
+                    "settingsdown" => {
+                        scroll = 900.;
+                        Route::Settings
+                    }
+                    _ => Route::home(),
+                };
+                app.0.go(route);
+                match s {
+                    "stage" | "lyrics" | "stagelist" => {
+                        app.0.v.expanded = true;
+                        app.0.v.stage.mode = ["stage", "lyrics", "stagelist"].iter().position(|n| *n == s).unwrap()
+                    }
+                    "queue" => app.0.v.pane = Pane::Queue,
+                    "details" => app.0.v.pane = Pane::Details,
+                    _ => (),
+                }
+                settle(&mut host, &mut app);
+                let mid = vec2(w as f32, h as f32) / ppp * 0.5;
+                host.step(&mut app, 1. / 60., &[E::PointerMoved(mid)]);
+                // Back to the beginning, since a page remembers where it was.
+                host.step(&mut app, 1. / 60., &[E::Scroll(vec2(0., 50_000.))]);
+                host.settle(&mut app, 1.);
+                if scroll > 0. {
+                    host.step(&mut app, 1. / 60., &[E::Scroll(vec2(0., -scroll))]);
+                }
+                if s == "menu" {
+                    host.step(&mut app, 1. / 60., &[E::SecondaryDown]);
+                }
+                host.step(&mut app, 1. / 60., &[E::PointerLeft]);
+                settle(&mut host, &mut app);
+                save(&host, &name(s))
+            }
+        }
+    }
+    i18n::set(i18n::Language::English)
+}

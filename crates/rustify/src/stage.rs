@@ -26,7 +26,7 @@ fn columns(a: Rect) -> (Rect, f32, bool) {
 }
 /// Width of the column with the cover next to the lyrics.
 fn cover_column(w: f32) -> f32 {
-    (w * 0.36).clamp(256., 400.)
+    if css::spotify() { (w * 0.36).clamp(256., 400.) } else { (w * 0.41).clamp(256., 440.) }
 }
 /// Where the lyrics are. Without room for both they take the place of the cover.
 fn lyrics_place(a: Rect) -> Rect {
@@ -677,20 +677,34 @@ impl Desk {
         }
         if song.as_ref().is_some_and(|t| t.narration.is_some()) {
             self.v.seek = None;
-        } else {
+        } else if css::spotify() {
             self.progress(ui, sub(a, -4., 112., w + 8., 32.));
+        } else {
+            self.progress_wide(ui, sub(a, 0., 100., w, 44.));
         }
-        self.transport(ui, vec2(a.center().x, a.top() + 176.), if w < 300. { 0.9 } else { 1.1 });
+        self.transport(ui, vec2(a.center().x, a.top() + 176.), if css::spotify() { if w < 300. { 0.9 } else { 1.1 } } else { (w / 256.).clamp(1., 1.3) });
         let y = 220.;
-        self.volume(ui, sub(a, -6., y + 1., (w - 128.).min(170.), 34.));
+        // The devices are there as well where they fit next to a volume that can be used.
+        let devices = !css::spotify() && w >= 300.;
+        let tools = if devices { 164. } else { 128. };
+        self.volume(ui, sub(a, -6., y + 1., (w - tools).min(170.), 34.));
         let words = self.v.stage.mode == 1;
-        if icon(ui, "stage-words", sub(a, w - 108., y, 36., 36.), Icon::Lyrics, tr("Lyrics"), words) {
+        let mut x = w - tools + 20.;
+        if icon(ui, "stage-words", sub(a, x, y, 36., 36.), Icon::Lyrics, tr("Lyrics"), words) {
             self.show_mode(if words { 0 } else { 1 })
         }
-        if icon(ui, "stage-next", sub(a, w - 72., y, 36., 36.), Icon::MusicQueue, tr("Queue"), self.v.pane == Pane::Queue) {
+        x += 36.;
+        if icon(ui, "stage-next", sub(a, x, y, 36., 36.), Icon::MusicQueue, tr("Queue"), self.v.pane == Pane::Queue) {
             self.flip(Pane::Queue)
         }
-        self.more_button(ui, sub(a, w - 36., y, 36., 36.), true)
+        x += 36.;
+        if devices {
+            if icon(ui, "stage-devices", sub(a, x, y, 36., 36.), Icon::Connect, tr("Devices"), self.v.pane == Pane::Connect) {
+                self.flip(Pane::Connect)
+            }
+            x += 36.
+        }
+        self.more_button(ui, sub(a, x, y, 36., 36.), true)
     }
     /// Everything about the current song: its cover, the people behind it, what comes next.
     pub fn details(&mut self, ui: &mut Ui) {

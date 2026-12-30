@@ -5,6 +5,37 @@ const MOST_BLUR: f32 = 56.;
 /// Corner radius of the panels. The most is half of the player's height, so its ends are round.
 const ROUND: (f32, f32) = (4., 42.);
 
+/// The one glass there is: clear, with an even hairline for an edge and a soft shadow. It still bends
+/// what lies behind its rim, but nothing glows, glitters or breaks into colors.
+const THICK: Material = Material {
+    refraction: 26.,
+    depth: 20.,
+    outer_refraction: 0.,
+    dispersion: 0.,
+    dark_range: (0.15, 0.34),
+    saturation: 1.35,
+    rim: 0.34,
+    rim_width: 0.7,
+    rim_base: 0.6,
+    dark_edge: 0.,
+    light_spill: 0.,
+    inner_glow: 0.,
+    inner_shadow: 0.,
+    shadow: 0.2,
+    shadow_radius: 26.,
+    shadow_y: 8.,
+    shadow_tint: 0.,
+    ..Material::THICK
+};
+/// The same for controls.
+const REGULAR: Material = Material { refraction: 14., depth: 12., shadow: 0.1, shadow_radius: 12., shadow_y: 4., ..THICK };
+
+/// The glass of the version that is shown, for panels and for controls. The Spotify version paints
+/// it flat.
+pub fn materials() -> (Material, Material) {
+    if css::spotify() { (Material::THICK, Material::REGULAR) } else { (THICK, REGULAR) }
+}
+
 /// Everything is in percent. `None` is what the interface, or the listener's own style, says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -47,7 +78,8 @@ impl GlassStyle {
         }
         let own = css::active();
         let [bend, shine] = [(self.bend, own.refraction), (self.shine, own.edge_light)].map(|(p, own)| p.map(|p| part(p) * 2.).or(own).unwrap_or(1.));
-        for (m, usual) in [(&mut theme.thick, Material::THICK), (&mut theme.regular, Material::REGULAR)] {
+        let (thick, regular) = materials();
+        for (m, usual) in [(&mut theme.thick, thick), (&mut theme.regular, regular)] {
             m.refraction = usual.refraction * bend;
             m.outer_refraction = usual.outer_refraction * bend;
             m.dispersion = usual.dispersion * bend;
@@ -65,7 +97,7 @@ fn part(percent: u8) -> f32 {
 #[test]
 fn untouched_glass_is_the_usual_one() {
     let mut ctx = Context::default();
-    ctx.theme.thick.blur = Look::default().blur;
+    Look::default().apply(&mut ctx);
     let before = ctx.theme.clone();
     GlassStyle::default().apply(&mut ctx);
     assert_eq!(ctx.theme, before);

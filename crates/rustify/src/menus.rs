@@ -1342,7 +1342,7 @@ impl Desk {
                                 tr("Couldn’t update profile. Try again."),
                                 12.5,
                                 Weight::Regular,
-                                PINK,
+                                warn_color(),
                             );
                         }
                         ui.space(10.);
@@ -1373,7 +1373,7 @@ impl Desk {
                             ui.space(8.);
                             let line = row(ui, 20.);
                             let said = if invitation.is_some() { tr("Couldn’t join this Blend. Try again.") } else { tr("Couldn’t open this invite. Try again.") };
-                            text(ui, line, said, 13., Weight::Regular, PINK);
+                            text(ui, line, said, 13., Weight::Regular, warn_color());
                         }
                         match join {
                             Some(label) => {
@@ -1412,13 +1412,13 @@ impl Desk {
                                 let down = press(ui, &r);
                                 let item = b.shrink(down * 1.5);
                                 let danger = entry.danger;
-                                let icon_color = if danger || entry.icon == Icon::Heart {
-                                    PINK
+                                let icon_color = if danger || entry.icon == Icon::Heart && css::spotify() {
+                                    warn_color()
                                 } else {
                                     MUTED.lerp(WHITE, hv)
                                 };
                                 let text_color = if danger {
-                                    PINK
+                                    warn_color()
                                 } else {
                                     WHITE.lerp(MUTED, 0.08 * (1. - hv))
                                 };
@@ -1982,7 +1982,7 @@ impl Desk {
                             } else {
                                 Icon::Music
                             };
-                            let ic = if is_liked { PINK } else { MUTED.lerp(WHITE, h) };
+                            let ic = if is_liked && css::spotify() { PINK } else { MUTED.lerp(WHITE, h) };
                             ui.painter()
                                 .icon(vec2(b.left() + 19., b.center().y), 17., icon, ic);
                             let c = MUTED.lerp(WHITE, h);
@@ -2030,7 +2030,7 @@ fn submenu_row(ui: &mut Ui, key: impl std::hash::Hash, label: &str, icon: Option
     let (r, h) = hit_line(ui, ("submenu-row", key), b, label);
     let down = press(ui, &r);
     let item = b.shrink(down * 1.5);
-    let color = if danger { PINK } else { MUTED.lerp(WHITE, h) };
+    let color = if danger { warn_color() } else { MUTED.lerp(WHITE, h) };
     let mut p = ui.painter();
     p.fill(item, 12., Color::white(0.105 * h));
     p.stroke(item, 12., 1., Color::white(0.075 * h));
@@ -2050,7 +2050,7 @@ fn submenu_row(ui: &mut Ui, key: impl std::hash::Hash, label: &str, icon: Option
         label,
         14.5,
         Weight::Medium,
-        if danger { PINK } else { WHITE },
+        if danger { warn_color() } else { WHITE },
     );
     SubRow {
         clicked: r.clicked(),

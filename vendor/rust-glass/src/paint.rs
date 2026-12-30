@@ -716,13 +716,14 @@ impl Painter<'_> {
         // original geometry, clipping, theme and input with a single tint pass.
         // A GPU that cannot keep up with glass gets the same, see `Quality::Plain`.
         if self.paint.software || self.paint.plain {
-            let base = Color::hex(0xf3f7ff).lerp(Color::hex(0x121e3a),g.darkness);
+            let base = Color::hex(0xf6f6f8).lerp(Color::hex(0x202024),g.darkness);
             for sh in &g.shapes {
                 let lens = m.glass_tint_response < 0.1 || m.blur <= 0.01;
-                let opacity = if lens { 0.10 } else if self.paint.reduce_transparency { 1.0 } else { 0.80 };
+                // Nothing is blurred here, so words below would be read through anything clearer.
+                let opacity = if lens { 0.10 } else if self.paint.reduce_transparency { 1.0 } else { 0.95 };
                 let tint = sh.tint.or(m.tint).unwrap_or(base.alpha(opacity));
                 self.fill(sh.rect, sh.corner, tint.fade(g.presence));
-                self.stroke(sh.rect, sh.corner, 1.0, Color::white(0.25*g.presence));
+                self.stroke(sh.rect, sh.corner, 1.0, Color::white(0.12*g.presence));
             }
             return;
         }

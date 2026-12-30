@@ -362,19 +362,13 @@ impl Desk {
         let size = if flat {
             (width * 0.034).clamp(24., 48.)
         } else if big {
-            (width * 0.045).clamp(29., 64.)
+            (width * 0.042).clamp(25., 44.)
         } else {
             20.
         } * [0.85, 1., 1.16][self.extra.lyric_size.min(2)];
-        let centered = big && !flat;
+
         let wrap = width * if big { 0.83 } else { 0.90 };
-        let style = TextStyle::new(size).weight(Weight::Bold).wrap(wrap).align(if centered {
-            TextAlign::Center
-        } else if l.is_rtl {
-            TextAlign::Right
-        } else {
-            TextAlign::Left
-        });
+        let style = TextStyle::new(size).weight(Weight::Bold).wrap(wrap).align(if l.is_rtl { TextAlign::Right } else { TextAlign::Left });
         let small_style = TextStyle { size: size * 0.72, weight: Weight::Semibold, ..style };
         // A translation goes smaller and quieter under its line.
         let said_style = TextStyle { size: size * 0.6, weight: Weight::Medium, ..style };
@@ -438,7 +432,7 @@ impl Desk {
                 restore_scroll_offset(ui, "lines", vec2(0., line_y))
             }
             let mode = if self.extra.reduce { LyricMode::Line } else { self.extra.lyric_mode };
-            let tint = song.color.map(Color::hex).unwrap_or(accent_color()).lerp(WHITE, 0.80);
+            let tint = if css::spotify() { song.color.map(Color::hex).unwrap_or(accent_color()).lerp(WHITE, 0.80) } else { text_color() };
             let mut next = laid.get(active.map_or(0, |n| n + 1)).map(|r| r.0.from.saturating_sub(now).max(1));
             let mut wake = |ms: u64| next = Some(next.map_or(ms, |n| n.min(ms)));
             let fade = (b.height() * 0.22).min(size * 2.7);
@@ -471,19 +465,10 @@ impl Desk {
                         }
                     };
                     // Lines grow from here.
-                    let origin = vec2(
-                        if centered {
-                            b.center().x
-                        } else if l.is_rtl {
-                            b.right() - 8.
-                        } else {
-                            b.left() + 6.
-                        },
-                        r.center().y,
-                    );
+                    let origin = vec2(if l.is_rtl { b.right() - 8. } else { b.left() + 6. }, r.center().y);
                     let Some(i) = line.line else {
                         if lit > 0.02 {
-                            let side = if centered { 0. } else if l.is_rtl { -0.6 } else { 0.6 };
+                            let side = if l.is_rtl { -0.6 } else { 0.6 };
                             let part = now.saturating_sub(line.from) as f32 / (line.until - line.from).max(1) as f32;
                             dots(ui, origin + vec2(side * size, 0.), size, part, lit, shade(false, 0.), self.extra.reduce || picking);
                             if on && !picking {
@@ -506,7 +491,7 @@ impl Desk {
                         }
                         let (response, h) = hit(ui, j, vr, text);
                         let origin = vec2(origin.x, vr.center().y);
-                        let left = |x: &TextLayout| origin.x - x.size.x * if centered { 0.5 } else if l.is_rtl { 1. } else { 0. };
+                        let left = |x: &TextLayout| origin.x - if l.is_rtl { x.size.x } else { 0. };
                         let at = vec2(left(&main), vr.center().y - height * 0.5);
                         let said_at = said.as_ref().map(|t| (vec2(left(t), vr.bottom() + said_gap), t));
                         if let (Some(p), Some(inks)) = (self.v.lyric_pick.as_mut(), inks) {
@@ -583,7 +568,7 @@ impl Desk {
         if let Some(count) = self.v.lyric_pick.as_ref().map(|p| p.lines.len()) {
             // Under the lines, the way they stand.
             let w = if big { width.min(560.) } else { width };
-            let x = if centered { b.center().x - w * 0.5 } else if l.is_rtl { b.right() - w } else { b.left() };
+            let x = if l.is_rtl { b.right() - w } else { b.left() };
             match pick_bar(ui, rect(x, a.bottom() - BAR, w, BAR), count) {
                 Some(BarPress::Create) => self.v.lyric_card = self.v.lyric_pick.take().and_then(|p| p.card()),
                 Some(BarPress::Cancel) => self.v.lyric_pick = None,

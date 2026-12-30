@@ -69,7 +69,7 @@ impl Paint {
         if css::spotify() {
             Self { yours: [Color::hex(0x333333); 2], answer: None, send: accent_color(), arrow: Color::BLACK }
         } else {
-            Self { yours: [Color::hex(0x3d9dff), Color::hex(0x0a78ff)], answer: Some(Color::white(0.13)), send: Color::BLUE, arrow: Color::WHITE }
+            Self { yours: [Color::hex(0x55555c); 2], answer: Some(Color::white(0.09)), send: text_color(), arrow: ink_color() }
         }
     }
 }

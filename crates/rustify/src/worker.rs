@@ -1110,12 +1110,13 @@ fn prepare_cover(img: image::DynamicImage, most: u32) -> Cover {
     let small = resized(&img, 80, 80, fast_image_resize::FilterType::Bilinear);
     // From the small one: summing the pixels of a large picture of 16 bits overflows.
     let avg = small.thumbnail_exact(1, 1).to_rgb8().get_pixel(0, 0).0;
-    let mut backdrop = small.blur(3.2).to_rgba8().into_raw();
+    // So soft that no shape of the cover is left behind the text, only where its colors are.
+    let mut backdrop = small.blur(6.5).to_rgba8().into_raw();
     // Lift dark covers and preserve the original hue under the contrast scrim.
     for px in backdrop.chunks_exact_mut(4) {
         let l = (px[0] as f32 + px[1] as f32 + px[2] as f32) / 3.;
         for c in &mut px[..3] {
-            *c = (l * 1.12 + (*c as f32 - l) * 1.62).clamp(0., 255.) as u8
+            *c = (l * 1.12 + (*c as f32 - l) * 1.55).clamp(0., 255.) as u8
         }
     }
     let img = if img.width().max(img.height()) > most {

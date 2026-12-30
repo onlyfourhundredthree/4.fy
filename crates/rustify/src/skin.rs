@@ -1,113 +1,111 @@
-//! The choice between the two versions of the interface, on the first start and in Settings.
+//! The choice between the two versions of the interface on the first start, and what puts one on.
 use super::*;
-use rust_glass::accessibility::Role;
+use rust_glass::{accessibility::Role, text::TextAlign};
 
-/// A version in a few strokes.
-fn preview(ui: &mut Ui, a: Rect, skin: Skin) {
-    let k = a.width() / 100.;
-    let at = |x: f32, y: f32, w: f32, h: f32| sub(a, x * k, y * k, w * k, h * k);
-    let line = Color::white(0.32);
+/// A cover in a few shapes for the pictures of the first start, when there is no song yet.
+fn dusk(ui: &mut Ui, a: Rect, corner: f32) {
+    let sea = a.top() + a.height() * 0.58;
+    let sun = Rect::from_center_size(vec2(a.left() + a.width() * 0.6, sea - a.height() * 0.13), Vec2::splat(a.width() * 0.34));
     let mut p = ui.painter();
+    let inside = p.add_mask(a, corner, false, Default::default());
+    p.with_mask(inside, |p| {
+        p.gradient(Rect { min: a.min, max: vec2(a.right(), sea) }, 0., Color::hex(0x2a2f5c), Color::hex(0xf0a06e), vec2(0., 1.));
+        p.fill(sun, Corner::Capsule, Color::hex(0xfceccd));
+        p.gradient(Rect { min: vec2(a.left(), sea), max: a.max }, 0., Color::hex(0xc4603f), Color::hex(0x1d2448), vec2(0., 1.))
+    })
+}
+/// The pictures that both versions are shown with there.
+fn sample(ui: &mut Ui, a: Rect, corner: f32, n: usize) {
+    const COLORS: [(u32, u32); 4] = [(0x1f5f66, 0xe7a35c), (0x2b4f86, 0x9db7d6), (0x2f8a78, 0xf0e3cf), (0xd9542f, 0xf6c445)];
+    match n.checked_sub(1).and_then(|n| COLORS.get(n)) {
+        Some((top, bottom)) => ui.painter().gradient(a, corner, Color::hex(*top), Color::hex(*bottom), vec2(0.3, 1.)),
+        None => dusk(ui, a, corner),
+    }
+}
+/// What a version is like, in a few words.
+pub fn note(skin: Skin) -> &'static str {
     match skin {
-        Skin::Spotify => {
-            let panel = Color::hex(0x121212);
-            p.fill(a, 6., Color::hex(0));
-            p.fill(at(40., 2.5, 26., 4.), Corner::Capsule, Color::hex(0x2a2a2a));
-            p.fill(at(34., 2.5, 4., 4.), Corner::Capsule, Color::hex(0x2a2a2a));
-            p.fill(at(2., 9., 20., 40.), 3., panel);
-            p.fill(at(24., 9., 74., 40.), 3., panel);
-            p.gradient(at(24., 9., 74., 22.), 3., Color::hex(0x3f6db5), panel, vec2(0., 1.));
-            p.fill(at(28., 13., 13., 13.), 2., Color::hex(0x8fb4e8));
-            p.fill(at(44., 19., 30., 5.), 2., Color::WHITE);
-            p.fill(at(28., 29., 5., 5.), Corner::Capsule, Color::hex(0x1ed760));
-            for n in 0..3 {
-                p.fill(at(28., 37. + n as f32 * 4., 40., 1.4), 1., line);
-            }
-            for n in 0..5 {
-                p.fill(at(4., 12. + n as f32 * 7., 5., 5.), 1.5, Color::hex(0x3a3a3a));
-                p.fill(at(11., 13.8 + n as f32 * 7., 8., 1.4), 1., line);
-            }
-            p.fill(at(36., 55.5, 28., 1.), 1., line);
-            p.fill(at(48., 50.7, 3.6, 3.6), Corner::Capsule, Color::WHITE);
-            p.fill(at(3., 51., 6., 6.), 1.5, Color::hex(0x8fb4e8));
-        }
-        Skin::Glass => {
-            let glass = Color::white(0.15);
-            p.gradient(a, 6., Color::hex(0x6d55b8), Color::hex(0x1b1a3a), vec2(0.4, 1.));
-            p.fill(at(3., 3., 22., 42.), 5., glass);
-            p.fill(at(28., 3., 8., 4.), Corner::Capsule, glass);
-            p.fill(at(44., 3., 36., 4.), Corner::Capsule, Color::white(0.24));
-            p.fill(at(93., 3., 4., 4.), Corner::Capsule, Color::hex(0xe7beff));
-            p.fill(at(28., 12., 13., 13.), 3., Color::hex(0xe7beff));
-            p.fill(at(44., 14., 28., 4.), 2., Color::WHITE);
-            for n in 0..5 {
-                if n < 4 {
-                    p.fill(at(28., 29. + n as f32 * 4.4, 52., 1.4), 1., line);
-                }
-                p.fill(at(6., 6. + n as f32 * 7.6, 5., 5.), 1.5, Color::white(0.24));
-                p.fill(at(13., 7.8 + n as f32 * 7.6, 9., 1.4), 1., line);
-            }
-            p.fill(at(3., 48., 94., 9.), 5., Color::white(0.24));
-            p.fill(at(4.5, 49.5, 6., 6.), 2., Color::hex(0xe7beff));
-            p.fill(at(47.3, 49.8, 5.4, 5.4), Corner::Capsule, Color::WHITE);
-            p.fill(at(78., 51.8, 15., 1.4), 1., line);
-        }
+        Skin::Glass => tr("The color of the cover, plain glass"),
+        Skin::Spotify => tr("Like the desktop app, the lightest one"),
     }
 }
-/// How tall [`cards`] are when they get `w`.
-pub fn cards_height(w: f32) -> f32 {
-    ((w - 16.) * 0.5 - 24.) * 0.6 + 102.
-}
-/// Both versions next to each other. Returns the one that was pressed.
-pub fn cards(ui: &mut Ui, a: Rect, on: Option<Skin>) -> Option<Skin> {
-    let w = (a.width() - 16.) * 0.5;
-    let mut picked = None;
-    for (n, (skin, name)) in Skin::ALL.into_iter().enumerate() {
-        let b = sub(a, n as f32 * (w + 16.), 0., w, a.height());
-        let what = match skin {
-            Skin::Spotify => tr("Looks like the desktop app. Lightest on the GPU."),
-            Skin::Glass => tr("Blurred glass over the artwork."),
-        };
-        let (r, h) = hit_line(ui, ("skin", n), b, name);
-        if let Some(node) = ui.ctx.access_edit(r.id) {
-            node.label = format!("{name}. {what}");
-            // Nothing is chosen on the first start.
-            if on.is_some() {
-                node.role = Role::RadioButton;
-                node.toggled(on == Some(skin));
-            }
-        }
-        let t = ui.ctx.animate_bool(r.id.with("on"), on == Some(skin), Tuning::SNAP);
-        ui.painter().fill(b, 12., Color::white(0.06 + 0.05 * h));
-        ui.painter().stroke(b, 12., 2., accent_color().fade(t.max(h * 0.5)));
-        let pic = sub(b, 12., 12., w - 24., (w - 24.) * 0.6);
-        preview(ui, pic, skin);
-        text(ui, sub(b, 14., pic.height() + 20., w - 28., 24.), name, 16., Weight::Bold, WHITE);
-        let l = clamp(ui, what, 13., Weight::Regular, w - 28., 2);
-        ui.painter().text(vec2(b.left() + 14., pic.bottom() + 34.), &l, muted_color());
-        if r.clicked() {
-            picked = Some(skin)
-        }
-    }
-    picked
-}
-/// The first thing a new listener sees.
+/// The first thing a new listener sees. Both versions are there as small windows, and nothing happens
+/// before the button below them is pressed.
 pub fn choose(ctx: &mut Context) -> Option<Skin> {
     let s = ctx.screen;
-    let w = (s.width() - 64.).min(820.);
-    let h = cards_height(w);
-    let area = Rect::from_center_size(s.center(), vec2(w, h + 104.));
-    region(ctx, "choose-skin", area, |ui| {
-        let (title, note) = (tr("How should Fourify look?"), tr("You can switch at any time on the Themes page."));
-        let (a, b) = (sub(area, 0., 0., w, 44.), sub(area, 0., 48., w, 24.));
+    // Side by side, or one below the other on a phone.
+    let tall = s.width() < 600.;
+    let id = Id::new("first-look");
+    let mut on: Skin = ctx.try_get(id).unwrap_or_default();
+    let mut done = false;
+    region(ctx, "choose-skin", s, |ui| {
+        let (title, words) = (tr("How should Fourify look?"), tr("You can switch at any time on the Themes page."));
+        let side = if tall { 24. } else { 40. };
+        let room = s.width() - 2. * side;
+        let sizes: &[f32] = if tall { &[27., 24., 21.] } else if s.height() < 620. { &[32., 27.] } else { &[42., 34., 27.] };
+        let size = fit_title(ui, title, room, sizes);
+        let words = ui.layout_text(words, &TextStyle::new(if tall { 14. } else { 15. }).wrap(room.min(420.)).align(TextAlign::Center));
+        // Little is left between the parts of a low window.
+        let gap = ((s.height() - 430.) * 0.12).clamp(12., 44.);
+        let (line, below, button_h) = ((size * 1.24).round(), if tall { 56. } else { 60. }, 46.);
+        let rest = line + 6. + words.size.y + gap + button_h + gap;
+        let free = s.height() - 24. - rest;
+        let shape = themes::SHAPE;
+        let w = if tall {
+            ((free - 2. * below - 16.) * 0.5 / shape).min(room - 24.).min(340.)
+        } else {
+            ((free - below) / shape).min((room - 36.) * 0.5).min(420.)
+        };
+        let w = w.max(120.).round();
+        let h = (w * shape).round();
+        let all = rest + if tall { 2. * (h + below) + 16. } else { h + below };
+        let mut y = s.top() + ((s.height() - all) * 0.5).max(12.);
+        let a = rect(s.left() + side, y, room, line);
         mark_heading(ui, a, title);
-        center(ui, a, title, 32., Weight::Bold, WHITE);
+        center(ui, a, title, size, Weight::Bold, WHITE);
+        y += line + 6.;
+        let b = rect(s.center().x - words.size.x.max(room.min(420.)) * 0.5, y, room.min(420.), words.size.y);
         if let Some(n) = ui.access(ui.make_id("note"), Role::Label, b) {
-            n.label(note);
+            n.label(tr("You can switch at any time on the Themes page."));
         }
-        center(ui, b, note, 15., Weight::Regular, MUTED);
-        cards(ui, sub(area, 0., 104., w, h), None)
-    })
+        ui.painter().text(b.min, &words, muted_color());
+        y += words.size.y + gap;
+        let left = s.center().x - if tall { w * 0.5 } else { w + 18. };
+        for (n, (skin, name)) in Skin::ALL.into_iter().rev().enumerate() {
+            let a = if tall { rect(left, y + n as f32 * (h + below + 16.), w, h + below) } else { rect(left + n as f32 * (w + 36.), y, w, h + below) };
+            let pic = sub(a, 0., 0., w, h);
+            let (r, over) = hit_line(ui, ("skin", n), a, name);
+            if let Some(node) = ui.ctx.access_edit(r.id) {
+                node.label = format!("{name}. {}", note(skin));
+                node.role = Role::RadioButton;
+                node.toggled(on == skin);
+            }
+            let t = ui.ctx.animate_bool(r.id.with("on"), on == skin, Tuning::SNAP).clamp(0., 1.);
+            let scene = themes::Scene { wall: None, color: Color::hex(DUSK), art: &mut sample };
+            themes::window(ui, pic, Default::default(), skin, scene);
+            themes::ring(ui, pic, t, over);
+            let at = pic.bottom() + 13.;
+            if tall {
+                let b = rect(pic.left(), at, w - 34., 20.);
+                text(ui, b, name, 15.5, Weight::Bold, WHITE);
+                text(ui, b.translate(vec2(0., 21.)), note(skin), 13., Weight::Regular, MUTED);
+                themes::tick(ui, vec2(pic.right() - 11., at + 20.), t)
+            } else {
+                let b = rect(pic.left(), at + 4., w, 22.);
+                center(ui, b, name, 17., Weight::Bold, WHITE);
+                center(ui, b.translate(vec2(0., 24.)), note(skin), 13.5, Weight::Regular, MUTED)
+            }
+            if r.clicked() {
+                on = skin
+            }
+        }
+        y += all - rest + gap;
+        let wide = if tall { w } else { button_width(ui, tr("Continue"), 15., 56., 148.) };
+        let b = Rect::from_center_size(vec2(s.center().x, y + button_h * 0.5), vec2(wide, button_h));
+        done = button(ui, "continue", b, tr("Continue"), None, 15., Tone::Main, true)
+    });
+    ctx.set(id, on);
+    done.then_some(on)
 }
 /// Remembers the choice of somebody who has not signed in yet. Afterwards [`Desk::save`] does.
 pub fn store(skin: Skin) {

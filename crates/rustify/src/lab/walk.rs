@@ -936,13 +936,15 @@ fn the_first_start_asks_for_a_version() {
         image.save(out.join(format!("sp-00-{tag}-choice.png"))).expect("a writable folder");
         let named = |role, start: &str| host.ctx.access_nodes().iter().find(|n| n.role == role && n.label.starts_with(start)).map(|n| n.rect);
         assert!(named(Role::Heading, "How should").is_some() && named(Role::Label, "You can switch").is_some());
-        let card = named(Role::Button, "Spotify. Looks").expect("a card");
-        assert!(host.ctx.screen.contains(card.min) && host.ctx.screen.contains(card.max), "{tag}: {card:?}");
-        for e in [E::PointerMoved(card.center()), E::PointerDown, E::PointerUp] {
-            host.step(&mut app, 1. / 60., &[e]);
+        let (card, go) = (named(Role::RadioButton, "Spotify. ").expect("a card"), named(Role::Button, "Continue").expect("a button"));
+        assert!([card, go].iter().all(|a| host.ctx.screen.contains(a.min) && host.ctx.screen.contains(a.max)), "{tag}: {card:?} {go:?}");
+        for (a, then) in [(card, None), (go, Some(Skin::Spotify))] {
+            for e in [E::PointerMoved(a.center()), E::PointerDown, E::PointerUp] {
+                host.step(&mut app, 1. / 60., &[e]);
+            }
+            host.step(&mut app, 1. / 60., &[]);
+            assert_eq!(app.0, then, "only the button goes on");
         }
-        host.step(&mut app, 1. / 60., &[]);
-        assert_eq!(app.0, Some(Skin::Spotify));
     }
 }
 #[tokio::test(flavor = "multi_thread")]
@@ -2749,7 +2751,8 @@ async fn themes_are_a_page() {
     w.save("63-themes-glass");
     let label = |w: &Walk, s: &str| w.host.ctx.access_nodes().iter().any(|n| n.label == s);
     assert!(w.desk().route == Route::Themes && label(&w, "Liquid Glass") && label(&w, "Spotify"));
-    // The page of a theme has pictures, the author and the days.
+    // The page of a theme has pictures, the author and the days. Another press on the chosen one
+    // leads there.
     w.click("Liquid Glass");
     w.wait().await;
     assert!(w.desk().route == Route::Theme("liquid-glass".into()) && !label(&w, "Edit theme") && !label(&w, "Use theme"));
@@ -2765,21 +2768,18 @@ async fn themes_are_a_page() {
     w.save("63-theme-page-below");
     w.scroll_up().await;
     w.go(Route::Themes).await;
-    // The button on the picture wears a theme at once.
+    // A press on another one wears it at once.
     let usual = css::active();
     let card = w.node("Spotify").unwrap().rect;
     w.at(card.center());
     w.frames(40);
     w.save("63-themes-over");
-    w.click("Use “Spotify”");
+    w.click("Spotify");
     w.wait().await;
     assert!(css::spotify() && w.desk().route == Route::Themes);
     w.save("63-themes-spotify");
     assert!(!label(&w, "From the theme"), "there is no cover behind the panels");
-    let card = w.node("Liquid Glass").unwrap().rect;
-    w.at(card.center());
-    w.frames(40);
-    w.click("Use “Liquid Glass”");
+    w.click("Liquid Glass");
     w.wait().await;
     assert!(!css::spotify() && css::active() == usual);
     // A color theme needs one press, and its colors come slowly.
@@ -2834,11 +2834,11 @@ async fn themes_are_a_page() {
     w.wait().await;
     let mine = folder.join("my-theme.css");
     let text = std::fs::read_to_string(&mine).expect("a file to write in");
-    assert!(text.contains("@base glass") && text.contains("@colors nord") && text.contains("--radius: 26px"), "{text}");
+    assert!(text.contains("@base glass") && text.contains("@colors nord") && text.contains("--radius: 20px"), "{text}");
     let extra = w.desk().extra.clone();
     assert_eq!((extra.custom.as_deref(), extra.theme, css::active().accent), (Some("my-theme"), None, nord.accent));
-    let sharp = text.replace("--radius: 26px", "--radius: 4px").replace("--button-radius: 24px", "--button-radius: 5px").replace("--cover-radius: 8px", "--cover-radius: 0px");
-    let sharp = sharp.replace("--gap: 12px", "--gap: 6px").replace("--library-width: 304px", "--library-width: 260px").replace("--row-height: 48px", "--row-height: 60px").replace("--cover-size: 155px", "--cover-size: 210px");
+    let sharp = text.replace("--radius: 20px", "--radius: 4px").replace("--button-radius: 24px", "--button-radius: 5px").replace("--cover-radius: 8px", "--cover-radius: 0px");
+    let sharp = sharp.replace("--gap: 12px", "--gap: 6px").replace("--library-width: 304px", "--library-width: 260px").replace("--row-height: 52px", "--row-height: 60px").replace("--cover-size: 155px", "--cover-size: 210px");
     std::fs::write(&mine, sharp.replace("--edge-light: 1;", "--edge-light: 1;\n  --shadow: 3px;\n  --muted: #444444;")).unwrap();
     for _ in 0..3 {
         w.wait().await;

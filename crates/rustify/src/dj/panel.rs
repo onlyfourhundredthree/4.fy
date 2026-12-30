@@ -58,13 +58,21 @@ impl Desk {
         let (r, h) = hit(ui, "dj", home, tr("Spotify DJ"));
         let gel = PressEffect::update(ui.ctx, &r, 1.);
         let lit = ui.ctx.animate_bool(r.id.with("lit"), self.dj.open || self.dj_speaks(), Tuning::SMOOTH).clamp(0., 1.);
-        let (time, level) = self.dj_motion(ui.ctx, r.id, lit.max(h) > 0.01);
         let mid = gel.rect.center();
-        let size = gel.rect.width() - 2. + 1.5 * h;
-        if lit > 0.01 {
-            ui.painter().stroke(Rect::from_center_size(mid, Vec2::splat(size + 5.)), Corner::Capsule, 1.6, MINT.fade(0.85 * lit))
+        if css::spotify() {
+            let (time, level) = self.dj_motion(ui.ctx, r.id, lit.max(h) > 0.01);
+            let size = gel.rect.width() - 2. + 1.5 * h;
+            if lit > 0.01 {
+                ui.painter().stroke(Rect::from_center_size(mid, Vec2::splat(size + 5.)), Corner::Capsule, 1.6, MINT.fade(0.85 * lit))
+            }
+            mark::logo(ui, mid, size, time, level);
+        } else {
+            // A plain ring among the other icons. It takes the color of the song while the DJ speaks.
+            let color = muted_color().lerp(text_color(), h).lerp(accent_color(), lit);
+            let mut p = ui.painter();
+            p.fill(gel.rect, Corner::Capsule, Color::white(0.115 * h + 0.065 * lit));
+            p.stroke(Rect::from_center_size(mid, Vec2::splat(16. * gel.scale)), Corner::Capsule, 2.6, color)
         }
-        mark::logo(ui, mid, size, time, level);
         touch_light(&mut ui.painter(), &gel, Corner::Capsule, 0.25);
         if r.hovered && !self.dj.open {
             tooltip(ui.ctx, r.id, home, tr("Spotify DJ"))
@@ -175,9 +183,10 @@ impl Desk {
         if !flat {
             ui.opacity = smoothstep(0.3, 0.86, t)
         }
-        let sky = sub(target, 0., 0., w, 190f32.min(h));
-        let (from, k) = if flat { (Color::hex(0x14508f), 0.62) } else { (Color::hex(0x1c74ff), 0.24) };
-        ui.painter().gradient(sky, 0., from.fade(k), from.fade(0.), vec2(0., 1.));
+        if flat {
+            let (sky, from) = (sub(target, 0., 0., w, 190f32.min(h)), Color::hex(0x14508f));
+            ui.painter().gradient(sky, 0., from.fade(0.62), from.fade(0.), vec2(0., 1.))
+        }
         ui.enabled = self.dj.open;
 
         let speaking = self.dj_speaks();

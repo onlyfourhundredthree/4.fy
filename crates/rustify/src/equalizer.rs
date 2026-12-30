@@ -768,7 +768,8 @@ impl Desk {
             let dot = Rect::from_center_size(at, Vec2::splat(size));
             p.shadow(dot, Corner::Capsule, 5., Color::black(0.4 * dim));
             // Opaque also when off, or the line would show through.
-            p.fill(dot, Corner::Capsule, Color::hex(0x8a8796).lerp(WHITE, (dim - 0.48) / 0.52));
+            let off = Color::hex(if css::spotify() { 0x8a8796 } else { 0x8e8e93 });
+            p.fill(dot, Corner::Capsule, off.lerp(WHITE, (dim - 0.48) / 0.52));
         }
         changed
     }
@@ -902,7 +903,8 @@ fn through(points: &[Vec2], g: Rect) -> Vec<Vec2> {
 }
 /// The line and the light below it.
 fn shape(ui: &mut Ui, g: Rect, line: &[Vec2], dim: f32) {
-    let color = Color::hex(0x6c697a).lerp(accent_color(), ((dim - 0.48) / 0.52).clamp(0., 1.));
+    let off = Color::hex(if css::spotify() { 0x6c697a } else { 0x77777c });
+    let color = off.lerp(accent_color(), ((dim - 0.48) / 0.52).clamp(0., 1.));
     let step = 2f32.max(1. / ui.ctx.pixels_per_point);
     let mut p = ui.painter();
     let (mut x, mut n) = (g.left(), 0);

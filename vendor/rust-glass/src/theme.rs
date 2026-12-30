@@ -30,6 +30,9 @@ pub struct Theme {
     /// Paints glass as plain surfaces of this color. Nothing is captured or blurred then, so the
     /// renderer keeps no backdrops in memory.
     pub flat: Option<Color>,
+    /// Fill and words of the chosen part of a segmented control. `None` makes it a lens that bends
+    /// its label while it moves.
+    pub chosen: Option<(Color, Color)>,
     /// Replaces bouncy springs with short, calm ones and turns off stretching.
     pub reduce_motion: bool,
     /// Strengthens outlines and edges.
@@ -74,6 +77,7 @@ impl Default for Theme {
             adaptive: true,
             reduce_transparency: false,
             flat: None,
+            chosen: None,
             reduce_motion: false,
             increase_contrast: false,
             regular: Material::REGULAR,

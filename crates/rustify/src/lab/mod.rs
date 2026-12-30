@@ -4,5 +4,7 @@ use super::*;
 pub mod fixture;
 mod tune;
 #[cfg(test)]
+mod looks;
+#[cfg(test)]
 mod walk;
 pub use tune::{look, Lab};

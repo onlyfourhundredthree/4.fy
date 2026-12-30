@@ -1575,7 +1575,7 @@ fn start_screen(ui: &mut Ui, sources: &[Source], chosen: Kind, mode: Mode, lobby
             Ready::Finding if s.asks == Mode::Year => (tr("Getting release years…").to_owned(), MUTED),
             Ready::Finding => (tr("Finding lyrics…").to_owned(), MUTED),
             Ready::Failed => (tr("Couldn't load the songs").to_owned(), WRONG),
-            Ready::Artists(n) => (needs("Needs songs by {least} artists, this has {count}", LEAST_ARTISTS, n), PINK),
+            Ready::Artists(n) => (needs("Needs songs by {least} artists, this has {count}", LEAST_ARTISTS, n), warn_color()),
             Ready::Songs(n) if n >= s.asks.least() && s.asks == Mode::Lyrics => (i18n::tn("{count} song with lyrics", "{count} songs with lyrics", n as u64), MUTED),
             Ready::Songs(n) if n >= s.asks.least() => (i18n::tn("{count} song", "{count} songs", n as u64), MUTED),
             Ready::Songs(n) => {
@@ -1585,7 +1585,7 @@ fn start_screen(ui: &mut Ui, sources: &[Source], chosen: Kind, mode: Mode, lobby
                     (_, Kind::History) => "Needs {least} songs, you've heard {count}",
                     (_, Kind::List) => "Needs {least} songs that can play, this has {count}",
                 };
-                (needs(pattern, s.asks.least(), n), PINK)
+                (needs(pattern, s.asks.least(), n), warn_color())
             }
         };
         text(ui, sub(b, x, 44., w, 20.), &detail, 13.5, Weight::Regular, color);
@@ -1645,7 +1645,7 @@ fn start_screen(ui: &mut Ui, sources: &[Source], chosen: Kind, mode: Mode, lobby
                 ui.space(4.);
                 let a = row(ui, 20.);
                 let said = tf("Needs {least} songs others can play too, this has {count}", &[("least", &mode.least().to_string()), ("count", &lobby.songs.to_string())]);
-                text(ui, a, &said, 13.5, Weight::Regular, PINK);
+                text(ui, a, &said, 13.5, Weight::Regular, warn_color());
             }
         } else {
             ui.space(12.);

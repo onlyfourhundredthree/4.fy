@@ -22,18 +22,17 @@ const MOST_THEMES: usize = 500;
 /// Seconds until the gallery is loaded again, and until that is tried again after it failed.
 const FRESH: f64 = 900.;
 const RETRY: f64 = 30.;
-/// The least width of the card of a theme and of a color theme, and the space between two.
+/// The least width of a look, and that of the line of a color theme with its height.
 const CARD: f32 = 300.;
-const TILE: (f32, f32) = (168., 94.);
-const GAP: f32 = 18.;
+const TILE: (f32, f32) = (232., 56.);
 /// Height of a picture for its width.
-const SHAPE: f32 = 0.625;
+pub const SHAPE: f32 = 0.625;
 
 /// The versions of the interface are themes too. They come with the app, and their files say in numbers
 /// what [`Look::usual`] is.
 const OFFICIAL: [(&str, Skin, &str); 2] = [
-    ("spotify", Skin::Spotify, include_str!("../../../themes/spotify.css")),
     ("liquid-glass", Skin::Glass, include_str!("../../../themes/liquid-glass.css")),
+    ("spotify", Skin::Spotify, include_str!("../../../themes/spotify.css")),
 ];
 pub fn official(skin: Skin) -> &'static str {
     OFFICIAL.iter().find(|o| o.1 == skin).map_or("", |o| o.0)
@@ -145,25 +144,26 @@ impl Theme {
         let on = |ground: Color, c: Color| ground.lerp(Color { a: 1., ..c }, c.a);
         for (skin, _) in Skin::ALL.into_iter().filter(|s| self.base.is_none_or(|b| b == s.0)) {
             let t = css::resolve_in(colors, skin);
-            let top = t.bg_top.unwrap_or(Color::hex(0x211c38));
+            let top = t.bg_top.unwrap_or(GLASS_GROUND.0);
             let panel = t.panel.map_or(top, |c| on(top, c));
             let mut grounds = vec![top, panel, on(panel, t.surface_bg.unwrap_or(Color::white(0.1)))];
             if skin == Skin::Glass {
                 grounds.push(t.bg_bottom.unwrap_or(top))
             }
             let least = |c: Color| grounds.iter().map(|g| contrast(on(*g, c), *g)).fold(f32::MAX, f32::min);
-            let text = t.text.unwrap_or(WHITE);
+            let text = t.text.unwrap_or(GLASS_TEXT);
             let button = on(panel, t.button_bg.unwrap_or(Color::white(0.13)));
-            let main = on(panel, t.button_active_bg.unwrap_or(Color::BLUE));
+            let (main, _, words) = active_button(&t);
+            let main = on(panel, main);
             let play = on(panel, t.play_bg.unwrap_or(text));
             for (what, ratio, need) in [
                 ("Text", least(text), 4.5),
-                ("Muted text", least(t.muted.unwrap_or(MUTED)), 3.),
-                ("Accent", least(t.accent.unwrap_or(ACCENT)), 3.),
-                ("Icons", least(t.icon_color.or(t.muted).unwrap_or(MUTED)), 3.),
+                ("Muted text", least(t.muted.unwrap_or(GLASS_MUTED)), 3.),
+                ("Accent", least(t.accent.unwrap_or(accent_of(CALM))), 3.),
+                ("Icons", least(t.icon_color.or(t.muted).unwrap_or(GLASS_MUTED)), 3.),
                 ("Button text", contrast(t.button_color.unwrap_or(text), button), 3.),
-                ("Active button text", contrast(t.button_active_color.unwrap_or(WHITE), main), 3.),
-                ("Play icon", contrast(t.play_color.or(t.ink).unwrap_or(INK), play), 3.),
+                ("Active button text", contrast(words, main), 3.),
+                ("Play icon", contrast(t.play_color.or(t.ink).unwrap_or(GLASS_INK), play), 3.),
             ] {
                 if ratio < need && out.iter().all(|o| o.0 != what) {
                     out.push((what, ratio, need))
@@ -474,61 +474,103 @@ struct State {
     ahead: bool,
 }
 
-/// The window in a few strokes, in the colors and shapes of a theme.
-fn picture(ui: &mut Ui, a: Rect, own: CustomTheme, skin: Skin) {
+/// What the drawn windows show: the song that plays, as the real one does.
+pub struct Scene<'a> {
+    /// The blurred cover, which lies behind the glass.
+    pub wall: Option<ImageId>,
+    /// The color of the cover.
+    pub color: Color,
+    /// Draws a cover with these corners. 0 is the one of the song, 1 to 4 are from the library.
+    pub art: &'a mut dyn FnMut(&mut Ui, Rect, f32, usize),
+}
+/// Corner radius of a drawn window.
+fn window_corner(w: f32) -> f32 {
+    (w * 0.045).clamp(6., 14.)
+}
+/// The app as a small window, in the colors and shapes of a theme.
+pub fn window(ui: &mut Ui, a: Rect, own: CustomTheme, skin: Skin, scene: Scene) {
     let (t, flat) = (css::resolve_in(own, skin), skin == Skin::Spotify);
-    let k = a.width() / 100.;
+    // Counted in points of a window that is 340 wide.
+    let k = a.width() / 340.;
+    let tall = a.height() / k;
     let at = |x: f32, y: f32, w: f32, h: f32| sub(a, x * k, y * k, w * k, h * k);
-    // Without a background of its own the glass lies on the cover of the song.
-    let top = t.bg_top.unwrap_or(Color::hex(0x5c489c));
-    let bottom = if flat { top } else { t.bg_bottom.unwrap_or(Color::hex(0x1b1a3a)) };
-    let (text, muted) = (t.text.unwrap_or(WHITE), t.muted.unwrap_or(MUTED));
-    let accent = t.accent.unwrap_or(ACCENT);
-    let panel = t.panel.unwrap_or(Color::white(0.1));
-    let card = t.surface_bg.unwrap_or(Color::white(0.12));
-    let (round, small) = if flat { (2.6 * k, 1. * k) } else { (4.4 * k, 1.8 * k) };
-    let round = t.radius.map_or(round, |r| r * 0.17 * k);
-    let small = t.cover_radius.map_or(small, |r| (r * 0.2 * k).min(2.7 * k));
-    let button = t.button_radius.map_or(Corner::Capsule, |r| Corner::Radius((r * 0.18 * k).min(3.2 * k)));
+    let corner = window_corner(a.width());
+    let text = t.text.unwrap_or(GLASS_TEXT);
+    let accent = t.accent.unwrap_or_else(|| accent_of(scene.color.to_hex()));
+    let round = |usual: f32, most: f32| t.radius.map_or(usual, |r| (r * 0.5).min(most)) * k;
+    let small = |w: f32| t.cover_radius.map_or(w * 0.1, |r| (r * w / 155.).min(w * 0.5) * 1.6).max(1.5) * k;
     let mut p = ui.painter();
-    p.gradient(a, 10., top, bottom, vec2(0.25, 1.));
-    if let Some(glow) = t.bg_glow.filter(|c| !flat && c.a > 0.) {
-        let inside = p.add_mask(a, 10., false, Default::default());
-        p.with_mask(inside, |p| p.shadow(at(52., -16., 40., 32.), Corner::Capsule, 26. * k, glow))
-    }
-    p.fill(at(4., 4., 24., 37.), round, panel);
-    for n in 0..4 {
-        let y = 7.5 + n as f32 * 8.;
-        p.fill(at(7., y, 5.4, 5.4), small, card.lerp(accent, if n == 1 { 0.7 } else { 0.18 }).alpha(0.9));
-        p.fill(at(14.6, y + 1.9, [9.6, 7.4, 10., 6.4][n], 1.6), Corner::Capsule, if n == 1 { accent } else { muted.fade(0.75) })
-    }
     if flat {
-        p.fill(at(31., 4., 65., 37.), round, panel)
+        let ground = t.bg_top.unwrap_or(Color::BLACK);
+        let panel = t.panel.unwrap_or(Color::hex(0x121212));
+        p.fill(a, corner, ground);
+        p.fill(at(8., 8., 74., tall - 50.), round(5., 14.), panel);
+        let page = at(88., 8., 244., tall - 50.);
+        p.fill(page, round(5., 14.), panel);
+        // The head of a page has the color of its cover there.
+        let head = scene.color.lerp(Color::BLACK, 0.42);
+        p.gradient(page, round(5., 14.), head, head.fade(0.), vec2(0., 1.35))
+    } else {
+        match (t.bg_top, scene.wall) {
+            (Some(top), _) => {
+                p.gradient(a, corner, top, t.bg_bottom.unwrap_or(top), vec2(0.25, 1.));
+                if let Some(glow) = t.bg_glow.filter(|c| c.a > 0.) {
+                    let inside = p.add_mask(a, corner, false, Default::default());
+                    p.with_mask(inside, |p| p.shadow(at(180., -54., 136., 108.), Corner::Capsule, 88. * k, glow))
+                }
+            }
+            (None, Some(wall)) => {
+                p.image(a, corner, wall, rect(0.03, 0.06, 0.94, 0.88), Color::WHITE);
+                p.gradient(a, corner, GLASS_VEIL.fade(0.4), GLASS_VEIL.fade(0.66), vec2(0., 1.))
+            }
+            (None, None) => p.gradient(a, corner, scene.color.lerp(GLASS_VEIL, 0.4), scene.color.lerp(GLASS_VEIL, 0.86), vec2(0.2, 1.)),
+        }
+        let panel = t.panel.or(t.surface_bg).unwrap_or(Color::white(0.09));
+        for (b, r) in [(at(8., 8., 74., tall - 54.), round(10., 18.)), (at(8., tall - 40., 324., 32.), round(10., 16.))] {
+            p.fill(b, r, panel);
+            p.stroke(b, r, 1., Color::white(0.08))
+        }
     }
-    p.fill(at(35., 8., 13., 13.), small * 1.4, accent.lerp(top, 0.25));
-    p.fill(at(51., 10., 28., 4.), Corner::Capsule, text);
-    p.fill(at(51., 17., 18., 1.9), Corner::Capsule, muted);
-    let play = Rect::from_center_size(at(39.2, 28.2, 0., 0.).min, Vec2::splat(8.4 * k));
+    let line = |p: &mut rust_glass::paint::Painter, x: f32, y: f32, w: f32, h: f32, c: Color| p.fill(at(x, y, w, h), Corner::Capsule, c);
+    for (n, w) in [34., 26., 36., 28.].into_iter().enumerate() {
+        line(&mut p, 37., 23.5 + n as f32 * 23., w, 4., text.fade(0.4))
+    }
+    line(&mut p, 166., 29., 98., 9., text);
+    line(&mut p, 166., 45., 58., 5., text.fade(0.48));
+    let play = at(166., 58., 16., 16.);
     p.gradient(play, Corner::Capsule, t.play_bg.unwrap_or(text), t.play_bg_bottom.or(t.play_bg).unwrap_or(text), vec2(0., 1.));
-    p.icon(play.center(), 5. * k, Icon::Play, t.play_color.or(t.ink).unwrap_or(INK));
-    let main = t.button_active_bg.unwrap_or(Color::BLUE);
-    for (x, ground, words) in [
-        (47., main, t.button_active_color.unwrap_or(WHITE)),
-        (65., t.button_bg.unwrap_or(Color::white(0.15)), t.button_color.unwrap_or(text)),
-    ] {
-        p.fill(at(x, 25., 15.5, 6.4), button, ground);
-        p.fill(at(x + 4., 27.5, 7.5, 1.5), Corner::Capsule, words)
+    for (n, w) in [120., 96., 132., 108.].into_iter().enumerate() {
+        let y = 91. + n as f32 * 17.;
+        if y < tall - 60. {
+            // The second song is the one that plays.
+            line(&mut p, 100., y, w, 5., if n == 1 { accent } else { text.fade(0.34) });
+            line(&mut p, 298., y, 20., 5., text.fade(0.2))
+        }
     }
-    p.fill(at(35., 35.6, 44., 1.5), Corner::Capsule, muted.fade(0.55));
-    let bar = at(4., 44., 92., 9.);
-    if !flat {
-        p.fill(bar, round.min(4.5 * k), panel)
+    line(&mut p, 42., tall - 27., 44., 5., text);
+    line(&mut p, 165., tall - 33., 10., 10., text);
+    line(&mut p, 120., tall - 18., 100., 3., text.fade(0.25));
+    line(&mut p, 120., tall - 18., 38., 3., text);
+    drop(p);
+    for n in 0..4 {
+        (scene.art)(ui, at(16., 18. + n as f32 * 23., 15., 15.), small(15.), n + 1)
     }
-    p.fill(at(6.4, 45.8, 5.4, 5.4), small, accent.lerp(top, 0.25));
-    p.fill(at(14.4, 47.7, 11., 1.6), Corner::Capsule, text.fade(0.9));
-    p.fill(at(38., 47.9, 30., 1.3), Corner::Capsule, Color::white(0.2));
-    p.fill(at(38., 47.9, 13., 1.3), Corner::Capsule, if flat { text } else { accent });
-    p.stroke(a, 10., 1., Color::white(0.1))
+    (scene.art)(ui, at(100., 20., 54., 54.), small(54.), 0);
+    (scene.art)(ui, at(16., tall - 34., 20., 20.), small(20.), 0);
+    ui.painter().stroke(a, corner, 1., Color::white(0.11))
+}
+/// The line around a chosen window, and around the one below the pointer.
+pub fn ring(ui: &mut Ui, a: Rect, on: f32, hover: f32) {
+    ui.painter().stroke(a.expand(4.), window_corner(a.width()) + 4., 2., text_color().fade(on.max(0.35 * hover)))
+}
+/// Whether something is the chosen one: a round that fills and gets a check mark.
+pub fn tick(ui: &mut Ui, mid: Vec2, on: f32) {
+    let mut p = ui.painter();
+    p.stroke(Rect::from_center_size(mid, Vec2::splat(18.5)), Corner::Capsule, 1.5, text_color().fade(0.36 * (1. - on)));
+    if on > 0.01 {
+        p.fill(Rect::from_center_size(mid, Vec2::splat(21. * on)), Corner::Capsule, text_color());
+        p.icon(mid, 13. * on, Icon::Check, ink_color())
+    }
 }
 
 /// Buttons one after the other, in as many lines as they need. With `main` the first one is what the
@@ -754,26 +796,19 @@ impl Desk {
         ctx.host_commands.push(HostCommand::OpenUrl(proposal(theme).unwrap_or_else(|| SHARE.into())))
     }
 
-    /// The themes, the color themes, and the listener's own colors.
+    /// The looks, the colors, and the listener's own style.
     pub fn themes_page(&mut self, ui: &mut Ui) {
         self.look_at_themes(ui.ctx);
         ui.spacing = 0.;
         self.theme_filter(ui);
-        ui.space(16.);
-        let mut act = self.theme_cards(ui);
-        ui.space(34.);
-        section_title(ui, tr("Color themes"));
-        ui.space(4.);
-        // What is searched for in the settings hides nothing here.
-        let query = std::mem::take(&mut self.v.settings_query);
-        let w = ui.available_width().min(TEXT);
-        ui.vertical(w, |ui| {
-            ui.spacing = 10.;
-            para(ui, tr("They only change the colors and go with every theme. The first one is what the theme brings along."));
-            self.theme_backdrop(ui)
-        });
-        ui.space(16.);
-        act = self.color_cards(ui).or(act);
+        ui.space(14.);
+        section_title(ui, tr("Appearance"));
+        ui.space(8.);
+        let mut act = self.theme_looks(ui);
+        ui.space(26.);
+        self.colors_head(ui);
+        ui.space(12.);
+        act = self.theme_colors(ui).or(act);
         if let Some((theme, act)) = act {
             self.theme_act(ui.ctx, &theme, act)
         }
@@ -783,6 +818,8 @@ impl Desk {
         ui.space(34.);
         section_title(ui, tr("Only for you"));
         ui.space(4.);
+        // What is searched for in the settings hides nothing here.
+        let query = std::mem::take(&mut self.v.settings_query);
         let w = ui.available_width().min(TEXT);
         ui.vertical(w, |ui| {
             ui.spacing = 8.;
@@ -802,24 +839,44 @@ impl Desk {
     }
     /// The title of the page, and at its end whether the gallery is shown too.
     fn theme_filter(&mut self, ui: &mut Ui) {
+        let top = ui.available();
         page_title(ui, tr("Themes"));
-        let a = ui.available();
-        let a = rect(a.left(), a.top() - 40., a.width(), 40.);
+        let a = Rect { min: top.min, max: vec2(top.right(), ui.available().top()) };
         let (all, mine) = (tr("All"), tr("Installed"));
         let [wide, narrow] = [mine, all].map(|s| button_width(ui, s, 13., 26., 0.));
-        if chip(ui, "all", sub(a, a.width() - wide - narrow - 8., 6., narrow, 28.), all, 13., !self.themes.only_mine) {
+        let y = ((a.height() - 28.) * 0.5).round();
+        if chip(ui, "all", sub(a, a.width() - wide - narrow - 8., y, narrow, 28.), all, 13., !self.themes.only_mine) {
             self.themes.only_mine = false
         }
-        if chip(ui, "mine", sub(a, a.width() - wide, 6., wide, 28.), mine, 13., self.themes.only_mine) {
+        if chip(ui, "mine", sub(a, a.width() - wide, y, wide, 28.), mine, 13., self.themes.only_mine) {
             self.themes.only_mine = true
         }
     }
-    /// What lies behind the glass: the cover of the song, or the background of the theme.
-    pub fn theme_backdrop(&mut self, ui: &mut Ui) {
-        if css::spotify() {
+    /// What the colors are for, and at the end of the line what lies behind the glass.
+    fn colors_head(&mut self, ui: &mut Ui) {
+        const W: f32 = 216.;
+        let (label, room) = (tr("Background of the window"), ui.available_width());
+        let glass = !css::spotify();
+        let line = glass && room >= W + 340.;
+        let a = row(ui, 50.);
+        let title = sub(a, 0., 0., if line { a.width() - W - 200. } else { a.width() }, 30.);
+        mark_heading(ui, title, tr("Colors|theme"));
+        text(ui, title, tr("Colors|theme"), section_size(), Weight::Bold, WHITE);
+        text(ui, title.translate(vec2(0., 29.)), tr("They go with every look."), 13.5, Weight::Regular, MUTED);
+        if !glass {
             return;
         }
-        let Some(b) = self.setting(ui, tr("Background of the window")) else { return };
+        let a = if line { sub(a, 0., 8., a.width(), 34.) } else {
+            ui.space(8.);
+            row(ui, 36.)
+        };
+        let w = if line { W } else { (a.width() * 0.52).max(168.) };
+        let words = sub(a, 0., 0., a.width() - w - 14., a.height());
+        if line { right(ui, words, label, 13.5, Weight::Regular, MUTED) } else { text(ui, words, label, 14., Weight::Regular, MUTED) }
+        self.backdrop_choice(ui, sub(a, a.width() - w, (a.height() - 34.) * 0.5, w, 34.))
+    }
+    /// What lies behind the glass: the cover of the song, or the background of the theme.
+    fn backdrop_choice(&mut self, ui: &mut Ui, b: Rect) {
         let mut choice = self.extra.theme_background as usize;
         let labels = [tr("From the music"), tr("From the theme")];
         if ui.in_rect("theme-backdrop", b, |ui| ui.add(Segmented::new(&mut choice, &labels).width(b.width()))).changed() {
@@ -829,25 +886,68 @@ impl Desk {
             ui.ctx.request_repaint()
         }
     }
-    fn theme_cards(&mut self, ui: &mut Ui) -> Option<(Rc<Theme>, Act)> {
+    /// The same as a line of the settings.
+    pub fn theme_backdrop(&mut self, ui: &mut Ui) {
+        if css::spotify() {
+            return;
+        }
+        if let Some(b) = self.setting(ui, tr("Background of the window")) {
+            self.backdrop_choice(ui, b)
+        }
+    }
+    /// The app in a theme, with the song that plays.
+    fn theme_window(&mut self, ui: &mut Ui, a: Rect, colors: CustomTheme, skin: Skin) {
+        let song = self.audio.now_playing.as_ref().map(|t| (t.art.clone(), t.color)).filter(|s| !s.0.sources.is_empty());
+        let shelf: Vec<ImageSet> = self.library().iter().map(|i| &i.art).filter(|a| !a.sources.is_empty()).take(5).cloned().collect();
+        let song = song.or_else(|| shelf.last().map(|a| (a.clone(), None)));
+        let color = song.as_ref().and_then(|(art, color)| color.or_else(|| self.art.color(art))).unwrap_or(CALM);
+        let scene = Scene {
+            wall: self.art.wall(),
+            color: glow_color(color),
+            art: &mut |ui, b, corner, n| {
+                let art = if n == 0 { song.as_ref().map(|s| &s.0) } else { shelf.get(n - 1) };
+                match art {
+                    Some(art) => self.photo_of(ui, b, corner, art, false, |ui| ui.painter().fill(b, corner, Color::white(0.14))),
+                    None => ui.painter().fill(b, corner, Color::white(0.14)),
+                }
+            },
+        };
+        window(ui, a, colors, skin, scene)
+    }
+    /// The looks: windows next to each other, or on a phone the chosen one large and the others as
+    /// lines.
+    fn theme_looks(&mut self, ui: &mut Ui) -> Option<(Rc<Theme>, Act)> {
         let themes = self.themes.listed(true);
         let w = ui.available_width();
-        let cols = ((w + GAP) / (CARD + GAP)).floor().max(1.) as usize;
-        let cell = (w + GAP) / cols as f32 - GAP;
+        let tall = |w: f32| ((w - 8.) * SHAPE).round() + 4. + 62.;
         let mut act = None;
-        for (n, a) in cells(ui, themes.len(), cols, vec2(GAP, 22.), cell * SHAPE + 52.) {
-            if let Some(what) = self.theme_card(ui, a, &themes[n]) {
+        if w < 560. {
+            for theme in &themes {
+                let large = self.in_use(theme) == theme.id;
+                let a = row(ui, if large { tall(w) } else { 76. });
+                ui.space(10.);
+                if let Some(what) = self.look_card(ui, a, theme, large).filter(|_| a.intersects(&ui.clip)) {
+                    act = Some((theme.clone(), what))
+                }
+            }
+            ui.space(-10.);
+            return act;
+        }
+        let cols = ((w + 24.) / (CARD + 24.)).floor().max(2.) as usize;
+        let cell = (w + 24.) / cols as f32 - 24.;
+        for (n, a) in cells(ui, themes.len(), cols, vec2(24., 16.), tall(cell)) {
+            if let Some(what) = self.look_card(ui, a, &themes[n], true) {
                 act = Some((themes[n].clone(), what))
             }
         }
         act
     }
-    fn color_cards(&mut self, ui: &mut Ui) -> Option<(Rc<Theme>, Act)> {
+    fn theme_colors(&mut self, ui: &mut Ui) -> Option<(Rc<Theme>, Act)> {
         let themes = self.themes.listed(false);
         let cols = ((ui.available_width() + 12.) / (TILE.0 + 12.)).floor().max(2.) as usize;
         let mut act = None;
-        for (n, a) in cells(ui, themes.len(), cols, vec2(12., 12.), TILE.1) {
-            if let Some(what) = self.color_card(ui, a, &themes[n]) {
+        for (n, a) in cells(ui, themes.len(), cols, vec2(12., 10.), TILE.1) {
+            if let Some(what) = self.color_line(ui, a, &themes[n]) {
                 act = Some((themes[n].clone(), what))
             }
         }
@@ -898,80 +998,98 @@ impl Desk {
             Act::Share => self.share_theme(ctx, theme),
         }
     }
-    /// A theme among others. A press leads to its page, and the button on the picture wears it.
-    fn theme_card(&mut self, ui: &mut Ui, a: Rect, theme: &Theme) -> Option<Act> {
+    /// The way to the page of a theme, or to its new version. Where fingers press there is no pointer
+    /// to bring it, so the chosen one has it.
+    fn theme_more(&mut self, ui: &mut Ui, b: Rect, theme: &Theme, state: State, near: bool) -> Option<Act> {
+        let near = near || ui.ctx.shows_focus(ui.make_id(("more", &theme.id))) || state.old || state.on && phone::touch();
+        let near = ui.ctx.animate_bool(ui.make_id(("near", &theme.id)), near, Tuning::SNAP).clamp(0., 1.);
+        if near < 0.01 {
+            return None;
+        }
+        let old = ui.opacity;
+        ui.opacity *= near;
+        let (label, i) = if state.old { (tr("Update"), Icon::Download) } else { (tr("About this theme"), Icon::Ellipsis) };
+        let pressed = icon(ui, ("more", &theme.id), b, i, label, false);
+        ui.opacity = old;
+        pressed.then_some(if state.old { Act::Update } else { Act::Open })
+    }
+    /// One of the looks: the app in a small window, and its name. A press puts it on. The one that is
+    /// on leads to its page, as the right button does everywhere.
+    fn look_card(&mut self, ui: &mut Ui, a: Rect, theme: &Theme, large: bool) -> Option<Act> {
         let (state, facts) = (self.themes.state(theme, self.in_use(theme)), self.themes.facts(theme));
         let (colors, skin) = (self.themes.colors(theme), theme.base.unwrap_or_default());
         let name = theme.title();
         let (r, h) = hit_line(ui, ("theme", &theme.id), a, name);
-        let mut act = r.clicked().then_some(Act::Open);
+        if let Some(node) = ui.ctx.access_edit(r.id) {
+            node.role = rust_glass::accessibility::Role::RadioButton;
+            node.toggled(state.on);
+        }
+        let mut act = r.clicked().then_some(if state.on || state.ahead { Act::Open } else { Act::Use });
+        if r.secondary_clicked {
+            act = Some(Act::Open)
+        }
         let t = ui.ctx.animate_bool(r.id.with("on"), state.on, Tuning::SNAP).clamp(0., 1.);
         let down = press(ui, &r);
         let opacity = ui.opacity;
         if state.ahead {
             ui.opacity *= 0.45
         }
-        let pic = sub(a, 0., 0., a.width(), a.width() * SHAPE).shrink(1.5 * down);
-        // One's own has no pictures, so it is drawn.
-        match facts.pictures.first().filter(|_| !state.own) {
-            Some(url) => self.photo(ui, pic, 10., url, false, |ui| picture(ui, pic, colors, skin)),
-            None => picture(ui, pic, colors, skin),
+        let pic = if large {
+            sub(a, 4., 4., a.width() - 8., ((a.width() - 8.) * SHAPE).round())
+        } else {
+            ui.painter().fill(a, 12., Color::white(0.055 + 0.04 * h));
+            sub(a, 10., 8., 96., 60.)
+        };
+        let shown = pic.shrink(1.5 * down);
+        // The gallery has pictures of what other people made.
+        match facts.pictures.first().filter(|_| !state.own && !state.fixed) {
+            Some(url) => {
+                let corner = window_corner(shown.width());
+                self.photo(ui, shown, corner, url, false, |ui| ui.painter().fill(shown, corner, Color::white(0.06)));
+                ui.painter().stroke(shown, corner, 1., Color::white(0.11))
+            }
+            None => self.theme_window(ui, shown, colors, skin),
         }
-        let accent = css::resolve_in(colors, skin).accent.unwrap_or(ACCENT);
-        ui.painter().stroke(pic, 10., 1., Color::white(0.1));
-        ui.painter().stroke(pic.expand(3.), 13., 2., accent.fade(t.max(0.45 * h)));
-        if t > 0.01 {
-            let b = Rect::from_center_size(vec2(pic.right() - 16., pic.top() + 16.), Vec2::splat(20. * t));
-            ui.painter().fill(b, Corner::Capsule, accent);
-            ui.painter().icon(b.center(), 12. * t, Icon::Check, if luminance(accent) > 0.3 { Color::BLACK } else { Color::WHITE })
+        if large {
+            ring(ui, shown, t, h)
         }
+        let line = if large { sub(a, 6., pic.height() + 17., a.width() - 12., 42.) } else { sub(a, 118., 17., a.width() - 130., 42.) };
+        tick(ui, vec2(line.right() - 11., line.center().y), t);
+        let more = sub(line, line.width() - 58., 5., 32., 32.);
+        let near = self.over(ui, a) || ui.ctx.shows_focus(r.id);
+        act = self.theme_more(ui, more, theme, state, near && !phone::touch()).or(act);
+        let words = line.width() - if large || state.old { 66. } else { 28. };
+        text(ui, sub(line, 0., 0., words, 21.), name, 15.5, Weight::Bold, WHITE);
+        let below = sub(line, 0., 21., words, 20.);
         if state.fixed {
-            official_mark(ui, pic.min + vec2(10., 10.), true);
+            text(ui, below, skin::note(skin), 13., Weight::Regular, MUTED)
+        } else {
+            self.theme_author(ui, below, theme, state, &facts, 13.);
         }
-        let wear = tf("Use “{name}”", &[("name", name)]);
-        // It stays while the keyboard is on it.
-        let near = self.over(ui, a) || [r.id, ui.make_id(("wear", &theme.id))].iter().any(|id| ui.ctx.shows_focus(*id));
-        let near = ui.ctx.animate_bool(r.id.with("near"), near && !state.on && !state.ahead, Tuning::SNAP).clamp(0., 1.);
-        if near > 0.01 {
-            ui.opacity = opacity * near;
-            let b = rect(pic.right() - 46., pic.bottom() - 46. + 6. * (1. - near), 36., 36.);
-            let (r, _) = hit(ui, ("wear", &theme.id), b, &wear);
-            let (gel, c) = bezel(ui, &r, Tone::Main, 1.);
-            ui.painter().icon(gel.rect.center(), 18., Icon::Check, c);
-            if r.hovered {
-                tooltip(ui.ctx, r.id, b, &wear)
-            }
-            if r.clicked() {
-                act = Some(Act::Use)
-            }
-            ui.opacity = opacity
-        }
-        let y = a.width() * SHAPE + 10.;
-        let mut words = a.width() - 4.;
-        if state.old {
-            words -= 32.;
-            if icon(ui, ("Update", &theme.id), sub(a, a.width() - 28., y + 3., 28., 28.), Icon::Download, tr("Update"), true) {
-                act = Some(Act::Update)
-            }
-        }
-        text(ui, sub(a, 2., y, words, 20.), name, 14.5, Weight::Semibold, WHITE);
-        self.theme_author(ui, sub(a, 2., y + 21., words, 18.), theme, state, &facts, 12.5);
         ui.opacity = opacity;
         act
     }
-    /// A color theme among others, which is a sample of itself. A press wears it, and the dots lead to its
-    /// page.
-    fn color_card(&mut self, ui: &mut Ui, a: Rect, theme: &Theme) -> Option<Act> {
+    /// A color theme among others: a round of its background with its accent in the middle, and its
+    /// name. A press puts it on, like [`Self::look_card`].
+    fn color_line(&mut self, ui: &mut Ui, a: Rect, theme: &Theme) -> Option<Act> {
         let usual = theme.id.is_empty();
         let state = self.themes.state(theme, self.in_use(theme));
-        let worn = self.themes.find(self.worn()).cloned().unwrap_or_default();
-        let t = css::resolve(if usual { self.themes.colors(&worn) } else { theme.colors });
+        let t = if usual {
+            let worn = self.themes.find(self.worn()).cloned().unwrap_or_default();
+            css::resolve(self.themes.colors(&worn))
+        } else {
+            css::resolve(theme.colors)
+        };
         let (r, h) = hit_line(ui, ("colors", &theme.id), a, theme.title());
         if let Some(node) = ui.ctx.access_edit(r.id) {
             node.role = rust_glass::accessibility::Role::RadioButton;
             node.toggled(state.on);
         }
-        let mut act = r.clicked().then_some(if state.ahead { Act::Open } else { Act::Use });
+        let open = !usual && (state.on || state.ahead);
+        let mut act = r.clicked().then_some(if open { Act::Open } else { Act::Use });
+        if r.secondary_clicked && !usual {
+            act = Some(Act::Open)
+        }
         let on = ui.ctx.animate_bool(r.id.with("on"), state.on, Tuning::SNAP).clamp(0., 1.);
         let a = a.shrink(1.5 * press(ui, &r));
         let opacity = ui.opacity;
@@ -979,50 +1097,31 @@ impl Desk {
             ui.opacity *= 0.45
         }
         // Without a background of its own the glass lies on the cover of the song.
-        let top = t.bg_top.unwrap_or(Color::hex(0x5c489c));
-        let bottom = if css::spotify() { top } else { t.bg_bottom.unwrap_or(Color::hex(0x1b1a3a)) };
-        let (words, accent) = (t.text.unwrap_or(WHITE), t.accent.unwrap_or(ACCENT));
-        let play = t.play_bg.unwrap_or(words);
-        let ground = top.lerp(bottom, 0.5);
-        let panel = t.panel.or(t.surface_bg).unwrap_or(Color::white(0.12));
+        let song = accent_color();
+        let top = t.bg_top.unwrap_or_else(|| song.lerp(GLASS_VEIL, 0.55));
+        let bottom = if css::spotify() { top } else { t.bg_bottom.unwrap_or_else(|| song.lerp(GLASS_VEIL, 0.86)) };
+        let accent = t.accent.unwrap_or_else(css::cover);
+        let round = sub(a, 12., (a.height() - 34.) * 0.5, 34., 34.);
         let mut p = ui.painter();
-        p.gradient(a, 12., top, bottom, vec2(0.25, 1.));
-        p.stroke(a, 12., 1., Color::white(0.1 + 0.06 * h));
-        p.stroke(a.expand(3.), 15., 2., accent.fade(on.max(0.45 * h)));
-        for (n, c) in [accent, play, words, t.muted.unwrap_or(MUTED), ground.lerp(Color { a: 1., ..panel }, panel.a)].into_iter().enumerate() {
-            let b = sub(a, 13. + 20. * n as f32, a.height() - 29., 16., 16.);
-            p.fill(b, Corner::Capsule, c);
-            p.stroke(b, Corner::Capsule, 1., Color::white(0.14))
-        }
+        p.fill(a, 12., Color::white(0.055 + 0.055 * on + 0.04 * h * (1. - on)));
+        p.gradient(round, Corner::Capsule, top, bottom, vec2(0.2, 1.));
+        p.stroke(round, Corner::Capsule, 1., Color::white(0.18));
+        p.fill(Rect::from_center_size(round.center(), Vec2::splat(14. * (1. - on))), Corner::Capsule, accent);
         if on > 0.01 {
-            let b = Rect::from_center_size(vec2(a.right() - 18., a.top() + 18.), Vec2::splat(18. * on));
-            p.fill(b, Corner::Capsule, accent);
-            p.icon(b.center(), 11. * on, Icon::Check, if luminance(accent) > 0.3 { Color::BLACK } else { Color::WHITE })
+            p.stroke(round, Corner::Capsule, 2., text_color().fade(on));
+            p.icon(round.center(), 17. * on, Icon::Check, t.text.unwrap_or(GLASS_TEXT))
         }
         drop(p);
-        let below = if usual {
-            worn.title().to_owned()
-        } else if state.ahead {
-            tf("Needs Fourify {version}", &[("version", &theme.needs)])
-        } else if theme.is_unsigned() {
-            tr("Your own theme").to_owned()
-        } else {
-            theme.author.clone()
-        };
-        let room = a.width() - 26. - 20. * on;
-        draw_text(ui, sub(a, 13., 10., room, 20.), theme.title(), 14.5, Weight::Semibold, words, false);
-        draw_text(ui, sub(a, 13., 30., room, 17.), &below, 12., Weight::Regular, t.muted.unwrap_or(MUTED), false);
+        let near = !usual && (self.over(ui, a) || ui.ctx.shows_focus(r.id));
         if !usual {
-            let near = self.over(ui, a) || [r.id, ui.make_id(("more", &theme.id))].iter().any(|id| ui.ctx.shows_focus(*id));
-            let near = ui.ctx.animate_bool(r.id.with("near"), near || state.old, Tuning::SNAP).clamp(0., 1.);
-            if near > 0.01 {
-                ui.opacity = opacity * near;
-                let b = sub(a, a.width() - 38., a.height() - 35., 28., 28.);
-                let (label, i) = if state.old { (tr("Update"), Icon::Download) } else { (tr("About this theme"), Icon::Ellipsis) };
-                if icon(ui, ("more", &theme.id), b, i, label, false) {
-                    act = Some(if state.old { Act::Update } else { Act::Open })
-                }
-            }
+            act = self.theme_more(ui, sub(a, a.width() - 38., (a.height() - 30.) * 0.5, 30., 30.), theme, state, near && !phone::touch()).or(act)
+        }
+        let dots = near && !phone::touch() || !usual && (state.old || state.on && phone::touch());
+        let words = a.width() - 58. - if dots { 38. } else { 8. };
+        let y = if state.ahead { 11. } else { (a.height() - 20.) * 0.5 };
+        text(ui, sub(a, 58., y, words, 20.), theme.title(), 14.5, Weight::Semibold, WHITE);
+        if state.ahead {
+            text(ui, sub(a, 58., y + 19., words, 17.), &tf("Needs Fourify {version}", &[("version", &theme.needs)]), 12., Weight::Regular, MUTED)
         }
         ui.opacity = opacity;
         act
@@ -1051,7 +1150,7 @@ impl Desk {
         text(ui, sub(a, x, 0., a.width() - x, a.height()), &theme.author, size, Weight::Medium, muted_color().lerp(text_color(), 0.5));
         (x + ui.ctx.measure(&theme.author, size, Weight::Medium).x).min(a.width())
     }
-    /// One theme: what it looks like, who made it and when.
+    /// One theme: the app in it, and next to that who made it, what can be done with it and its days.
     pub fn theme_page(&mut self, ui: &mut Ui, id: &str) {
         self.look_at_themes(ui.ctx);
         ui.spacing = 0.;
@@ -1067,24 +1166,78 @@ impl Desk {
             return;
         };
         let (state, facts) = (self.themes.state(&theme, self.in_use(&theme)), self.themes.facts(&theme));
-        page_title(ui, theme.title());
-        ui.space(4.);
-        let a = row(ui, 24.);
-        let mut x = self.theme_author(ui, a, &theme, state, &facts, 14.);
+        let (a, full) = (ui.available(), ui.available_width());
+        if full < 840. {
+            self.theme_name(ui, &theme, state, &facts);
+            ui.space(14.);
+            self.theme_pictures(ui, &theme, &facts, state.own);
+            ui.space(18.);
+            let w = full.min(TEXT);
+            ui.vertical(w, |ui| {
+                ui.spacing = 0.;
+                self.theme_words(ui, &theme, state, &facts)
+            });
+            return ui.space(12.);
+        }
+        let most = (ui.ctx.screen.height() * 0.62).max(260.) / SHAPE;
+        let w = ((full - 44.) * 0.6).min(most).round();
+        ui.space(8.);
+        let a = a.translate(vec2(0., 8.));
+        let (_, left) = ui.in_rect_sized("pictures", sub(a, 0., 0., w, a.height()), |ui| {
+            ui.spacing = 0.;
+            self.theme_pictures(ui, &theme, &facts, state.own)
+        });
+        let words = (full - w - 44.).min(460.);
+        let (_, right) = ui.in_rect_sized("words", sub(a, w + 44., 0., words, a.height()), |ui| {
+            ui.spacing = 0.;
+            self.theme_name(ui, &theme, state, &facts);
+            ui.space(16.);
+            self.theme_words(ui, &theme, state, &facts)
+        });
+        row(ui, left.y.max(right.y) + 12.);
+    }
+    /// The name of a theme, and its author with a way to their page on GitHub.
+    fn theme_name(&mut self, ui: &mut Ui, theme: &Theme, state: State, facts: &Facts) {
+        let w = ui.available_width();
+        let size = fit_title(ui, theme.title(), w, &[34., 29., 24.]);
+        let a = row(ui, (size * 1.26).round());
+        mark_heading(ui, a, theme.title());
+        text(ui, a, theme.title(), size, Weight::Bold, WHITE);
+        ui.space(8.);
+        let a = row(ui, 30.);
+        if theme.is_unsigned() {
+            return text(ui, a, tr("Your own theme"), 14.5, Weight::Regular, MUTED);
+        }
+        let known = !facts.avatar.is_empty();
+        let x = if known { 40. } else { 0. };
+        let name = ui.ctx.measure(&theme.author, 14.5, Weight::Semibold).x + 2.;
+        let name = name.min(a.width() - x - if state.fixed { 120. } else { 0. });
+        let mut h = 0.;
+        if known {
+            let (r, over) = hit_line(ui, "author", sub(a, 0., 0., x + name, 30.), &theme.author);
+            h = over;
+            self.cover(ui, sub(a, 0., 0., 30., 30.), &photo_of(facts), true, Icon::User);
+            if r.clicked() {
+                ui.ctx.host_commands.push(HostCommand::OpenUrl(format!("https://github.com/{}", theme.author)))
+            }
+        }
+        text(ui, sub(a, x, 0., name, 30.), &theme.author, 14.5, Weight::Semibold, text_color().lerp(accent_color(), h));
         if state.fixed {
-            x += 14. + official_mark(ui, a.min + vec2(x + 14., 0.), false)
+            official_mark(ui, a.min + vec2(x + name + 12., 3.))
+        }
+    }
+    /// What a theme is like, its buttons, and what else there is to know about it.
+    fn theme_words(&mut self, ui: &mut Ui, theme: &Theme, state: State, facts: &Facts) {
+        if !theme.about.is_empty() {
+            para(ui, &theme.about);
+            ui.space(18.)
         }
         if state.on {
-            let c = accent_color();
-            ui.painter().icon(vec2(a.left() + x + 24., a.center().y), 15., Icon::Check, c);
-            text(ui, sub(a, x + 36., 0., a.width() - x - 36., 24.), tr("In use"), 14., Weight::Semibold, c)
+            let a = row(ui, 26.);
+            tick(ui, vec2(a.left() + 11., a.center().y), 1.);
+            text(ui, sub(a, 32., 0., a.width() - 32., 26.), tr("In use"), 14.5, Weight::Semibold, WHITE);
+            ui.space(16.)
         }
-        if !theme.about.is_empty() {
-            ui.space(12.);
-            let w = ui.available_width().min(TEXT);
-            ui.vertical(w, |ui| para(ui, &theme.about))
-        }
-        ui.space(16.);
         let mut tools: Vec<(&'static str, Icon, Act)> = Vec::new();
         if !state.on && !state.ahead {
             tools.push(("Use theme", Icon::Check, Act::Use))
@@ -1103,40 +1256,56 @@ impl Desk {
         if !labels.is_empty() {
             if let Some(n) = buttons(ui, "theme", !state.on && !state.ahead, &labels) {
                 let act = tools[n].2;
-                self.theme_act(ui.ctx, &theme, act);
+                self.theme_act(ui.ctx, theme, act);
                 if state.own && matches!(act, Act::Remove) {
                     self.go(Route::Themes)
                 }
             }
-            ui.space(20.)
+            ui.space(18.)
         }
         if state.own {
-            let (w, colors) = (ui.available_width().min(TEXT), self.themes.colors(&theme));
-            ui.vertical(w, |ui| faults(ui, &theme, colors));
+            let colors = self.themes.colors(theme);
+            faults(ui, theme, colors);
             ui.space(12.)
         }
         // A background of the theme is only seen when it is wanted.
-        if state.on && self.themes.colors(&theme).has_custom_bg() && !css::spotify() {
+        if state.on && self.themes.colors(theme).has_custom_bg() && !css::spotify() {
             let query = std::mem::take(&mut self.v.settings_query);
-            let w = ui.available_width().min(TEXT);
-            ui.vertical(w, |ui| self.theme_backdrop(ui));
+            self.theme_backdrop(ui);
             self.v.settings_query = query;
-            ui.space(18.)
+            ui.space(14.)
         }
-        self.theme_pictures(ui, &theme, &facts, state.own);
-        ui.space(26.);
-        self.theme_maker(ui, &theme, &facts);
-        ui.space(12.)
+        let mut lines: Vec<(&str, String)> = vec![(tr("Created|theme"), pages::day(&facts.created, true))];
+        if facts.changed != facts.created {
+            lines.push((tr("Changed|theme"), pages::day(&facts.changed, true)))
+        }
+        lines.push((tr("Version|theme"), theme.version.clone()));
+        if state.ahead {
+            lines.push(("Fourify", theme.needs.clone()))
+        }
+        if let Some(colors) = self.themes.find(&theme.palette) {
+            lines.push((tr("Colors|theme"), colors.name.clone()))
+        }
+        lines.retain(|(_, s)| !s.is_empty());
+        for (n, (what, s)) in lines.iter().enumerate() {
+            let a = row(ui, 38.);
+            if n > 0 {
+                ui.painter().fill(sub(a, 0., 0., a.width(), 1.), 0., Color::white(0.08))
+            }
+            text(ui, sub(a, 0., 0., a.width() * 0.5, 38.), what, 14., Weight::Regular, MUTED);
+            right(ui, sub(a, a.width() * 0.5, 0., a.width() * 0.5, 38.), s, 14., Weight::Medium, WHITE)
+        }
     }
     /// One picture large, and all of them in a line below it.
     fn theme_pictures(&mut self, ui: &mut Ui, theme: &Theme, facts: &Facts, own: bool) {
         let all: &[String] = if own { &[] } else { &facts.pictures };
         let full = ui.available_width();
         if all.is_empty() {
-            let w = full.min(460.);
-            let a = row(ui, w * SHAPE);
+            let w = full.min(640.);
+            let a = row(ui, (w * SHAPE).round());
             let skin = theme.base.or(self.extra.skin).unwrap_or_default();
-            return picture(ui, sub(a, 0., 0., w, a.height()), self.themes.colors(theme), skin);
+            let colors = self.themes.colors(theme);
+            return self.theme_window(ui, sub(a, 0., 0., w, a.height()), colors, skin);
         }
         if self.themes.view.0 != theme.id {
             self.themes.view = (theme.id.clone(), 0, 0, f64::NEG_INFINITY)
@@ -1149,13 +1318,13 @@ impl Desk {
         let t = if ui.ctx.theme.reduce_motion { 1. } else { ((ui.ctx.time - since) * 5.).clamp(0., 1.) as f32 };
         let opacity = ui.opacity;
         if t < 1. {
-            self.photo(ui, a, 12., &all[before], true, |_| ());
+            self.photo(ui, a, 14., &all[before], true, |_| ());
             ui.ctx.request_repaint()
         }
         ui.opacity = opacity * t;
-        self.photo(ui, a, 12., &all[at], true, |ui| ui.painter().fill(a, 12., Color::white(0.06)));
+        self.photo(ui, a, 14., &all[at], true, |ui| ui.painter().fill(a, 14., Color::white(0.06)));
         ui.opacity = opacity;
-        ui.painter().stroke(a, 12., 1., Color::white(0.1));
+        ui.painter().stroke(a, 14., 1., Color::white(0.11));
         let mut to = r.clicked().then_some((at + 1) % all.len());
         ui.space(12.);
         let gap = 10.;
@@ -1168,7 +1337,7 @@ impl Desk {
             self.photo(ui, b, 6., url, false, |ui| ui.painter().fill(b, 6., Color::white(0.06)));
             let mut p = ui.painter();
             p.fill(b, 6., Color::black(0.4 * (1. - t) * (1. - h)));
-            p.stroke(b.expand(2.5), 8.5, 2., accent_color().fade(t));
+            p.stroke(b.expand(2.5), 8.5, 2., text_color().fade(t));
             drop(p);
             if r.clicked() {
                 to = Some(n)
@@ -1176,46 +1345,6 @@ impl Desk {
         }
         if let Some(n) = to.filter(|n| *n != at) {
             self.themes.view = (theme.id.clone(), n, at, ui.ctx.time)
-        }
-    }
-    /// The author with a way to the page on GitHub, and the days of the theme.
-    fn theme_maker(&mut self, ui: &mut Ui, theme: &Theme, facts: &Facts) {
-        if !theme.is_unsigned() {
-            let known = !facts.avatar.is_empty();
-            let name = ui.ctx.measure(&theme.author, 16., Weight::Semibold).x;
-            let a = row(ui, 52.);
-            let b = sub(a, 0., 0., (name + if known { 78. } else { 12. }).max(150.).min(a.width()), 52.);
-            let mut h = 0.;
-            if known {
-                let (r, over) = hit_line(ui, "author", b, &theme.author);
-                h = over;
-                ui.painter().fill(b.expand2(vec2(6., 4.)), 14., Color::white(0.07 * h));
-                self.cover(ui, sub(b, 0., 4., 44., 44.), &photo_of(facts), true, Icon::User);
-                if r.clicked() {
-                    ui.ctx.host_commands.push(HostCommand::OpenUrl(format!("https://github.com/{}", theme.author)))
-                }
-            }
-            let x = if known { 58. } else { 0. };
-            text(ui, sub(b, x, 5., b.width() - x, 18.), tr("Author"), 12.5, Weight::Regular, MUTED);
-            text(ui, sub(b, x, 24., b.width() - x, 22.), &theme.author, 16., Weight::Semibold, text_color().lerp(accent_color(), h));
-            ui.space(16.)
-        }
-        let mut lines: Vec<(&str, String)> = vec![(tr("Created|theme"), pages::day(&facts.created, true))];
-        if facts.changed != facts.created {
-            lines.push((tr("Changed|theme"), pages::day(&facts.changed, true)))
-        }
-        lines.push((tr("Version|theme"), theme.version.clone()));
-        if let Some(colors) = self.themes.find(&theme.palette) {
-            lines.push((tr("Colors|theme"), colors.name.clone()))
-        }
-        lines.retain(|(_, s)| !s.is_empty());
-        let widths: Vec<f32> = lines.iter().map(|(what, s)| ui.ctx.measure(what, 12.5, Weight::Regular).x.max(ui.ctx.measure(s, 14.5, Weight::Medium).x) + 2.).collect();
-        let places = flow(&widths, 36., ui.available_width());
-        let a = row(ui, places.last().map_or(0., |p| (p.1 + 1) as f32 * 52. - 8.));
-        for (((what, s), w), (x, line)) in lines.iter().zip(&widths).zip(places) {
-            let b = sub(a, x, line as f32 * 52., *w, 44.);
-            text(ui, sub(b, 0., 0., *w, 18.), what, 12.5, Weight::Regular, MUTED);
-            text(ui, sub(b, 0., 19., *w, 22.), s, 14.5, Weight::Medium, WHITE)
         }
     }
     /// How a theme gets into the gallery, and what is wrong with the one that is being made.
@@ -1272,15 +1401,13 @@ fn copied(ctx: &mut Context, guide: String) {
 fn photo_of(facts: &Facts) -> ImageSet {
     ImageSet { sources: vec![ImageSource { url: facts.avatar.clone(), width: None, height: None }] }
 }
-/// Marks what comes from the makers of Fourify, on a picture or beside a name. Returns how wide it is.
-fn official_mark(ui: &mut Ui, at: Vec2, on_picture: bool) -> f32 {
+/// Marks what comes from the makers of Fourify, beside a name.
+fn official_mark(ui: &mut Ui, at: Vec2) {
     let s = tr("Official");
     let a = rect(at.x, at.y, ui.ctx.measure(s, 12., Weight::Semibold).x + 34., 24.);
-    let (ground, seal) = if on_picture { (Color::black(0.62), WHITE) } else { (Color::white(0.12), accent_color()) };
-    ui.painter().fill(a, Corner::Capsule, ground);
-    ui.painter().icon(vec2(a.left() + 15., a.center().y), 14., Icon::VerifiedBadge, seal);
-    text(ui, sub(a, 25., 0., a.width() - 30., 24.), s, 12., Weight::Semibold, if on_picture { Color::WHITE } else { WHITE });
-    a.width()
+    ui.painter().fill(a, Corner::Capsule, Color::white(0.1));
+    ui.painter().icon(vec2(a.left() + 15., a.center().y), 14., Icon::VerifiedBadge, accent_color());
+    text(ui, sub(a, 25., 0., a.width() - 30., 24.), s, 12., Weight::Semibold, WHITE)
 }
 /// What has no effect in a theme, or does not belong into it.
 fn lost(theme: &Theme) -> Vec<String> {

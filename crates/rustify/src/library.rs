@@ -276,10 +276,12 @@ impl Desk {
     }
     /// Where [`sidebar_index`] says they are. Home is above the page, next to the search.
     fn places(&self) -> [(Icon, &'static str, Route); 9] {
+        // Among the outlines of the other places a filled heart would stand out.
+        let heart = if css::spotify() { Icon::Heart } else { Icon::HeartLine };
         [
             (Icon::Home, "Home", Route::home()),
             (Icon::Search, "Search", Route::Search(String::new())),
-            (Icon::Heart, "Liked Songs", Route::item(LIKED)),
+            (heart, "Liked Songs", Route::item(LIKED)),
             (Icon::Clock, "Recents", Route::Recents(0)),
             (Icon::Folder, "Local files", Route::Files),
             (Icon::Palette, "Themes", Route::Themes),
@@ -340,7 +342,7 @@ impl Desk {
             let b = sub(a, 8., a.height() - PLACE - 8., a.width() - 16., PLACE);
             let on = self.route == Route::Settings;
             let t = ui.ctx.animate_bool(ui.make_id("settings-on"), on, Tuning::SNAP).clamp(0., 1.);
-            ui.painter().fill(b, 12., accent_color().fade(0.16 * t));
+            ui.painter().fill(b, 10., chosen(t));
             if place(ui, b, Icon::Gear, "Settings", on) {
                 self.visit(Route::Settings)
             }
@@ -355,7 +357,7 @@ impl Desk {
                 let (r, h) = hit(ui, label, c, tr(label));
                 let t = ui.ctx.animate_bool(r.id.with("on"), at == sidebar_index(&route), Tuning::SNAP);
                 let color = muted_color().lerp(WHITE, h.max(t));
-                ui.painter().fill(c, 12., Color::white(0.13 * t + 0.07 * h * (1. - t)));
+                ui.painter().fill(c, 10., Color::white(0.1 * t + 0.06 * h * (1. - t)));
                 ui.painter().icon(vec2(c.center().x, c.top() + 17.), 18., i, color);
                 center(ui, sub(c, 1., 27., cell - 2., 16.), tr(label), 11.5, Weight::Medium, color);
                 if r.clicked() {
@@ -366,20 +368,19 @@ impl Desk {
                 y += 56.
             }
         }
-        ui.painter().fill(sub(a, 16., y, w, 1.), 0., Color::white(0.1));
         y += LIBRARY_GAP - 8.;
         // The name of the list is a place too, the whole library on a page.
         let b = sub(a, 8., y, a.width() - 16., PLACE);
         let whole = self.route == Route::library();
         if !tall {
             let t = ui.ctx.animate_bool(ui.make_id("library-on"), whole, Tuning::SNAP).clamp(0., 1.);
-            ui.painter().fill(b, 12., accent_color().fade(0.16 * t));
+            ui.painter().fill(b, 10., chosen(t));
         }
         self.library_line(ui, b, whole);
-        y += PLACE + 6.;
-        let kinds = self.kinds(ui, sub(a, 16., y, w, 28.));
+        y += PLACE + 2.;
+        self.kinds_line(ui, sub(a, 0., y, a.width(), 28.), 16.);
         let bottom = a.bottom() - if tall { PLACE + 12. } else { 0. };
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 8. + kinds), max: vec2(a.right(), bottom) }, false)
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 38.), max: vec2(a.right(), bottom) }, false)
     }
     /// The name of the library, its search, order and the plus. The search opens in this line: the
     /// name leaves to the left, the magnifier goes after it and becomes the cross that ends the
@@ -392,7 +393,7 @@ impl Desk {
         // Whole pixels, so that all that moves keeps its distance.
         let ppp = ui.ctx.pixels_per_point;
         let gone = ((w - 92.) * t * ppp).round() / ppp;
-        let name = place_moved(ui, a, Icon::Books, "Library", whole, (!on, gone, 1. - smoothstep(0.1, 0.75, t)));
+        let name = place_moved(ui, a, None, "Library", whole, (!on, gone, 1. - smoothstep(0.1, 0.75, t)));
         // The second click of a double click on the cross is not meant for the name that comes back.
         if name && t < 0.5 {
             self.visit(Route::library())
@@ -426,7 +427,7 @@ impl Desk {
         let y = ui.ctx.animate(ui.make_id("place-at"), to, Tuning::SNAP);
         let shown = ui.ctx.animate_bool(ui.make_id("place-shown"), line.is_some(), Tuning::SNAP).clamp(0., 1.);
         let mark = sub(a, 0., y, a.width(), PLACE);
-        ui.painter().fill(mark, 12., accent_color().fade(0.16 * shown));
+        ui.painter().fill(mark, 10., chosen(shown));
         for (k, (n, (i, label, route))) in rows.iter().cloned().enumerate() {
             if place(ui, sub(a, 0., k as f32 * PLACE, a.width(), PLACE), i, label, at == Some(n)) {
                 self.visit(route)
@@ -525,12 +526,26 @@ impl Desk {
             }
         })
     }
-    /// Filters for the kinds the library has, in as many lines as they need. Returns their height.
+    /// The kinds the library has. The chosen one stays even when nothing is left of its kind, so it
+    /// can be turned off.
+    fn kinds_there(&self) -> Vec<usize> {
+        let all = self.library();
+        (0..KINDS.len()).filter(|k| self.v.kind == Some(*k) || all.iter().any(|i| fits(i, *k))).collect()
+    }
+    /// Filters for the kinds the library has, in one line that moves sideways when it is too long.
+    /// They begin `margin` from the edge, and run past it when they move.
+    pub fn kinds_line(&mut self, ui: &mut Ui, a: Rect, margin: f32) {
+        let shown = self.kinds_there();
+        let labels: Vec<&str> = shown.iter().map(|k| tr(KINDS[*k])).collect();
+        let on = shown.iter().position(|k| self.v.kind == Some(*k));
+        if let Some(n) = chip_line(ui, "kinds", a, margin, &labels, 12.5, on) {
+            self.v.kind = (on != Some(n)).then_some(shown[n])
+        }
+    }
+    /// The same in as many lines as they need. Returns their height.
     pub fn kinds(&mut self, ui: &mut Ui, a: Rect) -> f32 {
         let size = 12.5;
-        // The chosen one stays even when nothing is left of its kind, so it can be turned off.
-        let all = self.library();
-        let shown: Vec<usize> = (0..KINDS.len()).filter(|k| self.v.kind == Some(*k) || all.iter().any(|i| fits(i, *k))).collect();
+        let shown = self.kinds_there();
         let words: Vec<f32> = shown.iter().map(|k| ui.ctx.measure(tr(KINDS[*k]), size, Weight::Semibold).x).collect();
         let spare = (a.width() + 4. - words.iter().map(|w| w + 4.).sum::<f32>()) / words.len().max(1) as f32;
         let pad = if spare < 14. { 22. } else { spare.min(28.) };
@@ -648,7 +663,8 @@ impl Desk {
         let t = ui.ctx.animate_bool(id.with("on"), open, Tuning::SNAP);
         let plays = self.audio.is_context_active(route.as_ref().map_or(&i.uri, |r| r.uri()));
         let flat = css::spotify();
-        ui.painter().fill(c, if flat { 6. } else { 12. }, Color::white(0.14 * t + 0.07 * h * (1. - t)));
+        let lit = if flat { 0.14 * t + 0.07 * h * (1. - t) } else { 0.1 * t + 0.06 * h * (1. - t) };
+        ui.painter().fill(c, if flat { 6. } else { 10. }, Color::white(lit));
         let color = if plays { accent_color() } else { WHITE };
         let line = item_line(i);
         match shape {
@@ -676,7 +692,8 @@ impl Desk {
                 text(ui, sub(c, x, y, w, 21.), display, name, weight, color);
                 let pin = if i.pinned { 16. } else { 0. };
                 if i.pinned {
-                    ui.painter().icon(vec2(c.left() + x + 6., c.top() + mid + 10.), 13., if flat { Icon::Pinned } else { Icon::Pin }, accent_color())
+                    let color = if flat { accent_color() } else { faint_color() };
+                    ui.painter().icon(vec2(c.left() + x + 6., c.top() + mid + 10.), 13., if flat { Icon::Pinned } else { Icon::Pin }, color)
                 }
                 text(ui, sub(c, x + pin, mid + 1., w - pin, 18.), &line, small, Weight::Regular, MUTED)
             }
@@ -689,7 +706,8 @@ impl Desk {
                     text(ui, sub(c, 8. + name, 0.5, w - name, c.height()), &line, 12.5, Weight::Regular, MUTED)
                 }
                 if i.pinned && !plays {
-                    ui.painter().icon(vec2(c.right() - 16., c.center().y), 13., if css::spotify() { Icon::Pinned } else { Icon::Pin }, accent_color())
+                    let color = if flat { accent_color() } else { faint_color() };
+                    ui.painter().icon(vec2(c.right() - 16., c.center().y), 13., if flat { Icon::Pinned } else { Icon::Pin }, color)
                 }
             }
         }
@@ -733,8 +751,7 @@ impl Desk {
             let b = sub(a, a.width() * 0.5 - 22., y, 44., 34.);
             let (r, h) = hit(ui, label, b, tr(label));
             let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP);
-            ui.painter().fill(b, 12., Color::white(0.07 * h * (1. - t)));
-            ui.painter().fill(b, 12., accent_color().fade(0.16 * t));
+            ui.painter().fill(b, 10., Color::white(0.06 * h * (1. - t) + 0.1 * t));
             ui.painter().icon(b.center(), 19., i, place_color(i, h, t));
             if r.hovered {
                 beside(ui, r.id, b, tr(label))
@@ -995,33 +1012,37 @@ impl Desk {
         // Spotify leaves the popular songs of an artist without one.
         let names = if flat { !list.uri.starts_with("spotify:artist:") } else { album || plays || added || mix };
         if names {
-            let a = row(ui, if flat { 34. } else { 26. });
-            let size = if flat { 12.5 } else { 12. };
-            let a = sub(a, 0., 0., w, if flat { 32. } else { 26. });
+            let a = row(ui, if flat { 34. } else { 36. });
+            let (size, quiet) = (12.5, if flat { MUTED } else { FAINT });
+            let a = sub(a, 0., 0., w, if flat { 32. } else { 33. });
             if flat {
                 center(ui, sub(a, 0., 0., 42., 26.), "#", size, Weight::Regular, MUTED);
                 ui.painter().fill(sub(a, 0., 31., w, 1.), 0., Color::white(0.1))
+            } else {
+                ui.painter().fill(sub(a, 0., 32., w, 1.), 0., Color::white(0.08))
             }
-            text(ui, sub(a, if flat { 46. } else { text_x }, 0., 120., 26.), tr("Title"), size, Weight::Medium, MUTED);
+            text(ui, sub(a, if flat { 46. } else { text_x }, 0., 120., 26.), tr("Title"), size, Weight::Medium, quiet);
             if tempo_w > 0. {
-                text(ui, sub(a, tempo_x, 0., 60., 26.), tr("BPM"), size, Weight::Medium, MUTED);
-                text(ui, sub(a, tempo_x + 76., 0., 70., 26.), tr("Key"), size, Weight::Medium, MUTED)
+                text(ui, sub(a, tempo_x, 0., 60., 26.), tr("BPM"), size, Weight::Medium, quiet);
+                text(ui, sub(a, tempo_x + 76., 0., 70., 26.), tr("Key"), size, Weight::Medium, quiet)
             }
             if album {
-                text(ui, sub(a, album_x, 0., 120., 26.), tr("Album"), size, Weight::Medium, MUTED);
+                text(ui, sub(a, album_x, 0., 120., 26.), tr("Album"), size, Weight::Medium, quiet);
             }
             if added {
-                text(ui, sub(a, date_x, 0., DATE_W, 26.), tr("Date added"), size, Weight::Medium, MUTED);
+                text(ui, sub(a, date_x, 0., DATE_W, 26.), tr("Date added"), size, Weight::Medium, quiet);
             }
             if plays {
-                right(ui, sub(a, plays_x, 0., 92., 26.), tr("Plays"), size, Weight::Medium, MUTED);
+                right(ui, sub(a, plays_x, 0., 92., 26.), tr("Plays"), size, Weight::Medium, quiet);
             }
             if flat {
                 ui.painter().icon(vec2(a.left() + time_x + 42., a.top() + 13.), 17., Icon::Clock, muted_color())
             } else {
-                right(ui, sub(a, time_x, 0., 50., 26.), tr("Time"), size, Weight::Medium, MUTED)
+                right(ui, sub(a, time_x, 0., 50., 26.), tr("Time"), size, Weight::Medium, quiet)
             }
         }
+        // Text next to and below the names of songs.
+        let small = if flat { 12.2 } else { 13. };
         let n = list.limit.min(len);
         // Between two songs there is their transition.
         let step = h + if mix { mixer::GAP } else { 0. };
@@ -1063,8 +1084,8 @@ impl Desk {
                 let base = Color::white(0.1 * hover);
                 ui.painter().fill(b, 4., base.lerp(accent_color().fade(0.2), if picked { 1. } else { 0. }));
             } else {
-                let base = Color::white(0.075 * hover).lerp(accent_color().fade(0.13), if on { 1. } else { 0. });
-                ui.painter().fill(b, h * 0.24, base.lerp(accent_color().fade(0.16), if picked { 1. } else { 0. }));
+                let base = Color::white((0.075 * hover).max(if on { 0.06 } else { 0. }));
+                ui.painter().fill(b, 10., base.lerp(accent_color().fade(0.16), if picked { 1. } else { 0. }));
             }
             let index = mid(0., 42.);
             if choosing && pickable {
@@ -1088,13 +1109,13 @@ impl Desk {
                 center(ui, index, &(i + 1).to_string(), if flat { 14.5 } else { 13. }, Weight::Regular, muted_color().fade(1. - hover));
             }
             if list.art {
-                let z = if flat { 40. } else { h - 10. };
-                self.cover(ui, sub(b, if flat { 46. } else { 42. }, (b.height() - z) * 0.5, z, z), &t.art, false, Icon::Music);
+                let z = if flat { 40. } else { (h * 0.74).floor() };
+                self.cover(ui, sub(b, 46., (b.height() - z) * 0.5, z, z), &t.art, false, Icon::Music);
             }
             let artists = !t.artist_names.is_empty();
             let y = b.height() * 0.5;
             let title = sub(b, text_x, if artists { y - 20. } else { y - 11. }, title_w, 22.);
-            let (size, weight) = if flat { (14.5, Weight::Regular) } else { (14.5, Weight::Semibold) };
+            let (size, weight) = if flat { (14.5, Weight::Regular) } else { (15., Weight::Semibold) };
             text(ui, title, name, size, weight, if on { accent_color() } else { WHITE });
             let (mut on_artist, mut on_album) = (false, false);
             if artists {
@@ -1105,8 +1126,8 @@ impl Desk {
                         &mut p,
                         vec2(b.left() + artists_x + 7., b.top() + y + 9.),
                         7.,
-                        SPOTIFY_GREEN,
-                        text_color(),
+                        if flat { SPOTIFY_GREEN } else { faint_color() },
+                        if flat { text_color() } else { ink_color() },
                     );
                     artists_x += 20.;
                 }
@@ -1114,7 +1135,7 @@ impl Desk {
                     artists_x += explicit_badge(ui, sub(b, artists_x, y, 17., 18.));
                 }
                 let artists_w = (title_w - (artists_x - text_x)).max(10.);
-                on_artist = self.artist_line(ui, id.with("by"), sub(b, artists_x, y, artists_w, 18.), t, 12.2);
+                on_artist = self.artist_line(ui, id.with("by"), sub(b, artists_x, y, artists_w, 18.), t, small);
             }
             if let Some(tempo) = self.tempo(&t.uri).filter(|_| tempo_w > 0.).cloned() {
                 text(ui, mid(tempo_x, 60.), &format!("{:.0}", tempo.bpm), 12.5, Weight::Regular, MUTED);
@@ -1127,7 +1148,7 @@ impl Desk {
             }
             if let Some(al) = t.album.as_ref().filter(|_| album) {
                 let a = mid(album_x, date_x - album_x - 14.);
-                let (open, menu) = link_text_ex(ui, id.with("album"), a, &al.name, 12.2, Weight::Regular, MUTED);
+                let (open, menu) = link_text_ex(ui, id.with("album"), a, &al.name, small, Weight::Regular, MUTED);
                 on_album = menu;
                 if open && !al.uri.is_empty() {
                     self.open(ui.ctx, &al.uri)
@@ -1136,11 +1157,11 @@ impl Desk {
             if added {
                 let when = format_added_at(&t.added_at);
                 if !when.is_empty() {
-                    text(ui, mid(date_x, DATE_W), &when, 12.2, Weight::Regular, MUTED);
+                    text(ui, mid(date_x, DATE_W), &when, small, Weight::Regular, MUTED);
                 }
             }
             if let Some(n) = t.playcount.filter(|_| plays) {
-                right(ui, mid(plays_x, 92.), &format_count(n), 12.2, Weight::Regular, MUTED);
+                right(ui, mid(plays_x, 92.), &format_count(n), small, Weight::Regular, MUTED);
             }
             self.heart(ui, id.with("like"), sub(b, time_x - 34., y - 17., 34., 34.), t, phone::shown(hover));
             let time = if t.duration_ms == 0 {
@@ -1150,7 +1171,7 @@ impl Desk {
             } else {
                 format_ms(t.duration_ms)
             };
-            right(ui, mid(time_x, 50.), &time, 12.2, Weight::Regular, MUTED);
+            right(ui, mid(time_x, 50.), &time, small, Weight::Regular, MUTED);
             let old = ui.opacity;
             ui.opacity *= phone::shown(hover);
             let dots = icon(ui, id.with("dots"), sub(b, w - 38., y - 17., 34., 34.), Icon::Ellipsis, tr("Song options"), false);
@@ -1433,12 +1454,15 @@ impl Desk {
             ui.space(8.);
             let a = row(ui, 94.);
             surface(ui, a, 23., 0.);
-            let exit = button_width(ui, tr("Sign out"), 14., 32., 118.);
+            // The words need the room on a phone.
+            let tight = !css::spotify() && a.width() < 420.;
+            let exit = button_width(ui, tr("Sign out"), 14., if tight { 24. } else { 32. }, if tight { 80. } else { 118. });
             if let Some(p) = self.pages.get(&Route::Profile).cloned() {
                 if let Page::Profile(user) = p.as_ref() {
-                    let face = sub(a, 15., 14., 66., 66.);
+                    let face = if tight { sub(a, 14., 23., 48., 48.) } else { sub(a, 15., 14., 66., 66.) };
                     self.cover(ui, face, &user.avatar, true, Icon::User);
-                    let wide = a.width() - exit - 137.;
+                    let left = if tight { 74. } else { 98. };
+                    let wide = a.width() - exit - left - if tight { 24. } else { 39. };
                     let status = if self.v.plan.is_empty() {
                         tr("Signed in with Spotify").into()
                     } else {
@@ -1448,19 +1472,19 @@ impl Desk {
                         // The page of the profile tells who follows the listener and whom they follow.
                         self.ensure(&me);
                         let mut open = hit(ui, "me-face", face, tr("Open profile")).0.clicked();
-                        open |= link_text_ex(ui, "me-name", sub(a, 98., 10., wide, 32.), &user.display_name, 22., Weight::Bold, WHITE).0;
-                        text(ui, sub(a, 98., 42., wide, 21.), &status, 13.5, Weight::Regular, MUTED);
+                        open |= link_text_ex(ui, "me-name", sub(a, left, 10., wide, 32.), &user.display_name, if tight { 19. } else { 22. }, Weight::Bold, WHITE).0;
+                        text(ui, sub(a, left, 42., wide, 21.), &status, 13.5, Weight::Regular, MUTED);
                         let line = match self.pages.get(&me).map(AsRef::as_ref) {
                             Some(Page::User(u)) => follow_counts(u.followers, u.following),
                             _ => tr("Open profile").into(),
                         };
-                        open |= link_text_ex(ui, "me-counts", sub(a, 98., 63., wide, 21.), &line, 13.5, Weight::Regular, MUTED).0;
+                        open |= link_text_ex(ui, "me-counts", sub(a, left, 63., wide, 21.), &line, 13.5, Weight::Regular, MUTED).0;
                         if open {
                             self.go(me)
                         }
                     } else {
-                        text(ui, sub(a, 98., 14., wide, 36.), &user.display_name, 22., Weight::Bold, WHITE);
-                        text(ui, sub(a, 98., 49., wide, 25.), &status, 14., Weight::Regular, MUTED)
+                        text(ui, sub(a, left, 14., wide, 36.), &user.display_name, 22., Weight::Bold, WHITE);
+                        text(ui, sub(a, left, 49., wide, 25.), &status, 14., Weight::Regular, MUTED)
                     }
                 }
             } else {
@@ -1476,7 +1500,7 @@ impl Desk {
             if pill(
                 ui,
                 "exit",
-                sub(a, a.width() - 19. - exit, 28., exit, 38.),
+                sub(a, a.width() - if tight { 14. } else { 19. } - exit, 28., exit, 38.),
                 tr("Sign out"),
                 None,
                 false,
@@ -1558,7 +1582,8 @@ impl Desk {
                             let badge_w = bl.size.x + 22.;
                             let bx = (a.left() + l.size.x + 10.).min((a.right() - badge_w).max(a.left()));
                             let b = rect(bx, a.center().y - 11., badge_w, 22.);
-                            ui.painter().fill(b, Corner::Capsule, Color::hex(0x3b82f6).fade(alpha));
+                            let ground = if css::spotify() { Color::hex(0x3b82f6) } else { Color::white(0.14) };
+                            ui.painter().fill(b, Corner::Capsule, ground.fade(alpha));
                             ui.painter().text(
                                 vec2((b.center().x - bl.size.x * 0.5).round(), (b.center().y - bl.size.y * 0.5).round()),
                                 &bl,
@@ -2250,19 +2275,18 @@ impl Desk {
         let searching = !query.trim().is_empty();
         let base = css::base_active();
         let spotify = css::spotify();
-        let text = base.text.unwrap_or(WHITE);
-        let muted = base.muted.unwrap_or(MUTED);
-        let ink = base.ink.unwrap_or(INK);
-        let accent = base.accent.unwrap_or(ACCENT);
+        let text = base.text.unwrap_or(GLASS_TEXT);
+        let muted = base.muted.unwrap_or(GLASS_MUTED);
+        let ink = base.ink.unwrap_or(GLASS_INK);
+        let accent = base.accent.unwrap_or_else(css::cover);
         let icons = base.icon_color.unwrap_or(muted);
-        let background = base.bg_top.unwrap_or(if spotify { Color::BLACK } else { Color::hex(0x211c38) });
-        let panels = base.panel.or(base.surface_bg).unwrap_or(Color::hex(0x3c3650));
+        let background = base.bg_top.unwrap_or(if spotify { Color::BLACK } else { GLASS_GROUND.0 });
+        let panels = base.panel.or(base.surface_bg).unwrap_or(Color::hex(0x3a3a40));
         let buttons = base
             .button_bg
-            .unwrap_or(if spotify { Color::hex(0x2a2a2a) } else { Color::hex(0x4a4163) });
+            .unwrap_or(if spotify { Color::hex(0x2a2a2a) } else { Color::hex(0x47474d) });
         let button_text = base.button_color.unwrap_or(text);
-        let active_buttons = base.button_active_bg.unwrap_or(Color::BLUE);
-        let active_button_text = base.button_active_color.unwrap_or(WHITE);
+        let (active_buttons, _, active_button_text) = active_button(&base);
         let play_button = base.play_bg.unwrap_or(if spotify { Color::hex(0x1ed760) } else { text });
         let play_icon = base.play_color.unwrap_or(ink);
         let names = [
@@ -2330,11 +2354,11 @@ impl Desk {
 }
 /// One line of the places. `label` is not translated yet.
 fn place(ui: &mut Ui, a: Rect, i: Icon, label: &'static str, on: bool) -> bool {
-    place_moved(ui, a, i, label, on, (true, 0., 1.))
+    place_moved(ui, a, Some(i), label, on, (true, 0., 1.))
 }
 /// [`place`], with whether it can be pressed, how far its name has gone to the left, and how much of
-/// that can still be seen.
-fn place_moved(ui: &mut Ui, a: Rect, i: Icon, label: &'static str, on: bool, (live, gone, shown): (bool, f32, f32)) -> bool {
+/// that can still be seen. Without an icon it is a quiet heading.
+fn place_moved(ui: &mut Ui, a: Rect, i: Option<Icon>, label: &'static str, on: bool, (live, gone, shown): (bool, f32, f32)) -> bool {
     let id = ui.make_id(label);
     let (clicked, h, down) = if live {
         let (r, h) = hit(ui, label, a, tr(label));
@@ -2345,7 +2369,7 @@ fn place_moved(ui: &mut Ui, a: Rect, i: Icon, label: &'static str, on: bool, (li
         (false, h, down)
     };
     let t = ui.ctx.animate_bool(id.with("on"), on, Tuning::SNAP).clamp(0., 1.);
-    ui.painter().fill(a.shrink(down * 2.), 12., Color::white(0.07 * h * (1. - t)));
+    ui.painter().fill(a.shrink(down * 2.), 10., Color::white(0.06 * h * (1. - t)));
     if shown > 0.001 {
         let (opacity, mask) = (ui.opacity, ui.mask);
         if gone > 0. {
@@ -2353,8 +2377,14 @@ fn place_moved(ui: &mut Ui, a: Rect, i: Icon, label: &'static str, on: bool, (li
             ui.mask = ui.painter().add_mask(a, 12., false, rust_glass::paint::Feather { left: 12., ..Default::default() })
         }
         let b = a.translate(vec2(-gone, 0.));
-        ui.painter().icon(vec2(b.left() + 22., b.center().y), 19. - down * 2., i, place_color(i, h, t));
-        text(ui, sub(b, 44., 0., b.width() - 52., b.height()), tr(label), 14.5, Weight::Semibold, muted_color().lerp(WHITE, h.max(t)));
+        let (x, rest) = match i {
+            Some(i) => {
+                ui.painter().icon(vec2(b.left() + 22., b.center().y), 19. - down * 2., i, place_color(i, h, t));
+                (44., muted_color().lerp(text_color(), 0.3))
+            }
+            None => (12., faint_color()),
+        };
+        text(ui, sub(b, x, 0., b.width() - x - 8., b.height()), tr(label), 14.5, Weight::Semibold, rest.lerp(text_color(), h.max(t)));
         (ui.opacity, ui.mask) = (opacity, mask)
     }
     clicked
@@ -2399,7 +2429,11 @@ pub fn search_cross(ui: &mut Ui, a: Rect, t: f32, on: bool) -> bool {
     r.clicked()
 }
 fn place_color(i: Icon, hover: f32, on: f32) -> Color {
-    if i == Icon::Heart { PINK } else { muted_color().lerp(WHITE, hover).lerp(accent_color(), on) }
+    match i {
+        Icon::Heart if css::spotify() => PINK,
+        _ if css::spotify() => muted_color().lerp(WHITE, hover).lerp(accent_color(), on),
+        _ => muted_color().lerp(text_color(), hover.max(on).max(0.3)),
+    }
 }
 /// Width of the control in most settings lines. Three choices next to each other need the lower
 /// limit. The label wraps then.
@@ -2414,7 +2448,7 @@ fn setting_row(ui: &mut Ui, label: &str, size: f32) -> Rect {
     let mut p = ui.painter();
     let theme = css::active();
     let bg = theme.surface_bg.unwrap_or_else(|| Color::white(0.044));
-    let fg = theme.text.unwrap_or(WHITE);
+    let fg = theme.text.unwrap_or(GLASS_TEXT);
     p.fill(a, 13., bg.fade(theme.surface_opacity.unwrap_or(1.0)));
     p.text(vec2(a.left() + 15., (a.center().y - l.size.y * 0.5).round()), &l, fg);
     drop(p);

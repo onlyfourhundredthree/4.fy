@@ -262,7 +262,7 @@ impl Picker {
         let mut glass = ui.ctx.theme.regular;
         glass.shadow_radius = 8.;
         glass.refraction = 7.;
-        glass.tint = Some(Color::hex(0x9f99dd).fade(0.09 + hover * 0.11));
+        glass.tint = Some(Color::white(0.09 + hover * 0.11));
         ui.glass(ui.make_id("drive-glass"), a, Corner::Capsule, glass, false);
         let icon = self.icons.unwrap()[drive.is_some_and(|d| d.removable) as usize];
         ui.painter()
@@ -355,8 +355,7 @@ impl Picker {
         let mut choice = None;
         let mut glass = ctx.theme.thick;
         glass.blur = 29.;
-        glass.tint = Some(Color::hex(0x29233e).fade(0.46));
-        glass.rim = 0.7;
+        glass.tint = Some(GLASS_VEIL.fade(0.46));
         Panel::new("drive-list", area)
             .order(Order::Popup)
             .presence(t)
@@ -546,11 +545,11 @@ impl Drive {
 
 fn meter(ui: &mut Ui, a: Rect, fraction: f32, used: f32) {
     let color = if used >= 0.95 {
-        PINK
+        warn_color()
     } else if used >= 0.9 {
         Color::hex(0xffbf63)
     } else {
-        Color::hex(0x689fff)
+        Color::white(0.8)
     };
     let mut p = ui.painter();
     p.fill(a, Corner::Capsule, Color::white(0.13));

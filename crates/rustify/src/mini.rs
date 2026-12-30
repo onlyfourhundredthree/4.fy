@@ -133,7 +133,7 @@ impl MiniWindow {
         if fade == 0. { return; }
         let screen = ctx.screen;
         let layer = ctx.layer(Id::new("mini-reveal"), Order::Tooltip);
-        let shade = css::active().bg_bottom.unwrap_or(Color::hex(0x090911));
+        let shade = css::active().bg_bottom.unwrap_or(GLASS_GROUND.1);
         let (top, bottom) = if drew_mini { (0.32, 0.65) } else { (0.65, 0.32) };
         ctx.painter(layer, screen).gradient(screen, 0., shade.fade(top * fade),
             shade.fade(bottom * fade), vec2(0., 1.));
@@ -538,8 +538,8 @@ fn artwork_bounds(l: Layout) -> Rect {
 pub fn default_art(ui: &mut Ui, a: Rect) {
     let theme=css::active();
     let accent=accent_color();
-    let top=theme.bg_top.unwrap_or(Color::hex(0x30264d)).lerp(accent,0.13);
-    let bottom=theme.bg_bottom.unwrap_or(Color::hex(0x101020));
+    let top=theme.bg_top.unwrap_or(GLASS_GROUND.0).lerp(accent,0.13);
+    let bottom=theme.bg_bottom.unwrap_or(GLASS_GROUND.1);
     let mut p = ui.painter();
     p.gradient(a,0.,top,bottom,vec2(0.8,1.));
     p.icon(a.center(),(a.width().min(a.height())*0.30).max(16.),Icon::Music,accent.fade(0.72));
@@ -754,9 +754,9 @@ fn mini_background(ctx: &mut Context, glow: ImageId, wall: Option<ImageId>, tint
     p.gradient(
         s,
         0.,
-        Color::hex(0x080714).fade(0.48 * alpha),
-        Color::hex(0x080714).fade(0.75 * alpha),
-        vec2(-0.14, 1.),
+        GLASS_VEIL.fade(0.5 * alpha),
+        GLASS_VEIL.fade(0.76 * alpha),
+        vec2(0., 1.),
     );
 }
 
@@ -815,14 +815,14 @@ pub fn draw(
             action=Some(MiniAction::Lyrics);
         }
         if ui.add_enabled(snapshot.can_previous,|ui|
-            icon(ui,"mini-previous",l.prev,Icon::Backward,tr("Previous"),false)) {
+            icon(ui,"mini-previous",l.prev,playback::step_icons().0,tr("Previous"),false)) {
             action=Some(MiniAction::Previous);
         }
         if play_button(ui,l.play,snapshot.playing,snapshot.can_toggle) {
             action=Some(MiniAction::Toggle);
         }
         if ui.add_enabled(snapshot.can_next,|ui|
-            icon(ui,"mini-next",l.next,Icon::Forward,tr("Next"),false)) {
+            icon(ui,"mini-next",l.next,playback::step_icons().1,tr("Next"),false)) {
             action=Some(MiniAction::Next);
         }
 
@@ -876,7 +876,7 @@ pub fn draw(
             let from=ui.ctx.access_nodes().len();
             let r=ui.add_enabled(can_seek,|ui|ui.add(
                 Slider::new(&mut pos,0.0..=1.0).tracking().scale(0.46).width(l.seek.width())
-                    .tint(mini_accent()).track_color(Color::white(0.14))));
+                    .tint(if css::spotify() {mini_accent()} else {text_color()}).track_color(Color::white(0.14))));
             ui.ctx.access_label_since(from,tr("Playback position"));
             if can_seek && r.held { ui.ctx.set(mem,Some(pos)); }
             else { ui.ctx.set(mem,None::<f32>); }
@@ -967,7 +967,7 @@ impl Desk {
                     panel
                 }
             }else{self.v.mini_lyrics.clear();LyricsPanel{open:true,..Default::default()}};
-        let tint = song.as_ref().and_then(|t| t.color.or_else(|| self.art.color(&t.art))).unwrap_or(0x8056fa);
+        let tint = song.as_ref().and_then(|t| t.color.or_else(|| self.art.color(&t.art))).unwrap_or(if css::spotify() { 0x8056fa } else { CALM });
         let wall = song.as_ref().and_then(|t| self.art.mini_backdrop(ctx, &t.art));
         let snap=Snapshot {
             track_key:song.as_ref().map(|t|format!("{}:{}",t.uri,self.audio.playback_generation)).unwrap_or_default(),

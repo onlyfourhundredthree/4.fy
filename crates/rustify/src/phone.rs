@@ -146,6 +146,33 @@ fn in_front(ctx: &mut Context, id: &str, a: Rect, f: impl FnOnce(&mut Ui)) {
     f(&mut Ui::new(ctx, layer, id, a))
 }
 
+/// How dark the glass of the dock and of the player is, from the darkest to the lightest behind it.
+pub const DOCK: (f32, f32) = (0.12, 0.26);
+
+/// A place in the line above the page of the glass version. The open one is white.
+fn place_icon(ui: &mut Ui, label: &'static str, a: Rect, glyph: Icon, on: bool) -> bool {
+    let (r, h) = hit(ui, label, a, tr(label));
+    let gel = rust_glass::widgets::press::PressEffect::update(ui.ctx, &r, 1.);
+    let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP).clamp(0., 1.);
+    let mut p = ui.painter();
+    p.fill(gel.rect, Corner::Capsule, Color::white(0.1 * h));
+    p.icon(gel.rect.center(), 21. * gel.scale, glyph, muted_color().lerp(text_color(), h.max(t)));
+    drop(p);
+    r.clicked()
+}
+/// Play or pause as an icon alone.
+fn plain_play(ui: &mut Ui, key: &str, a: Rect, playing: bool, busy: bool) -> bool {
+    let (r, h) = hit(ui, key, a, if playing { tr("Pause") } else { tr("Play") });
+    let gel = rust_glass::widgets::press::PressEffect::update(ui.ctx, &r, 1.);
+    ui.painter().fill(gel.rect, Corner::Capsule, Color::white(0.1 * h));
+    if busy {
+        ui.in_rect("phone-wait", Rect::from_center_size(a.center(), Vec2::splat(22.)), |ui| ui.add(Spinner::new().size(22.).color(text_color())));
+    } else {
+        ui.painter().icon(gel.rect.center(), 27. * gel.scale, if playing { Icon::Pause } else { Icon::Play }, text_color())
+    }
+    r.clicked()
+}
+
 fn place_route(label: &str) -> Route {
     match label {
         "Liked Songs" => Route::item(LIKED),
@@ -255,22 +282,16 @@ impl Desk {
         if css::spotify() {
             spotify::slab(id, a).presence(shown).show(ctx, |ui| f(self, ui));
         } else {
-            let dense = Material { dark_range: (0.05, 0.16), ..ctx.theme.thick };
+            let dense = Material { dark_range: (0.1, 0.2), ..ctx.theme.thick };
             Panel::new(id, a).padding(16.).corner(self.look.radius).material(dense).presence(shown).show(ctx, |ui| f(self, ui));
         }
     }
-    /// Something in the line above the page or in the dock: a piece of glass, or nothing in the
-    /// Spotify version.
+    /// Something in the line above the page, which is not on glass in either version.
     fn piece(&mut self, ctx: &mut Context, id: &str, a: Rect, shown: f32, f: impl FnOnce(&mut Self, &mut Ui)) {
-        if css::spotify() {
-            region(ctx, id, a, |ui| {
-                ui.opacity = shown;
-                f(self, ui)
-            })
-        } else {
-            let dense = Material { dark_range: (0.05, 0.2), ..ctx.theme.thick };
-            Panel::new(id, a).padding(0.).corner(button_corner(a.height().min(48.))).material(dense).presence(shown).show(ctx, |ui| f(self, ui))
-        }
+        region(ctx, id, a, |ui| {
+            ui.opacity = shown;
+            f(self, ui)
+        })
     }
     /// Back, the search or the places, and the listener's picture.
     fn phone_head(&mut self, ctx: &mut Context, a: Rect, shown: f32) {
@@ -279,7 +300,8 @@ impl Desk {
         let me = rect(a.right() - EDGE - h, y, h, h);
         let mut from = a.left() + EDGE;
         if !self.v.past.is_empty() {
-            let b = rect(from, y, h, h);
+            // Without glass around it the arrow itself stands where the page begins.
+            let b = rect(from - if css::spotify() { 0. } else { 10. }, y, h, h);
             self.piece(ctx, "phone-back", b, shown, |d, ui| {
                 if icon(ui, "Back", b.shrink(2.), Icon::ChevronLeft, tr("Back"), false) {
                     d.history_back()
@@ -298,8 +320,10 @@ impl Desk {
                     ui.ctx.theme.control_height = usual
                 })
             } else {
-                Panel::new("search", field).presence(shown).corner(button_corner(h)).padding(4.).show(ctx, |ui| {
-                    self.search_box(ui, field.width() - 8., tr("Search or paste a link"))
+                Panel::new("search", field).presence(shown).corner(button_corner(h)).padding(0.).show(ctx, |ui| {
+                    let usual = std::mem::replace(&mut ui.ctx.theme.control_height, h);
+                    self.search_box(ui, field.width(), tr("Search or paste a link"));
+                    ui.ctx.theme.control_height = usual
                 })
             }
         } else {
@@ -312,7 +336,12 @@ impl Desk {
                     for (i, (glyph, label)) in places.into_iter().enumerate() {
                         let route = place_route(label);
                         let on = d.route == route || route == Route::Themes && matches!(d.route, Route::Theme(_));
-                        if icon(ui, label, sub(b, 4. + i as f32 * 40., 4., 36., 36.), glyph, tr(label), on) {
+                        let place = sub(b, 4. + i as f32 * 40., 4., 36., 36.);
+                        if css::spotify() {
+                            if icon(ui, label, place, glyph, tr(label), on) {
+                                d.visit(route)
+                            }
+                        } else if place_icon(ui, label, place, if glyph == Icon::Heart { Icon::HeartLine } else { glyph }, on) {
                             d.visit(route)
                         }
                     }
@@ -353,11 +382,12 @@ impl Desk {
         }
         let tabs = Rect { min: vec2(EDGE, tabs.top()), max: tabs.max - vec2(EDGE, 8.) };
         let a = Rect { min: vec2(tabs.left(), mini.map_or(tabs.top(), |m| m.top())), max: tabs.max };
-        let dense = Material { dark_range: (0.05, 0.2), ..ctx.theme.thick };
-        Panel::new("player", a).padding(0.).corner(self.look.radius).material(dense).presence(shown).show(ctx, |ui| {
+        // Denser than other glass: whatever the page shows runs right below the small names.
+        let dense = Material { dark_range: DOCK, ..ctx.theme.thick };
+        let corner = if self.look.radius == Look::default().radius { 24. } else { self.look.radius };
+        Panel::new("player", a).padding(0.).corner(corner).material(dense).presence(shown).show(ctx, |ui| {
             if let Some(m) = mini {
-                self.mini_player(ui, m);
-                ui.painter().fill(rect(m.left() + 14., m.bottom(), m.width() - 28., 1.), 0., Color::white(0.1))
+                self.mini_player(ui, m)
             }
             self.tab_row(ui, tabs)
         });
@@ -380,7 +410,7 @@ impl Desk {
         let pressed = if css::spotify() {
             icon(ui, "phone-play", button, if playing { Icon::Pause } else { Icon::Play }, if playing { tr("Pause") } else { tr("Play") }, false)
         } else {
-            play(ui, "phone-play", button.shrink(2.), playing, busy)
+            plain_play(ui, "phone-play", button, playing, busy)
         };
         if pressed {
             self.toggle()
@@ -408,8 +438,7 @@ impl Desk {
                 _ => self.route == route,
             };
             let (r, h) = hit(ui, ("tab", i), b, tr(label));
-            let lit = if css::spotify() { text_color() } else { accent_color() };
-            let color = if on { lit } else { muted_color().lerp(text_color(), h) };
+            let color = if on { text_color() } else { muted_color().lerp(text_color(), h) };
             ui.painter().icon(vec2(b.center().x, b.top() + 19.), 23., glyph, color);
             center(ui, sub(b, 2., 33., w - 4., 18.), tr(label), 11., Weight::Semibold, color);
             if r.clicked() {
