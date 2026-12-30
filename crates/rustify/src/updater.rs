@@ -1,4 +1,5 @@
-//! GitHub Releases update checker, downloader and iOS-style update sheet.
+//! Asks the site for the latest version, downloads it from GitHub Releases, and shows the iOS-style
+//! update sheet.
 
 use super::*;
 use rust_glass::accessibility::Role;
@@ -12,15 +13,20 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Fourify: updates come only from the releases of your own repository, built there by GitHub
-/// Actions from its source (`.github/workflows/release.yml`).
-const RELEASES_API: &str = "https://api.github.com/repos/onlyfourhundredthree/4.fy/releases/latest";
+/// The site knows the latest release and the names of its files (`site/api/release.js`). GitHub
+/// itself answers only 60 questions an hour from one address, which everyone behind it shares, so it
+/// is asked only when the site does not answer.
+const LATEST: &str = "https://jam.4cord.com/api/release";
+const LATEST_ON_GITHUB: &str = "https://api.github.com/repos/onlyfourhundredthree/4.fy/releases/latest";
+/// Fourify: the files come only from the releases of your own repository, built there by GitHub
+/// Actions from its source (`.github/workflows/release.yml`), whoever named the version.
+const FILES: &str = "https://github.com/onlyfourhundredthree/4.fy/releases/download";
+const SUMS: &str = "SHA256SUMS.txt";
 const MAX_UPDATE_BYTES: u64 = 400 * 1024 * 1024;
 
 #[derive(Clone, Debug, serde::Deserialize)]
 struct AssetJson {
     name: String,
-    browser_download_url: String,
     size: u64,
 }
 
@@ -137,30 +143,42 @@ pub(super) fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, Str
         .map_err(|e| format!("network client: {e}"))
 }
 
+/// The latest release that `url` tells of. None when it knows of none.
+fn ask_latest(client: &reqwest::blocking::Client, url: &str) -> Result<Option<ReleaseJson>, String> {
+    let response = client.get(url).header("Accept", "application/json").send().map_err(|e| format!("update check: {e}"))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    response.error_for_status().and_then(|r| r.json()).map(Some).map_err(|e| format!("update check: {e}"))
+}
+
+/// Where the file `name` of the release `tag` is. The tag is only a version, so that it cannot lead
+/// anywhere else.
+fn file_url(tag: &str, name: &str) -> Result<String, String> {
+    let tag = tag.trim();
+    let version = tag.trim_start_matches(['v', 'V']);
+    let plain = version.starts_with(|c: char| c.is_ascii_digit()) && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+    if plain { Ok(format!("{FILES}/{tag}/{name}")) } else { Err(format!("update check: no version: {tag:?}")) }
+}
+
 fn fetch_latest() -> Result<Found, String> {
     let client = http_client(18)?;
-    let response = client
-        .get(RELEASES_API)
-        .header("Accept", "application/vnd.github+json")
-        .header("Cache-Control", "no-cache")
-        .send()
-        .map_err(|e| format!("update check: {e}"))?;
-    // A public repository answers 404 until its first release is published: nothing to update to.
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(Found::UpToDate);
-    }
-    let release: ReleaseJson = response
-        .error_for_status()
-        .map_err(|e| format!("update check: {e}"))?
-        .json()
-        .map_err(|e| format!("update check: {e}"))?;
-    let (version, asset, sums_asset) = match newer_files(&release, CURRENT_VERSION)? {
-        Some(files) => files,
+    let release = match ask_latest(&client, LATEST) {
+        Ok(Some(release)) => release,
+        _ => match ask_latest(&client, LATEST_ON_GITHUB)? {
+            Some(release) => release,
+            // Until the first release is published there is nothing to update to.
+            None => return Ok(Found::UpToDate),
+        },
+    };
+    let (version, asset) = match newer_file(&release, CURRENT_VERSION)? {
+        Some(file) => file,
         None if version_newer(&release.tag_name, CURRENT_VERSION) => return Ok(Found::NotYet),
         None => return Ok(Found::UpToDate),
     };
+    let url = file_url(&release.tag_name, &asset.name)?;
     let sums = client
-        .get(&sums_asset.browser_download_url)
+        .get(file_url(&release.tag_name, SUMS)?)
         .send()
         .map_err(|e| format!("checksum download: {e}"))?
         .error_for_status()
@@ -172,26 +190,26 @@ fn fetch_latest() -> Result<Found, String> {
     Ok(Found::Update(UpdateRelease {
         version,
         asset: asset.name.clone(),
-        url: asset.browser_download_url.clone(),
+        url,
         size: asset.size,
         sha256,
     }))
 }
 
-/// The version of a release newer than `current`, its file for this system and SHA256SUMS.txt.
-/// None when it is not newer, or has not both yet.
-fn newer_files<'a>(release: &'a ReleaseJson, current: &str) -> Result<Option<(String, &'a AssetJson, &'a AssetJson)>, String> {
+/// The version of a release newer than `current` and its file for this system. None when it is not
+/// newer, or has not both that and SHA256SUMS.txt yet.
+fn newer_file<'a>(release: &'a ReleaseJson, current: &str) -> Result<Option<(String, &'a AssetJson)>, String> {
     if !version_newer(&release.tag_name, current) {
         return Ok(None);
     }
     let version = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
     let wanted = asset_name(&version);
     let find = |name: &str| release.assets.iter().find(|a| a.name == name);
-    let (Some(asset), Some(sums)) = (find(&wanted), find("SHA256SUMS.txt")) else { return Ok(None) };
+    let (Some(asset), Some(_)) = (find(&wanted), find(SUMS)) else { return Ok(None) };
     if asset.size == 0 || asset.size > MAX_UPDATE_BYTES {
         return Err(tr("release asset has an invalid size").into());
     }
-    Ok(Some((version, asset, sums)))
+    Ok(Some((version, asset)))
 }
 
 fn update_dir() -> PathBuf {
@@ -1755,16 +1773,42 @@ mod tests {
 
     #[test]
     fn a_newer_release_without_the_file_of_this_system_yet_is_no_update_yet() {
-        let asset = |name: &str, size| AssetJson { name: name.into(), browser_download_url: format!("https://example.com/{name}"), size };
+        let asset = |name: &str, size| AssetJson { name: name.into(), size };
         let mine = asset_name("9.0.0");
-        let mut r = ReleaseJson { tag_name: "v9.0.0".into(), assets: vec![asset("SHA256SUMS.txt", 100)] };
-        assert!(newer_files(&r, "0.2.19").unwrap().is_none(), "the APK comes some minutes later");
+        let mut r = ReleaseJson { tag_name: "v9.0.0".into(), assets: vec![asset(SUMS, 100)] };
+        assert!(newer_file(&r, "0.2.19").unwrap().is_none(), "the APK comes some minutes later");
         r.assets.push(asset(&mine, 1000));
-        let (version, file, sums) = newer_files(&r, "0.2.19").unwrap().unwrap();
-        assert_eq!((version.as_str(), file.name.as_str(), sums.name.as_str()), ("9.0.0", mine.as_str(), "SHA256SUMS.txt"));
-        assert!(newer_files(&r, "9.0.0").unwrap().is_none(), "not newer");
+        let (version, file) = newer_file(&r, "0.2.19").unwrap().unwrap();
+        assert_eq!((version.as_str(), file.name.as_str()), ("9.0.0", mine.as_str()));
+        assert!(newer_file(&r, "9.0.0").unwrap().is_none(), "not newer");
         r.assets[1].size = 0;
-        assert!(newer_files(&r, "0.2.19").is_err());
+        assert!(newer_file(&r, "0.2.19").is_err());
+    }
+
+    #[test]
+    fn files_come_only_from_the_releases_on_github() {
+        let url = |tag| file_url(tag, SUMS).ok();
+        assert_eq!(url("v0.2.24").as_deref(), Some("https://github.com/onlyfourhundredthree/4.fy/releases/download/v0.2.24/SHA256SUMS.txt"));
+        assert!(url("v1.0.0-beta.2").is_some());
+        for tag in ["", "v", "..", "v../../../../other/app/releases/download/v9.0.0", "9/../..", "9?x", "9#x", "9%2e%2e"] {
+            assert_eq!(url(tag), None, "{tag:?}");
+        }
+    }
+
+    /// The site as it runs on this computer, with the real releases behind it:
+    /// `node scripts/release-server.test.js --serve 8788`
+    #[test]
+    #[ignore = "needs FOURIFY_RELEASE_TEST_URL and the network"]
+    fn the_site_tells_of_a_release_that_is_there() {
+        let site = std::env::var("FOURIFY_RELEASE_TEST_URL").expect("the address of the site");
+        let client = http_client(18).unwrap();
+        let release = ask_latest(&client, &site).unwrap().expect("a release");
+        let (version, file) = newer_file(&release, "0.0.1").unwrap().expect("a file for this system");
+        assert_eq!(file.name, asset_name(&version));
+        let sums = client.get(file_url(&release.tag_name, SUMS).unwrap()).send().unwrap().error_for_status().unwrap().text().unwrap();
+        assert!(checksum_from_sums(&sums, &file.name).is_some(), "{sums}");
+        let there = client.head(file_url(&release.tag_name, &file.name).unwrap()).send().unwrap().error_for_status().unwrap();
+        assert_eq!(there.headers()["content-length"].to_str().unwrap(), file.size.to_string());
     }
 
     /// Runs the macOS helper with a stand-in for `open` and returns what is
