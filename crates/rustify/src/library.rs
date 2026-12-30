@@ -1961,35 +1961,18 @@ impl Desk {
             if searching {
                 settings_mark();
             }
-            let about = tf(
-                "Fourify {version} is independent of Spotify AB.",
-                &[("version", updater::CURRENT_VERSION)],
-            );
-            note(ui, &about);
-            // Spotify Connect and YouTube Music are always on, so they only say how they are.
-            let connect = tr(&self.connect.status()).to_string();
-            note(ui, &tf("Spotify Connect: {status}", &[("status", &connect)]));
-            if self.extra.private_session() {
-                note(ui, tr("Connect uses a private Spotify session, so Discord shows only Fourify."));
-            }
-            let status = match youtube::ytdlp::status() {
-                youtube::ytdlp::Status::Missing => tr("yt-dlp is downloaded from GitHub before the first song").to_string(),
-                youtube::ytdlp::Status::Installing => {
-                    ui.ctx.request_repaint_after(Duration::from_millis(500));
-                    tr("Downloading yt-dlp…").to_string()
-                }
-                youtube::ytdlp::Status::Ready(version) => tf("yt-dlp {version} is ready", &[("version", &version)]),
-                youtube::ytdlp::Status::Failed(error) => tf("Couldn’t download yt-dlp: {error}", &[("error", &error)]),
-            };
-            note(ui, &tf("YouTube Music: {status}", &[("status", &status)]));
-            note(ui, tr("Songs play without an account, through yt-dlp. YouTube may stop this at any time."));
-            note(ui, tr("PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0."));
+            // Only the versions: of this build, of yt-dlp, and of an update.
+            let id = env!("RUSTIFY_BUILD");
+            let version = if id.is_empty() { format!("Fourify {}", updater::CURRENT_VERSION) } else { format!("Fourify {} · {id}", updater::CURRENT_VERSION) };
             let u = row(ui, 42.);
-            text(ui, sub(u, 0., 0., u.width() - 200., 42.), &debug_info::build(), 14., Weight::Medium, MUTED);
+            text(ui, sub(u, 0., 0., u.width() - 200., 42.), &version, 14., Weight::Medium, MUTED);
             if pill(ui, "copy-debug-info", sub(u, u.width() - 176., 2., 176., 38.), tr("Copy debug info"), Some(Icon::Copy), false) {
                 self.v.copy_debug_info = true
             }
-            note(ui, tr("For bug reports: this build, your system and how playback does. No account, file or song names."));
+            if let youtube::ytdlp::Status::Ready(v) = youtube::ytdlp::status() {
+                let u = row(ui, 30.);
+                text(ui, u, &format!("yt-dlp {v}"), 14., Weight::Medium, MUTED);
+            }
             let u = row(ui, 42.);
             let checking = self.updater.checking();
             let spinning = checking && !self.extra.reduce;
