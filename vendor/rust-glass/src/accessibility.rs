@@ -401,6 +401,42 @@ pub(crate) struct LayerInfo {
     pub order: Order,
 }
 
+/// A number for what [`tree`] makes of the same arguments. A frame whose number is that of the
+/// tree sent before has nothing new for AccessKit, which would otherwise compare every node of it
+/// with the last. All of each node counts, so that a field added to it is not forgotten here.
+pub(crate) fn fingerprint(nodes: &[Node], layers: &[LayerInfo], focus: Option<Id>, ppp: f32, screen: Rect, title: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    fn rect(h: &mut DefaultHasher, r: Rect) {
+        [r.min.x, r.min.y, r.max.x, r.max.y].map(f32::to_bits).hash(h)
+    }
+    let mut h = DefaultHasher::new();
+    nodes.len().hash(&mut h);
+    for n in nodes {
+        let Node { id, role, rect: r, label, value, numeric, toggled, selected, expanded, disabled, focusable, text, layer } = n;
+        (id, role, label, value, toggled, selected, expanded, disabled, focusable, layer).hash(&mut h);
+        rect(&mut h, *r);
+        numeric.map(|Numeric { value, min, max, step }| (value.to_bits(), min.to_bits(), max.to_bits(), step.map(f64::to_bits))).hash(&mut h);
+        text.as_ref().map(|t| t.selection).hash(&mut h);
+        for run in text.iter().flat_map(|t| &t.runs) {
+            let Run { start, text, rect: r, joined, lengths, words, xs, widths, rtl } = run;
+            (start, text, joined, lengths, words, rtl).hash(&mut h);
+            rect(&mut h, *r);
+            for v in [xs, widths] {
+                v.len().hash(&mut h);
+                v.iter().for_each(|x| x.to_bits().hash(&mut h));
+            }
+        }
+        text.as_ref().map(|t| t.runs.len()).hash(&mut h);
+    }
+    layers.len().hash(&mut h);
+    for l in layers {
+        (l.index, l.id, l.order).hash(&mut h);
+    }
+    (focus, ppp.to_bits(), title).hash(&mut h);
+    rect(&mut h, screen);
+    h.finish()
+}
+
 /// Turn the nodes of a frame into a full AccessKit tree.
 pub(crate) fn tree(
     nodes: &[Node],

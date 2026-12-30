@@ -1777,7 +1777,7 @@ mod tests {
     }
 
     /// Two Jams on this computer, over iroh and the relays of n0:
-    /// `cargo test -p rustify --bin Fourify jam -- --ignored --nocapture`
+    /// `cargo test -p rustify --lib jam -- --ignored --nocapture`
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs the internet"]
     async fn a_guest_hears_the_host_over_iroh() {

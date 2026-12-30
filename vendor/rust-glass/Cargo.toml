@@ -20,9 +20,11 @@ cosmic-text = "0.19"
 zeno = "0.3.3"
 bytemuck = { version = "1.25", features = ["derive"] }
 pollster = "1"
-arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 unicode-segmentation = "1"
 log = "0.4"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 
 [target.'cfg(windows)'.dependencies]
 # The scripts of the fonts to fall back on, as cosmic-text names them.
@@ -30,3 +32,11 @@ unicode-script = "0.5.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-clipboard = "0.7.2"
+
+# GameActivity of Jetpack, for the input methods that NativeActivity lacks. The app depends on
+# `androidx.games:games-activity` 4.4, the version android-activity 0.6 is made for.
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30.13", features = ["android-game-activity"] }
+# Links and the clipboard, which only the Java side of Android has.
+jni = "0.21"
+ndk-context = "0.1"

@@ -225,6 +225,10 @@ impl ScrollArea {
             }
             if wheel[a] != 0.0 {
                 ax.target -= wheel[a];
+                // Content under a finger stays under it.
+                if ui.ctx.input.swiped {
+                    ax.offset.set(ax.target);
+                }
                 s.last_move = ui.ctx.time;
                 ui.ctx.add_scroll_energy(wheel[a] * 0.004);
             }
@@ -485,6 +489,24 @@ mod tests {
                 ctx.end_frame();
             }
             assert_eq!(offset > 0.0, enabled, "{offset}");
+        }
+    }
+
+    #[test]
+    fn content_follows_a_finger_at_once_and_the_wheel_in_steps() {
+        for (event, at_once) in [(Event::Swipe(vec2(0.0, -30.0)), true), (Event::Scroll(vec2(0.0, -30.0)), false)] {
+            let mut ctx = Context::new();
+            let mut offset = 0.0;
+            for t in 0..2 {
+                let ev = if t == 0 { Event::PointerMoved(vec2(50.0, 50.0)) } else { event.clone() };
+                ctx.begin_frame(vec2(400.0, 300.0), 1.0, t as f64 / 60.0, &[ev]);
+                region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 300.0), |ui| {
+                    ScrollArea::new().show(ui, |ui| ui.space(2000.0));
+                    offset = scroll_position(ui, "scroll").y;
+                });
+                ctx.end_frame();
+            }
+            assert_eq!(offset == 30.0, at_once, "{offset}");
         }
     }
 

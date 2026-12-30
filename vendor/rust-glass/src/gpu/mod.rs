@@ -24,6 +24,25 @@ use crate::text::{ATLAS_SIZE, SPRITE_ATLAS_SIZE, TextEngine};
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 const MIPS: u32 = 6;
 const PAD: u32 = 32;
+/// The smallest part of the pixels of a window a frame is drawn with, see
+/// [`Renderer::render`].
+pub const MIN_FILL: f32 = 0.25;
+
+/// `fill` as far as it can go: from [`MIN_FILL`] to 1, and 1 for what is no number.
+pub fn usable_fill(fill: f32) -> f32 {
+    if fill.is_finite() { fill.clamp(MIN_FILL, 1.0) } else { 1.0 }
+}
+
+/// The pixels a frame is drawn with for a target `w` by `h` that it fills `fill` of in each
+/// direction: enough for all of it, so the last ones may be cut.
+pub fn scene_size(w: u32, h: u32, fill: f32) -> (u32, u32) {
+    let fill = usable_fill(fill);
+    if fill >= 1.0 {
+        return (w, h);
+    }
+    let side = |n: u32| ((n as f32 * fill).ceil() as u32).clamp(1, n.max(1));
+    (side(w), side(h))
+}
 const MAX_PROBES: u64 = 512;
 const INFO_STRIDE: u64 = 256;
 const MAX_PASSES: u64 = 64;
@@ -163,9 +182,9 @@ struct Globals {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Quality {
     /// Full quality, a step lower while large frames take longer than
-    /// [`Quality::AUTO_BUDGET_MS`] on the GPU, and back up once there is room
-    /// again. The default for windows. It needs a GPU that can time frames;
-    /// elsewhere it stays at full quality.
+    /// [`Quality::AUTO_BUDGET_MS`] on the GPU, as far as [`Quality::Plain`],
+    /// and back up once there is room again. The default for windows. It needs
+    /// a GPU that can time frames; elsewhere it stays at full quality.
     #[default]
     Auto,
     /// Always full quality. [`Headless`](crate::headless::Headless) starts
@@ -174,20 +193,30 @@ pub enum Quality {
     /// Glass casts no shadow, so it covers only its own body. This saves the
     /// most: glass costs by the pixels it covers.
     Reduced,
-    /// The least work: no shadow, no rainbow edges, no light spilled onto
-    /// edges, and blur read with plain filtering.
+    /// Blur read with plain filtering, and no shadow, no rainbow edges and no light
+    /// spilled onto edges.
     Low,
+    /// Glass is a plain tinted surface that reads nothing behind it, as it is on
+    /// a CPU without a GPU. The least a GPU can be asked to do.
+    Plain,
+    /// [`Quality::Reduced`], a step lower while large frames take longer than
+    /// [`Quality::AUTO_BUDGET_MS`] on the GPU, as far as [`Quality::Plain`],
+    /// and back up once there is room again.
+    AutoReduced,
+    /// The same from [`Quality::Low`].
+    AutoLow,
 }
 
 impl Quality {
-    /// GPU time per frame above which [`Quality::Auto`] steps down.
+    /// GPU time per frame above which an automatic quality steps down.
     pub const AUTO_BUDGET_MS: f32 = 14.0;
 
     fn step(self) -> u32 {
         match self {
             Quality::Auto | Quality::Full => 0,
-            Quality::Reduced => 1,
-            Quality::Low => 2,
+            Quality::Reduced | Quality::AutoReduced => 1,
+            Quality::Low | Quality::AutoLow => 2,
+            Quality::Plain => PLAIN_STEP,
         }
     }
 
@@ -195,12 +224,25 @@ impl Quality {
         match step {
             0 => Quality::Full,
             1 => Quality::Reduced,
-            _ => Quality::Low,
+            2 => Quality::Low,
+            _ => Quality::Plain,
         }
+    }
+
+    /// Whether the renderer picks the step, and from which one it starts.
+    pub(crate) fn automatic(self) -> bool {
+        matches!(self, Quality::Auto | Quality::AutoReduced | Quality::AutoLow)
+    }
+
+    /// Low or less: what an app may take as a hint to move less as well.
+    pub fn at_most_low(self) -> bool {
+        matches!(self, Quality::Low | Quality::Plain | Quality::AutoLow)
     }
 }
 
-/// Frames in a row over the budget before [`Quality::Auto`] steps down.
+/// The step of [`Quality::Plain`], the last an automatic quality goes down to.
+const PLAIN_STEP: u32 = 3;
+/// Frames in a row over the budget before an automatic quality steps down.
 const AUTO_OVER: u32 = 3;
 /// Frames in a row with room to spare before it steps back up.
 const AUTO_UNDER: u32 = 120;
@@ -209,19 +251,34 @@ const AUTO_UNDER: u32 = 120;
 /// large part of the window.
 #[derive(Default)]
 struct AutoQuality {
+    /// The step in use, never above `top`.
     step: u32,
+    /// The best step it may take.
+    top: u32,
     over: u32,
     under: u32,
+    /// The fastest of the frames over the budget in a row.
+    least: f32,
+    /// How often each step was too slow. A step that was gets a longer try before it comes back.
+    strikes: [u32; PLAIN_STEP as usize + 1],
 }
 
 impl AutoQuality {
+    fn from(top: u32) -> Self {
+        Self { step: top, top, ..Default::default() }
+    }
+
     /// Takes the time of one frame. Returns true when the step changed.
     fn feed(&mut self, ms: f32) -> bool {
         let budget = Quality::AUTO_BUDGET_MS;
         if ms > budget {
             self.under = 0;
+            self.least = if self.over == 0 { ms } else { self.least.min(ms) };
             self.over += 1;
-            if self.over >= AUTO_OVER && self.step < 2 {
+            if self.over >= AUTO_OVER && self.step < PLAIN_STEP {
+                // A step that was far too slow, not only on a GPU that had just woken, waits longer.
+                let strikes = &mut self.strikes[self.step as usize];
+                *strikes = (*strikes + if self.least > budget * 2.0 { 3 } else { 1 }).min(8);
                 self.step += 1;
                 self.over = 0;
                 return true;
@@ -230,7 +287,8 @@ impl AutoQuality {
             // A step up costs more than this frame did; only with room to spare.
             self.over = 0;
             self.under += 1;
-            if self.under >= AUTO_UNDER && self.step > 0 {
+            let up = self.step.saturating_sub(1) as usize;
+            if self.step > self.top && self.under >= AUTO_UNDER << self.strikes[up] {
                 self.step -= 1;
                 self.under = 0;
                 return true;
@@ -264,6 +322,12 @@ impl Px {
     const NONE: Px = Px { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 };
     fn new(a: [f32; 4]) -> Self {
         Self { x0: a[0], y0: a[1], x1: a[2], y1: a[3] }
+    }
+    fn array(&self) -> [f32; 4] {
+        [self.x0, self.y0, self.x1, self.y1]
+    }
+    fn contains(&self, o: &Px) -> bool {
+        self.x0 <= o.x0 && self.y0 <= o.y0 && self.x1 >= o.x1 && self.y1 >= o.y1
     }
     fn union(&self, o: &Px) -> Px {
         Px { x0: self.x0.min(o.x0), y0: self.y0.min(o.y0), x1: self.x1.max(o.x1), y1: self.y1.max(o.y1) }
@@ -403,6 +467,100 @@ fn shape_extent(s: &ShapeInst) -> Px {
         y0: s.rect[1].min(s.rect[3]) - e,
         x1: s.rect[0].max(s.rect[2]) + e,
         y1: s.rect[1].max(s.rect[3]) + e,
+    }
+}
+
+/// Whether mask `index` and every mask it is combined with cover all of `r` fully, so that a
+/// shape there needs none of them: `one_mask` in common.wgsl is 1 for each. Most shapes of a list
+/// lie well inside its mask, and the GPU then need not work it out again for every pixel.
+fn mask_covers(masks: &[MaskInst], index: u32, r: &Px) -> bool {
+    let mut i = index;
+    // `mask_coverage` follows parents the same way; a mask always comes after its parent.
+    while i != 0 {
+        let Some(m) = masks.get(i as usize - 1) else { return false };
+        if m.invert > 0.5 {
+            return false;
+        }
+        let [x0, y0, x1, y1] = m.rect;
+        let f = m.feather.map(|f| f.max(0.0));
+        // Past the feathered edges, and a pixel more than `edge_aa` reaches.
+        if !(r.x0 >= x0 + f[0] + 1.0 && r.y0 >= y0 + f[1] + 1.0 && r.x1 <= x1 - f[2] - 1.0 && r.y1 <= y1 - f[3] - 1.0) {
+            return false;
+        }
+        // Clear of the round corners: within the straight part across, or down.
+        let (rx, ry) = (corner_reach(m.radius[0], x1 - x0), corner_reach(m.radius[1], y1 - y0));
+        let across = r.x0 >= x0 + rx && r.x1 <= x1 - rx;
+        let down = r.y0 >= y0 + ry && r.y1 <= y1 - ry;
+        if !across && !down {
+            return false;
+        }
+        i = m.parent;
+    }
+    index != 0
+}
+
+/// How far in from the side of a rounded rectangle its corner reaches, and a pixel more.
+/// `sd_squircle` takes the radius as at most half the size.
+fn corner_reach(radius: f32, size: f32) -> f32 {
+    radius.min(size * 0.5).max(0.001) + 1.0
+}
+
+/// Where mask `index` and the masks it is combined with can show anything: their rectangles,
+/// two pixels larger for the soft edge and the corner `sd_squircle` only estimates. Inverted
+/// masks show outside, so they set no bound. `None` without any bound.
+fn mask_bounds(masks: &[MaskInst], index: u32) -> Option<Px> {
+    let mut i = index;
+    let mut out: Option<Px> = None;
+    while i != 0 {
+        let m = masks.get(i as usize - 1)?;
+        if m.invert <= 0.5 {
+            let b = Px::new(m.rect).grow(2.0);
+            out = Some(out.map_or(b, |o| o.intersect(&b)));
+        }
+        i = m.parent;
+    }
+    out
+}
+
+/// The parts of an opaque fill that hide what lies under them fully: a pixel inside its edge,
+/// between its round corners across and down, and inside its clip and the window.
+fn opaque_parts(s: &ShapeInst, screen: &Px) -> Option<[Px; 2]> {
+    let [x0, y0, x1, y1] = s.rect;
+    if !s.opaque_fill() || !(x1 > x0 && y1 > y0) {
+        return None;
+    }
+    let (rx, ry) = (corner_reach(s.radius[0], x1 - x0), corner_reach(s.radius[1], y1 - y0));
+    let clip = Px::new(s.clip).intersect(screen);
+    let across = Px { x0: x0 + 1.0, y0: y0 + ry, x1: x1 - 1.0, y1: y1 - ry };
+    let down = Px { x0: x0 + rx, y0: y0 + 1.0, x1: x1 - rx, y1: y1 - 1.0 };
+    Some([across.intersect(&clip), down.intersect(&clip)])
+}
+
+/// The clip of a shape left out, which then fills no pixel.
+const HIDDEN: [f32; 4] = [0.0, 0.0, -1.0, -1.0];
+
+/// Leaves out the shapes of one pass that an opaque fill drawn after them hides fully, such as
+/// the page under a sheet or the background under a panel: the GPU would fill them for nothing.
+/// Glass reads a pass only once it is done, so what is hidden at its end is hidden for good.
+/// Only large fills count, of which a frame has few.
+fn hide_covered(list: &mut [ShapeInst], screen: Px, cover: &mut Vec<Px>) {
+    const LARGE: f32 = 64.0 * 64.0;
+    const MOST: usize = 32;
+    cover.clear();
+    for s in list.iter_mut().rev() {
+        let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
+        if r.empty() {
+            continue;
+        }
+        if cover.iter().any(|c| c.contains(&r)) {
+            s.clip = HIDDEN;
+            continue;
+        }
+        if cover.len() < MOST
+            && let Some(parts) = opaque_parts(s, &screen)
+        {
+            cover.extend(parts.into_iter().filter(|p| p.area() >= LARGE));
+        }
     }
 }
 
@@ -548,7 +706,7 @@ impl Damage {
             let mut k = 0;
             for item in &pass.items {
                 match *item {
-                    Item::Shapes { start, end, image } => {
+                    Item::Shapes { start, end, image, .. } => {
                         let image = if there(image) { image } else { ANY_IMAGE };
                         for s in &plan.shapes[start as usize..end as usize] {
                             let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
@@ -606,8 +764,44 @@ impl Damage {
 
 #[derive(Clone, Copy, Debug)]
 enum Item {
-    Shapes { start: u32, end: u32, image: ImageId },
+    Shapes { start: u32, end: u32, image: ImageId, pipe: Pipe },
     Glass(u32),
+}
+
+/// The pipeline that draws a range of shapes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pipe {
+    /// `lean_pipe`, for shapes [`ShapeInst::lean`] holds for.
+    Lean,
+    /// `shape_pipe`, which draws every shape but the rich ones.
+    Full,
+    /// `rich_pipe`, for shapes [`ShapeInst::rich`] holds for.
+    Rich,
+}
+
+impl Pipe {
+    fn of(s: &ShapeInst) -> Self {
+        if s.rich() {
+            Pipe::Rich
+        } else if s.lean() {
+            Pipe::Lean
+        } else {
+            Pipe::Full
+        }
+    }
+
+    /// Whether a range drawn by `self` may take a shape that wants `pipe`. The full pipeline
+    /// draws lean shapes too, and takes small ones rather than switching for every glyph after
+    /// an icon or a cover.
+    fn takes(self, pipe: Pipe, r: &Px) -> bool {
+        self == pipe || (self == Pipe::Full && pipe == Pipe::Lean && r.area() < 64.0 * 64.0)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Draws every shape the lean pipeline would with the full one, to compare the two.
+    pub(crate) static NO_LEAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A glass element in a pass.
@@ -641,6 +835,11 @@ struct Plan {
     pass_shapes: Vec<Vec<ShapeInst>>,
     /// Emptied passes of earlier frames, kept so planning allocates nothing.
     spare: Vec<Pass>,
+    /// How many shapes at the start of the first pass draw the layers behind all widgets, the
+    /// background of the window. No range of shapes holds both those and others.
+    backdrop: u32,
+    /// Whether those can be kept, see [`Kept`]: no glass, mask or rich shape among them.
+    backdrop_keeps: bool,
 }
 
 const TILE: f32 = 8.0;
@@ -710,8 +909,27 @@ pub struct FrameStats {
     pub gpu_ms: Option<f32>,
     /// GPU time of the last measured frame, not smoothed.
     pub gpu_ms_last: Option<f32>,
+    /// Of `gpu_ms_last`, the time of putting the frame into the window, after the scene.
+    pub present_ms_last: Option<f32>,
     /// Pixels drawn again. Only the part of the window that changed is drawn.
     pub redrawn_px: u64,
+    /// Pixels the shapes of the frame cover, counted once for each shape: more than
+    /// `redrawn_px` by as many layers as lie on top of each other.
+    pub shaded_px: u64,
+    /// Of `shaded_px`, those of shapes that work out a rounded mask in every pixel, such as
+    /// near the edge of a list.
+    pub masked_px: u64,
+    /// Of `shaded_px`, those of soft shapes, mostly shadows.
+    pub soft_px: u64,
+    /// Of `shaded_px`, those of images.
+    pub image_px: u64,
+    /// Of `shaded_px`, those the small pipeline of fills and text with no mask draws.
+    pub lean_px: u64,
+    /// Ranges of shapes drawn, each with one draw call.
+    pub draws: u32,
+    /// Pixels the background of the window would have filled, had it not been copied from the
+    /// kept one. Not in `shaded_px`.
+    pub kept_px: u64,
     /// The quality step the frame was drawn with: `Full`, `Reduced` or `Low`.
     pub quality: Quality,
 }
@@ -747,6 +965,9 @@ struct Timing {
     /// Whether the timed frame redrew enough of the window to judge the
     /// quality step by.
     large: bool,
+    /// Whether the timed frame had a scene before the present pass, whose start is then the
+    /// third time.
+    split: bool,
 }
 
 struct Targets {
@@ -755,6 +976,8 @@ struct Targets {
     scene: wgpu::Texture,
     scene_view: wgpu::TextureView,
     present_group: wgpu::BindGroup,
+    /// The scene for `present_fit`, which stretches it over a larger window.
+    fit_group: wgpu::BindGroup,
     /// The inside of large blurred glass, at half resolution. Glass of one
     /// pass never overlaps, and each pass draws its own before it is read, so
     /// every pass shares it.
@@ -763,6 +986,18 @@ struct Targets {
     half: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     /// The backdrop of each pass with glass, by pass.
     levels: Vec<Option<Level>>,
+    /// The background of the window drawn once, see [`Kept`]. `None` until a frame keeps it.
+    kept: Option<Kept>,
+}
+
+/// The layers behind all widgets, drawn into a texture of their own once and copied into the
+/// scene while they stay the same: one plain copy of each pixel instead of a gradient, a glow
+/// and a picture blended over each other in every frame that scrolls.
+struct Kept {
+    view: wgpu::TextureView,
+    group: wgpu::BindGroup,
+    /// What it holds, `None` before it was drawn.
+    key: Option<u64>,
 }
 
 /// What the glass of one pass reads: the scene up to that pass, blurred into
@@ -811,19 +1046,31 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     shape_pipe: wgpu::RenderPipeline,
+    /// Shapes for which [`ShapeInst::rich`] holds: wallpaper waves and video frames.
+    rich_pipe: wgpu::RenderPipeline,
+    /// Shapes for which [`ShapeInst::lean`] holds: fills and text with no mask.
+    lean_pipe: wgpu::RenderPipeline,
     glass_pipe: wgpu::RenderPipeline,
     half_pipe: wgpu::RenderPipeline,
     blur_pipe: wgpu::RenderPipeline,
     present_pipe: wgpu::RenderPipeline,
+    /// The present of a scene drawn with fewer pixels than the window, see
+    /// [`Renderer::render`].
+    fit_pipe: wgpu::RenderPipeline,
+    /// Copies the kept background into the scene, see [`Kept`].
+    keep_pipe: wgpu::RenderPipeline,
     stats_pipe: wgpu::ComputePipeline,
     shape_layout: wgpu::BindGroupLayout,
     glass_layout: wgpu::BindGroupLayout,
     backdrop_layout: wgpu::BindGroupLayout,
     blur_layout: wgpu::BindGroupLayout,
+    fit_layout: wgpu::BindGroupLayout,
     image_layout: wgpu::BindGroupLayout,
     stats_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     globals: wgpu::Buffer,
+    /// Where the present of a smaller scene reads, see `present_fit` in `blur.wgsl`.
+    fit: wgpu::Buffer,
     shapes: Growable,
     glasses: Growable,
     gshapes: Growable,
@@ -860,6 +1107,16 @@ pub struct Renderer {
     half_shapes: Vec<u32>,
     /// Lists of the last frame, kept so a frame allocates nothing.
     plan: Plan,
+    /// The part of the frame that changed, once [`Self::prepare`] planned it and until it is
+    /// drawn or skipped.
+    prepared: Option<Px>,
+    /// What the background of the last frame looked like, if it could be kept.
+    backdrop_last: Option<u64>,
+    /// For the frame [`Self::prepare`] planned, when it copies the kept background rather than
+    /// drawing it: what that looks like, and the pixels its shapes cover.
+    keeping: Option<(u64, u64)>,
+    /// Never keeps the background, as `RUST_GLASS_NO_KEEP=1` does.
+    no_keep: bool,
     scratch: Scratch,
     stats_out: Vec<(u64, f32, f32)>,
     pub frame_stats: FrameStats,
@@ -945,6 +1202,7 @@ impl Renderer {
         let image_layout = layout("image", &[texture(0, fr)]);
         let backdrop_layout = layout("backdrop", &[texture(0, fr)]);
         let blur_layout = layout("blur", &[texture(0, fr), sampler_entry(1, fr)]);
+        let fit_layout = layout("fit", &[texture(0, fr), sampler_entry(1, fr), uniform(2, fr, false)]);
         let stats_layout = layout(
             "stats",
             &[
@@ -1008,17 +1266,26 @@ impl Renderer {
         let shape_pl = pipe_layout(&[Some(&shape_layout), Some(&atlas_layout), Some(&image_layout)]);
         let glass_pl = pipe_layout(&[Some(&glass_layout), Some(&backdrop_layout)]);
         let blur_pl = pipe_layout(&[Some(&blur_layout)]);
+        let fit_pl = pipe_layout(&[Some(&fit_layout)]);
         // The shader compiler of DX12 takes seconds for the shapes and the two pipelines of glass,
         // and the window waits for them. Each is compiled on a thread of its own, the small ones
         // meanwhile here: as long as the slowest, not all of them.
         let quiet = QUIET.with(std::cell::Cell::get);
-        let (shape_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, stats_pipe) = std::thread::scope(|s| {
+        let (shape_pipe, rich_pipe, lean_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, fit_pipe, keep_pipe, stats_pipe) = std::thread::scope(|s| {
             let pipe = &pipe;
             let (shape_pl, glass_pl, shape_mod, glass_mod) = (&shape_pl, &glass_pl, &shape_mod, &glass_mod);
             let quietly = move || if quiet { lower_priority() };
             let shape = s.spawn(move || {
                 quietly();
                 pipe("shape", shape_pl, shape_mod, ("vs", "fs"), TriangleStrip, SCENE_FORMAT, Some(premultiplied), &[])
+            });
+            let rich = s.spawn(move || {
+                quietly();
+                pipe("rich shape", shape_pl, shape_mod, ("vs", "fs_rich"), TriangleStrip, SCENE_FORMAT, Some(premultiplied), &[])
+            });
+            let lean = s.spawn(move || {
+                quietly();
+                pipe("lean shape", shape_pl, shape_mod, ("vs", "fs_lean"), TriangleStrip, SCENE_FORMAT, Some(premultiplied), &[])
             });
             let glass = s.spawn(move || {
                 quietly();
@@ -1030,6 +1297,8 @@ impl Renderer {
             });
             let blur = pipe("blur", &blur_pl, &blur_mod, ("vs", "fs"), TriangleList, SCENE_FORMAT, None, &[]);
             let present = pipe("present", &blur_pl, &blur_mod, ("vs", "present"), TriangleList, output, None, &[]);
+            let fit = pipe("present fit", &fit_pl, &blur_mod, ("vs", "present_fit"), TriangleList, output, None, &[]);
+            let keep = pipe("kept background", &blur_pl, &blur_mod, ("vs", "keep"), TriangleList, SCENE_FORMAT, None, &[]);
             let stats = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("stats"),
                 layout: Some(&pipe_layout(&[Some(&stats_layout)])),
@@ -1041,7 +1310,7 @@ impl Renderer {
             let done = |h: std::thread::ScopedJoinHandle<'_, wgpu::RenderPipeline>| {
                 h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
             };
-            (done(shape), done(glass), done(half), blur, present, stats)
+            (done(shape), done(rich), done(lean), done(glass), done(half), blur, present, fit, keep, stats)
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1062,6 +1331,7 @@ impl Renderer {
         };
         use wgpu::BufferUsages as U;
         let globals = buffer("globals", std::mem::size_of::<Globals>() as u64, U::UNIFORM | U::COPY_DST);
+        let fit = buffer("fit", 16, U::UNIFORM | U::COPY_DST);
         let shapes = Growable::new(&device, "shapes", 2048 * std::mem::size_of::<ShapeInst>() as u64);
         let glasses = Growable::new(&device, "glasses", 128 * std::mem::size_of::<GlassInst>() as u64);
         let gshapes = Growable::new(&device, "gshapes", 256 * std::mem::size_of::<GShapeInst>() as u64);
@@ -1104,32 +1374,39 @@ impl Renderer {
             set: device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("timing"),
                 ty: wgpu::QueryType::Timestamp,
-                count: 2,
+                count: 3,
             }),
-            resolve: buffer("timing", 16, U::QUERY_RESOLVE | U::COPY_SRC),
-            read: buffer("timing read", 16, U::COPY_DST | U::MAP_READ),
+            resolve: buffer("timing", 24, U::QUERY_RESOLVE | U::COPY_SRC),
+            read: buffer("timing read", 24, U::COPY_DST | U::MAP_READ),
             state: Arc::new(AtomicU8::new(0)),
             period: queue.get_timestamp_period(),
             large: false,
+            split: false,
         });
 
         let mut r = Self {
             device,
             queue,
             shape_pipe,
+            rich_pipe,
+            lean_pipe,
             glass_pipe,
             half_pipe,
             blur_pipe,
             present_pipe,
+            fit_pipe,
+            keep_pipe,
             stats_pipe,
             shape_layout,
             glass_layout,
             backdrop_layout,
             blur_layout,
+            fit_layout,
             image_layout,
             stats_layout,
             sampler,
             globals,
+            fit,
             shapes,
             glasses,
             gshapes,
@@ -1157,6 +1434,10 @@ impl Renderer {
             glass_scratch: Vec::new(),
             half_shapes: Vec::new(),
             plan: Plan::default(),
+            prepared: None,
+            backdrop_last: None,
+            keeping: None,
+            no_keep: std::env::var_os("RUST_GLASS_NO_KEEP").is_some_and(|v| v != "0"),
             scratch: Scratch::default(),
             stats_out: Vec::new(),
             quality: Quality::Auto,
@@ -1408,6 +1689,15 @@ impl Renderer {
         });
         let scene_view = scene.create_view(&Default::default());
         let present_group = self.blur_group(&scene_view);
+        let fit_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fit"),
+            layout: &self.fit_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.fit.as_entire_binding() },
+            ],
+        });
         // New textures hold nothing yet.
         self.damage.valid = false;
         self.targets = Some(Targets {
@@ -1416,9 +1706,32 @@ impl Renderer {
             scene,
             scene_view,
             present_group,
+            fit_group,
             half: None,
             levels: Vec::new(),
+            kept: None,
         });
+    }
+
+    /// Makes the texture the background of the window is kept in, see [`Kept`].
+    fn ensure_kept(&mut self) {
+        let t = self.targets.as_ref().expect("targets exist");
+        if t.kept.is_some() {
+            return;
+        }
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("kept background"),
+            size: wgpu::Extent3d { width: t.tex.0, height: t.tex.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SCENE_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&Default::default());
+        let group = self.blur_group(&view);
+        self.targets.as_mut().expect("targets exist").kept = Some(Kept { view, group, key: None });
     }
 
     fn ensure_half(&mut self) {
@@ -1561,7 +1874,9 @@ impl Renderer {
     /// Plans into `plan`, reusing what it holds from the last frame.
     fn plan_into(data: &DrawData, screen: Px, grid: &mut Grid, plan: &mut Plan) {
         grid.reset(screen);
-        let Plan { passes, shapes, pass_shapes, spare } = plan;
+        let Plan { passes, shapes, pass_shapes, spare, backdrop, backdrop_keeps } = plan;
+        *backdrop = 0;
+        *backdrop_keeps = true;
         for mut p in passes.drain(..) {
             p.items.clear();
             p.glass.clear();
@@ -1583,11 +1898,21 @@ impl Renderer {
             }
         };
         grow(0, passes, spare, pass_shapes);
-        for cmd in &data.cmds {
+        for (ci, cmd) in data.cmds.iter().enumerate() {
+            let behind = (ci as u32) < data.backdrop_cmds;
+            if ci as u32 == data.backdrop_cmds {
+                *backdrop = pass_shapes[0].len() as u32;
+            }
             match *cmd {
                 Cmd::Shapes { start, end, image } => {
                     for s in &data.shapes[start as usize..end as usize] {
-                        let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
+                        let mut s = *s;
+                        // Nothing shows outside its masks either, which a shape such as a row
+                        // scrolled away may lie outside of while still in its clip.
+                        if let Some(b) = mask_bounds(&data.masks, s.mask) {
+                            s.clip = Px::new(s.clip).intersect(&b).array();
+                        }
+                        let r = shape_extent(&s).intersect(&Px::new(s.clip)).intersect(&screen);
                         if r.empty() {
                             continue;
                         }
@@ -1597,15 +1922,34 @@ impl Renderer {
                         grow(level as usize, passes, spare, pass_shapes);
                         let list = &mut pass_shapes[level as usize];
                         let at = list.len() as u32;
-                        list.push(*s);
+                        // Outside `r` the clip or the window leaves nothing to draw.
+                        if mask_covers(&data.masks, s.mask, &r) {
+                            s.mask = 0;
+                        }
+                        if behind && (level > 0 || s.mask != 0 || s.rich()) {
+                            *backdrop_keeps = false;
+                        }
+                        let pipe = Pipe::of(&s);
+                        #[cfg(test)]
+                        let pipe = if pipe == Pipe::Lean && NO_LEAN.with(std::cell::Cell::get) { Pipe::Full } else { pipe };
+                        list.push(s);
+                        // The first shape over the background starts a range of its own.
+                        let apart = level == 0 && !behind && at == *backdrop;
                         let pass = &mut passes[level as usize];
                         match pass.items.last_mut() {
-                            Some(Item::Shapes { end, image: im, .. }) if *im == image => *end = at + 1,
-                            _ => pass.items.push(Item::Shapes { start: at, end: at + 1, image }),
+                            Some(Item::Shapes { end, image: im, pipe: was, .. })
+                                if *im == image && was.takes(pipe, &r) && !apart =>
+                            {
+                                *end = at + 1
+                            }
+                            _ => pass.items.push(Item::Shapes { start: at, end: at + 1, image, pipe }),
                         }
                     }
                 }
                 Cmd::Glass { index, probe } => {
+                    if behind {
+                        *backdrop_keeps = false;
+                    }
                     let g = &data.glasses[index as usize];
                     let body = glass_body(data, g);
                     let clip = Px::new(g.clip).intersect(&screen);
@@ -1631,7 +1975,17 @@ impl Renderer {
                 }
             }
         }
-        for (pass, list) in passes.iter_mut().zip(pass_shapes.iter()) {
+        if data.backdrop_cmds as usize >= data.cmds.len() {
+            *backdrop = pass_shapes[0].len() as u32;
+        }
+        let mut cover = Vec::new();
+        for (pi, (pass, list)) in passes.iter_mut().zip(pass_shapes.iter_mut()).enumerate() {
+            // What widgets cover of the background is still drawn into a kept copy of it, which
+            // shows again once they move away.
+            let apart = if pi == 0 { *backdrop as usize } else { 0 };
+            let (back, front) = list.split_at_mut(apart);
+            hide_covered(back, screen, &mut cover);
+            hide_covered(front, screen, &mut cover);
             let base = shapes.len() as u32;
             shapes.extend_from_slice(list);
             for i in &mut pass.items {
@@ -1671,8 +2025,10 @@ impl Renderer {
                 let s = &mut self.frame_stats.gpu_ms;
                 *s = Some(s.map_or(ms, |old| old * 0.9 + ms * 0.1));
                 self.frame_stats.gpu_ms_last = Some(ms);
+                self.frame_stats.present_ms_last =
+                    t.split.then(|| v[1].saturating_sub(v[2]) as f32 * t.period / 1e6);
                 // A frame that redrew a small part says little about the rest.
-                if self.quality == Quality::Auto && t.large && self.auto.feed(ms) {
+                if self.quality.automatic() && t.large && self.auto.feed(ms) {
                     self.damage.valid = false;
                     log::debug!("quality step {} after a frame of {ms:.1} ms", self.auto.step);
                 }
@@ -1703,27 +2059,37 @@ impl Renderer {
     /// Sets how far glass may be simplified to keep up.
     pub fn set_quality(&mut self, quality: Quality) {
         if self.quality != quality {
-            if self.quality.step() != quality.step() || quality == Quality::Auto {
+            let before = self.quality_step();
+            self.quality = quality;
+            self.auto = AutoQuality::from(quality.step());
+            if self.quality_step() != before {
                 self.damage.valid = false;
             }
-            self.quality = quality;
-            self.auto = AutoQuality::default();
         }
     }
 
-    /// The quality step in use: 0 full, 1 reduced, 2 low.
+    /// The quality step in use: 0 full, 1 reduced, 2 low, 3 plain.
     fn quality_step(&self) -> u32 {
-        if self.quality == Quality::Auto { self.auto.step } else { self.quality.step() }
+        if self.quality.automatic() { self.auto.step } else { self.quality.step() }
+    }
+
+    /// The quality the next frame is drawn with: what an automatic one stepped to.
+    pub fn quality_in_effect(&self) -> Quality {
+        Quality::from_step(self.quality_step())
     }
 
     pub fn stats_pending(&self) -> bool {
         self.readbacks.iter().any(|r| r.state.load(Ordering::Acquire) != 0)
     }
 
-    pub fn render(&mut self, data: &DrawData, target: &wgpu::TextureView, w: u32, h: u32) {
+    /// Plans the frame of `data` for [`Self::render`] with the same sizes, and finds the part of
+    /// it that changed since the last frame. False when nothing did: then the render would only
+    /// copy the last frame to the target again, and a target that still shows it can keep it,
+    /// see [`Self::skip`].
+    pub fn prepare(&mut self, data: &DrawData, out_w: u32, out_h: u32, fill: f32) -> bool {
+        let (w, h) = scene_size(out_w, out_h, fill);
         self.set_quality(data.quality);
         self.ensure_targets(w, h);
-        let (dev, q) = (self.device.clone(), self.queue.clone());
         let tex = self.targets.as_ref().unwrap().tex;
         let screen = Px { x0: 0.0, y0: 0.0, x1: tex.0 as f32, y1: tex.1 as f32 };
         let mut grid = std::mem::take(&mut self.grid);
@@ -1740,10 +2106,111 @@ impl Renderer {
         if self.full_redraw {
             self.damage.valid = false;
         }
+        // Whatever made the whole frame new, a texture or an atlas, may have changed the kept
+        // background too.
+        if !self.damage.valid
+            && let Some(k) = self.targets.as_mut().and_then(|t| t.kept.as_mut())
+        {
+            k.key = None;
+        }
+        // The background is kept from its second frame alike on, so one that changes in every
+        // frame, while it fades say, is drawn as before.
+        let look = self.backdrop_look(data, &plan, screen);
+        self.keeping = look.filter(|l| Some(l.0) == self.backdrop_last && !self.no_keep);
+        self.backdrop_last = look.map(|l| l.0);
         let area = match self.damage.find(data, &plan, screen, |i| self.images.contains_key(&i.0)) {
             Some(f) => f.area,
             None => Px { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 },
         };
+        self.plan = plan;
+        self.prepared = Some(area);
+        !area.empty()
+    }
+
+    /// Leaves out the frame that [`Self::prepare`] found unchanged. The target keeps the last.
+    pub fn skip(&mut self) {
+        if self.prepared.take().is_some() {
+            let fs = &mut self.frame_stats;
+            (fs.passes, fs.shapes, fs.captured_px, fs.redrawn_px) = (0, 0, 0, 0);
+        }
+    }
+
+    /// Draws a range of shapes with `pipe`, switching to it unless `mode` says it is set.
+    fn draw_shapes(
+        &self,
+        rp: &mut wgpu::RenderPass<'_>,
+        mode: &mut u32,
+        range: std::ops::Range<u32>,
+        image: ImageId,
+        pipe: Pipe,
+    ) {
+        let (want, pipeline) = match pipe {
+            Pipe::Full => (1, &self.shape_pipe),
+            Pipe::Rich => (3, &self.rich_pipe),
+            Pipe::Lean => (4, &self.lean_pipe),
+        };
+        if *mode != want {
+            *mode = want;
+            rp.set_pipeline(pipeline);
+            rp.set_bind_group(0, &self.shape_group, &[]);
+            rp.set_bind_group(1, &self.atlas_group, &[]);
+        }
+        let img = self.images.get(&image.0).or_else(|| self.images.get(&ANY_IMAGE.0));
+        if let Some((_, g)) = img {
+            rp.set_bind_group(2, g, &[]);
+            rp.draw(0..4, range);
+        }
+    }
+
+    /// What the background of the window looks like, and the pixels its shapes cover, when it
+    /// is worth keeping, see [`Kept`]. Copying it costs about as much as one layer drawn over
+    /// the window, so a background of one plain fill is drawn as it is.
+    fn backdrop_look(&self, data: &DrawData, plan: &Plan, screen: Px) -> Option<(u64, u64)> {
+        let first = plan.passes.first()?;
+        if !plan.backdrop_keeps || plan.backdrop == 0 {
+            return None;
+        }
+        let mut look = hash_bytes(self.quality_step() as u64, bytemuck::cast_slice(&data.clear));
+        let mut px = 0;
+        for item in &first.items {
+            let Item::Shapes { start, end, image, .. } = *item else { break };
+            if end > plan.backdrop {
+                break;
+            }
+            let there = self.images.contains_key(&image.0) as u64;
+            let shapes = &plan.shapes[start as usize..end as usize];
+            look = hash_bytes(look ^ image.0 as u64 ^ there << 40, bytemuck::cast_slice(shapes));
+            for s in shapes {
+                px += shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen).area() as u64;
+            }
+        }
+        (px as f32 > screen.area() * 1.5).then_some((look, px))
+    }
+
+    /// Gives up the frame that [`Self::prepare`] planned, for a target that was not there. What
+    /// changed in it is then not drawn, so the next frame is drawn in full.
+    pub fn abandon(&mut self) {
+        if self.prepared.take().is_some() {
+            self.damage.valid = false;
+        }
+    }
+
+    /// Draws the frame with `fill` of the pixels of a target `out_w` by `out_h`, in each
+    /// direction, and stretches it over the target. `data` is drawn at its pixels per point
+    /// times `fill`, see [`scene_size`]. It is planned first unless [`Self::prepare`] did that.
+    pub fn render(&mut self, data: &DrawData, target: &wgpu::TextureView, out_w: u32, out_h: u32, fill: f32) {
+        let area = match self.prepared.take() {
+            Some(area) => area,
+            None => {
+                self.prepare(data, out_w, out_h, fill);
+                self.prepared.take().expect("just planned")
+            }
+        };
+        let (w, h) = scene_size(out_w, out_h, fill);
+        let (dev, q) = (self.device.clone(), self.queue.clone());
+        let tex = self.targets.as_ref().unwrap().tex;
+        let screen = Px { x0: 0.0, y0: 0.0, x1: tex.0 as f32, y1: tex.1 as f32 };
+        let mut plan = std::mem::take(&mut self.plan);
         let dirty = std::mem::take(&mut self.damage.dirty);
         let mut sc = std::mem::take(&mut self.scratch);
         let nothing = area.empty();
@@ -1871,6 +2338,16 @@ impl Renderer {
                 &[&self.glasses, &self.gshapes],
             );
         }
+        // The background copied from the one kept, and drawn into it first when it changed.
+        let keeping = self.keeping.take().filter(|_| !nothing);
+        if keeping.is_some() {
+            self.ensure_kept();
+        }
+        let refill = keeping.and_then(|(look, _)| {
+            let k = self.targets.as_mut().and_then(|t| t.kept.as_mut()).expect("made above");
+            (k.key != Some(look)).then(|| k.key = Some(look))
+        });
+        let refill = refill.is_some();
         let t = self.targets.as_ref().unwrap();
         let size = [w as f32, h as f32];
         let tex_size = [t.tex.0 as f32, t.tex.1 as f32];
@@ -1908,16 +2385,42 @@ impl Renderer {
 
         let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         let time_this = self.timing.as_ref().filter(|t| t.state.load(Ordering::Acquire) == 0);
+        // The scene starts the frame's time and the present pass the third.
+        let split = !passes.is_empty();
         let mut fs = FrameStats {
             passes: passes.len() as u32,
             shapes: if nothing { 0 } else { plan.shapes.len() as u32 },
             glasses: data.glasses.len() as u32,
             gpu_ms: self.frame_stats.gpu_ms,
             gpu_ms_last: self.frame_stats.gpu_ms_last,
+            present_ms_last: self.frame_stats.present_ms_last,
             captured_px: 0,
             redrawn_px: if nothing { 0 } else { area.area() as u64 },
             quality: Quality::from_step(self.quality_step()),
+            ..Default::default()
         };
+        // Of the first pass, the ranges of the background, which the kept copy holds.
+        let behind = |pi: usize, end: u32| pi == 0 && keeping.is_some() && end <= plan.backdrop;
+        if !refill && let Some((_, px)) = keeping {
+            fs.kept_px = px;
+        }
+        for (pi, p) in passes.iter().enumerate() {
+            for item in &p.items {
+                let Item::Shapes { start, end, pipe, .. } = *item else { continue };
+                if behind(pi, end) && !refill {
+                    continue;
+                }
+                fs.draws += 1;
+                for s in &plan.shapes[start as usize..end as usize] {
+                    let px = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&area).area() as u64;
+                    fs.shaded_px += px;
+                    fs.masked_px += if s.mask != 0 { px } else { 0 };
+                    fs.soft_px += if s.soft > 0.0 { px } else { 0 };
+                    fs.image_px += if s.is_image() { px } else { 0 };
+                    fs.lean_px += if pipe == Pipe::Lean { px } else { 0 };
+                }
+            }
+        }
         // Everything is drawn inside the changed area only.
         let scissor = {
             let x0 = (area.x0.max(0.0) as u32).min(t.tex.0);
@@ -1926,6 +2429,39 @@ impl Renderer {
             let y1 = (area.y1.max(0.0).ceil() as u32).min(t.tex.1);
             (x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1))
         };
+
+        // The background changed since it was kept: drawn into the kept copy, all of it, as the
+        // scene would have it under everything else.
+        let kept = t.kept.as_ref().filter(|_| keeping.is_some());
+        if refill && let (Some(k), Some(first)) = (kept, passes.first()) {
+            let c = data.clear;
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("kept background"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &k.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                timestamp_writes: time_this.map(|tm| wgpu::RenderPassTimestampWrites {
+                    query_set: &tm.set,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: None,
+                }),
+                ..Default::default()
+            });
+            let mut mode = 0;
+            for item in &first.items {
+                if let Item::Shapes { start, end, image, pipe } = *item
+                    && behind(0, end)
+                {
+                    self.draw_shapes(&mut rp, &mut mode, start..end, image, pipe);
+                }
+            }
+        }
 
         for (pi, p) in passes.iter().enumerate() {
             let level = t.levels.get(pi).and_then(Option::as_ref);
@@ -2052,7 +2588,8 @@ impl Renderer {
                     ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                 })],
                 timestamp_writes: match (time_this, pi) {
-                    (Some(tm), 0) => Some(wgpu::RenderPassTimestampWrites {
+                    // Unless the kept background was drawn first.
+                    (Some(tm), 0) if !refill => Some(wgpu::RenderPassTimestampWrites {
                         query_set: &tm.set,
                         beginning_of_pass_write_index: Some(0),
                         end_of_pass_write_index: None,
@@ -2063,7 +2600,13 @@ impl Renderer {
             });
             rp.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
             let mut mode = 0;
-            if let (0, Some(c)) = (pi, clear)
+            if let (0, Some(k)) = (pi, kept) {
+                // Every pixel of the changed area, so nothing needs clearing.
+                mode = 5;
+                rp.set_pipeline(&self.keep_pipe);
+                rp.set_bind_group(0, &k.group, &[]);
+                rp.draw(0..3, 0..1);
+            } else if let (0, Some(c)) = (pi, clear)
                 && let Some((_, g)) = self.images.get(&0)
             {
                 mode = 1;
@@ -2075,17 +2618,9 @@ impl Renderer {
             }
             for item in &p.items {
                 match *item {
-                    Item::Shapes { start, end, image } => {
-                        if mode != 1 {
-                            mode = 1;
-                            rp.set_pipeline(&self.shape_pipe);
-                            rp.set_bind_group(0, &self.shape_group, &[]);
-                            rp.set_bind_group(1, &self.atlas_group, &[]);
-                        }
-                        let img = self.images.get(&image.0).or_else(|| self.images.get(&ANY_IMAGE.0));
-                        if let Some((_, g)) = img {
-                            rp.set_bind_group(2, g, &[]);
-                            rp.draw(0..4, start..end);
+                    Item::Shapes { start, end, image, pipe } => {
+                        if !behind(pi, end) {
+                            self.draw_shapes(&mut rp, &mut mode, start..end, image, pipe);
                         }
                     }
                     Item::Glass(index) => {
@@ -2133,21 +2668,31 @@ impl Renderer {
                 timestamp_writes: time_this.map(|tm| wgpu::RenderPassTimestampWrites {
                     query_set: &tm.set,
                     // Without scene passes the frame starts here.
-                    beginning_of_pass_write_index: passes.is_empty().then_some(0),
+                    beginning_of_pass_write_index: Some(if split { 2 } else { 0 }),
                     end_of_pass_write_index: Some(1),
                 }),
                 ..Default::default()
             });
-            rp.set_pipeline(&self.present_pipe);
-            rp.set_bind_group(0, &t.present_group, &[]);
+            let fill = usable_fill(fill);
+            if fill >= 1.0 {
+                rp.set_pipeline(&self.present_pipe);
+                rp.set_bind_group(0, &t.present_group, &[]);
+            } else {
+                let fit = [fill / t.tex.0 as f32, fill / t.tex.1 as f32, 0.0, 0.0];
+                q.write_buffer(&self.fit, 0, bytemuck::cast_slice(&fit));
+                rp.set_pipeline(&self.fit_pipe);
+                rp.set_bind_group(0, &t.fit_group, &[]);
+            }
             // The instance index carries the corner radius.
             let corner = self.corner.max(0.0).round() as u32;
             rp.draw(0..3, corner..corner + 1);
         }
 
         if let Some(tm) = time_this {
-            enc.resolve_query_set(&tm.set, 0..2, &tm.resolve, 0);
-            enc.copy_buffer_to_buffer(&tm.resolve, 0, &tm.read, 0, 16);
+            // Only times written this frame: the third waits for a scene.
+            let n = if split { 3 } else { 2 };
+            enc.resolve_query_set(&tm.set, 0..n, &tm.resolve, 0);
+            enc.copy_buffer_to_buffer(&tm.resolve, 0, &tm.read, 0, n as u64 * 8);
         }
         let slot = (n_probes > 0)
             .then(|| self.readbacks.iter().position(|r| r.state.load(Ordering::Acquire) == 0))
@@ -2173,6 +2718,7 @@ impl Renderer {
         }
         if timed && let Some(tm) = &mut self.timing {
             tm.large = area.area() >= screen.area() * 0.25;
+            tm.split = split;
             arm(&tm.read, &tm.state);
         }
         self.frame_stats = fs;
@@ -2309,14 +2855,33 @@ mod tests {
         q.feed(over);
         q.feed(Quality::AUTO_BUDGET_MS - 1.0);
         assert!(!q.feed(over));
-        // Frames with little room keep the step; plenty of room brings it back.
+        // Frames with little room keep the step; plenty of room brings it back, after a longer
+        // try than the first, as the step above was too slow once.
         for _ in 0..500 {
             q.feed(Quality::AUTO_BUDGET_MS * 0.8);
         }
         assert_eq!(q.step, 1);
         let fast = Quality::AUTO_BUDGET_MS * 0.3;
-        let ups = (0..AUTO_UNDER).filter(|_| q.feed(fast)).count();
+        let ups = (0..AUTO_UNDER * 2).filter(|_| q.feed(fast)).count();
         assert_eq!((ups, q.step), (1, 0));
+    }
+
+    #[test]
+    fn a_gpu_that_cannot_keep_up_ends_with_plain_glass_and_stays_there_longer() {
+        let mut q = AutoQuality::from(Quality::AutoReduced.step());
+        // As on a phone with an Adreno 610: 226 ms a frame with Reduced, 60 with Low.
+        let feed = |q: &mut AutoQuality, ms: f32, n: u32| (0..n).filter(|_| q.feed(ms)).count();
+        assert_eq!((feed(&mut q, 226.0, 3), q.step), (1, 2));
+        assert_eq!((feed(&mut q, 60.0, 3), q.step), (1, PLAIN_STEP));
+        assert_eq!(Quality::from_step(q.step), Quality::Plain);
+        assert_eq!(feed(&mut q, 400.0, 10), 0, "nothing is below plain");
+        // Low was far too slow, so it gets its next try only after eight times the usual wait.
+        let fast = Quality::AUTO_BUDGET_MS * 0.3;
+        assert_eq!((feed(&mut q, fast, AUTO_UNDER * 8 - 1), q.step), (0, PLAIN_STEP));
+        assert_eq!((feed(&mut q, fast, 1), q.step), (1, 2));
+        // Above where it started it never goes.
+        let mut q = AutoQuality::from(Quality::AutoReduced.step());
+        assert_eq!((feed(&mut q, fast, AUTO_UNDER * 300), q.step), (0, 1));
     }
 
     fn plan(d: &DrawData) -> Plan {
@@ -2334,6 +2899,132 @@ mod tests {
         let at = data.shapes.len() as u32;
         data.shapes.push(s);
         data.cmds.push(Cmd::Shapes { start: at, end: at + 1, image: ImageId(0) });
+    }
+
+    fn mask_of(rect: [f32; 4], radius: f32, feather: [f32; 4], parent: u32) -> MaskInst {
+        MaskInst { rect, radius: [radius; 2], power: 2.0, invert: 0.0, feather, parent, pad: [0; 3] }
+    }
+
+    #[test]
+    fn a_mask_is_left_out_only_where_it_covers_the_shape_fully() {
+        let at = |x0, y0, x1, y1| Px { x0, y0, x1, y1 };
+        // A list 300 by 200 with corners of 20 and a fade of 30 at the bottom.
+        let list = mask_of([0.0, 0.0, 300.0, 200.0], 20.0, [0.0, 0.0, 0.0, 30.0], 0);
+        let masks = [list];
+        let covers = |r: Px| mask_covers(&masks, 1, &r);
+        assert!(covers(at(30.0, 30.0, 270.0, 60.0)), "a row well inside");
+        assert!(covers(at(1.0, 30.0, 299.0, 60.0)), "a row as wide as the list, between its corners");
+        assert!(!covers(at(0.5, 30.0, 299.0, 60.0)), "an edge pixel");
+        assert!(!covers(at(5.0, 5.0, 60.0, 40.0)), "in a round corner");
+        assert!(covers(at(25.0, 5.0, 60.0, 40.0)), "next to a corner, under the straight top");
+        assert!(!covers(at(30.0, 150.0, 270.0, 175.0)), "in the fade");
+        assert!(!mask_covers(&masks, 0, &at(30.0, 30.0, 270.0, 60.0)), "no mask to leave out");
+        assert!(!mask_covers(&masks, 2, &at(30.0, 30.0, 270.0, 60.0)), "a mask that is not there");
+        let inverted = [MaskInst { invert: 1.0, ..list }];
+        assert!(!mask_covers(&inverted, 1, &at(30.0, 30.0, 270.0, 60.0)));
+        // A rounded card in the list: both must cover.
+        let card = mask_of([20.0, 20.0, 120.0, 120.0], 10.0, [0.0; 4], 1);
+        let both = [list, card];
+        assert!(mask_covers(&both, 2, &at(40.0, 40.0, 100.0, 100.0)));
+        assert!(!mask_covers(&both, 2, &at(40.0, 40.0, 100.0, 125.0)), "past the card");
+        let low = mask_of([20.0, 140.0, 120.0, 190.0], 10.0, [0.0; 4], 1);
+        assert!(mask_covers(&[list, low], 2, &at(40.0, 150.0, 100.0, 160.0)));
+        assert!(!mask_covers(&[list, low], 2, &at(40.0, 165.0, 100.0, 180.0)), "the card is in the list's fade");
+    }
+
+    #[test]
+    fn the_plan_leaves_out_masks_that_cover_fully_and_picks_a_pipeline_for_each_range() {
+        let mut d = DrawData { ppp: 1.0, ..Default::default() };
+        d.masks.push(mask_of([0.0, 0.0, 400.0, 100.0], 10.0, [0.0; 4], 0));
+        for (x, w) in [(30.0, 40.0), (0.0, 40.0), (100.0, 40.0), (150.0, 40.0)] {
+            shape_at(&mut d, x, w);
+            d.shapes.last_mut().unwrap().mask = 1;
+        }
+        d.shapes[3].kind = crate::paint::NV12;
+        // After the video, a fill large enough to switch pipelines for.
+        shape_at(&mut d, 200.0, 100.0);
+        d.shapes[4].rect[3] = 100.0;
+        let p = plan(&d);
+        let masks: Vec<u32> = p.shapes.iter().map(|s| s.mask).collect();
+        assert_eq!(masks, [0, 1, 0, 0, 0], "the shape over the edge keeps its mask");
+        let ranges: Vec<(Pipe, u32)> = p.passes[0]
+            .items
+            .iter()
+            .map(|i| match *i {
+                Item::Shapes { pipe, start, end, .. } => (pipe, end - start),
+                Item::Glass(_) => panic!("no glass"),
+            })
+            .collect();
+        let small_one_joins = (Pipe::Full, 2);
+        assert_eq!(ranges, [(Pipe::Lean, 1), small_one_joins, (Pipe::Rich, 1), (Pipe::Lean, 1)]);
+    }
+
+    fn fill_at(d: &mut DrawData, rect: [f32; 4], alpha: f32, radius: f32, mask: u32) {
+        let mut s: ShapeInst = Zeroable::zeroed();
+        s.rect = rect;
+        s.clip = [-1e6, -1e6, 1e6, 1e6];
+        s.color = [1.0, 1.0, 1.0, alpha];
+        s.color2 = s.color;
+        s.radius = [radius; 2];
+        s.power = 2.0;
+        s.mask = mask;
+        let at = d.shapes.len() as u32;
+        d.shapes.push(s);
+        d.cmds.push(Cmd::Shapes { start: at, end: at + 1, image: ImageId(0) });
+    }
+
+    #[test]
+    fn shapes_an_opaque_fill_hides_are_left_out() {
+        let mut d = DrawData { ppp: 1.0, ..Default::default() };
+        fill_at(&mut d, [100.0, 40.0, 140.0, 60.0], 1.0, 0.0, 0); // under the panel
+        fill_at(&mut d, [2.0, 22.0, 12.0, 32.0], 1.0, 0.0, 0); // in its round corner
+        fill_at(&mut d, [320.0, 30.0, 340.0, 50.0], 1.0, 0.0, 0); // under a see-through fill
+        fill_at(&mut d, [200.0, 140.0, 210.0, 150.0], 1.0, 0.0, 0); // under a small fill
+        fill_at(&mut d, [0.0, 20.0, 300.0, 100.0], 1.0, 16.0, 0); // the panel
+        fill_at(&mut d, [310.0, 20.0, 360.0, 70.0], 0.5, 0.0, 0);
+        fill_at(&mut d, [195.0, 135.0, 215.0, 155.0], 1.0, 0.0, 0);
+        fill_at(&mut d, [150.0, 40.0, 190.0, 60.0], 1.0, 0.0, 0); // on the panel
+        let p = plan(&d);
+        let hidden: Vec<bool> = p.shapes.iter().map(|s| s.clip == HIDDEN).collect();
+        assert_eq!(hidden, [true, false, false, false, false, false, false, false]);
+    }
+
+    #[test]
+    fn widgets_neither_share_a_range_with_the_background_nor_hide_it() {
+        let mut d = DrawData { ppp: 1.0, ..Default::default() };
+        fill_at(&mut d, [100.0, 60.0, 110.0, 70.0], 1.0, 0.0, 0); // background, under the panel
+        fill_at(&mut d, [0.0, 20.0, 300.0, 100.0], 1.0, 0.0, 0); // a panel of widgets
+        fill_at(&mut d, [120.0, 60.0, 130.0, 70.0], 1.0, 0.0, 0); // on it
+        let ranges = |p: &Plan| -> Vec<u32> {
+            p.passes[0].items.iter().map(|i| if let Item::Shapes { start, end, .. } = *i { end - start } else { 0 }).collect()
+        };
+        d.backdrop_cmds = 1;
+        let p = plan(&d);
+        assert_eq!((p.backdrop, p.backdrop_keeps), (1, true));
+        assert!(p.shapes.iter().all(|s| s.clip != HIDDEN), "the kept background has it all");
+        assert_eq!(ranges(&p), [1, 2]);
+        // Without a background the panel hides what it covers.
+        d.backdrop_cmds = 0;
+        let p = plan(&d);
+        assert_eq!(p.shapes[0].clip, HIDDEN);
+        assert_eq!(ranges(&p), [3]);
+        // A mask that the background must work out keeps it from being kept.
+        d.backdrop_cmds = 1;
+        d.masks.push(mask_of([105.0, 0.0, 400.0, 200.0], 0.0, [0.0; 4], 0));
+        d.shapes[0].mask = 1;
+        assert!(!plan(&d).backdrop_keeps);
+    }
+
+    #[test]
+    fn a_shape_outside_its_mask_is_left_out_and_one_inside_loses_it() {
+        let mut d = DrawData { ppp: 1.0, ..Default::default() };
+        d.masks.push(mask_of([0.0, 200.0, 100.0, 260.0], 0.0, [0.0; 4], 0));
+        fill_at(&mut d, [10.0, 300.0, 40.0, 320.0], 0.5, 0.0, 1);
+        fill_at(&mut d, [10.0, 210.0, 40.0, 230.0], 0.5, 0.0, 1);
+        let p = plan(&d);
+        assert_eq!(p.shapes.len(), 1, "the one outside is not drawn");
+        assert_eq!((p.shapes[0].rect[1], p.shapes[0].mask), (210.0, 0));
+        assert_eq!(p.shapes[0].clip, [-2.0, 198.0, 102.0, 262.0], "the clip ends where the mask does");
     }
 
     #[test]
@@ -2469,6 +3160,17 @@ mod tests {
     struct Seen {
         area: Px,
         dirty: Vec<bool>,
+    }
+
+    #[test]
+    fn a_smaller_scene_holds_the_whole_window() {
+        assert_eq!(scene_size(1080, 2400, 1.0), (1080, 2400));
+        assert_eq!(scene_size(1080, 2400, 0.5), (540, 1200));
+        assert_eq!(scene_size(1081, 2401, 0.5), (541, 1201), "the last pixel too");
+        assert_eq!(scene_size(1080, 2400, 0.0), (270, 600), "no less than a quarter");
+        assert_eq!(scene_size(1080, 2400, f32::NAN), (1080, 2400));
+        assert_eq!(scene_size(1080, 2400, 7.0), (1080, 2400));
+        assert_eq!(scene_size(1, 1, 0.3), (1, 1));
     }
 
     #[test]

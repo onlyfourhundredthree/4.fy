@@ -28,6 +28,30 @@ pub(crate) struct ShapeInst {
     pub pad: f32,
 }
 
+impl ShapeInst {
+    /// Wallpaper waves and video frames, drawn by a pipeline of their own.
+    pub fn rich(&self) -> bool {
+        self.kind == WAVES || self.kind == NV12
+    }
+    /// A fill, outline, shadow or glyph with no mask, which a small pipeline of its own draws.
+    pub fn lean(&self) -> bool {
+        (self.kind == RRECT || self.kind == GLYPH) && self.mask == 0
+    }
+    pub fn is_image(&self) -> bool {
+        self.kind == IMAGE
+    }
+    /// A fill with no soft edge, outline, mask or see-through color: nothing under its inside
+    /// shows.
+    pub fn opaque_fill(&self) -> bool {
+        self.kind == RRECT
+            && self.stroke == 0.0
+            && self.soft == 0.0
+            && self.mask == 0
+            && self.color[3] >= 1.0
+            && self.color2[3] >= 1.0
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]
 pub(crate) struct MaskInst {
@@ -101,7 +125,7 @@ const RRECT: u32 = 0;
 const GLYPH: u32 = 1;
 const SPRITE: u32 = 2;
 const IMAGE: u32 = 3;
-const NV12: u32 = 7;
+pub(crate) const NV12: u32 = 7;
 const WAVES: u32 = 8;
 const ARC: u32 = 4;
 const LINE: u32 = 5;
@@ -139,6 +163,9 @@ pub(crate) struct DrawData {
     pub time: f32,
     pub ppp: f32,
     pub quality: crate::gpu::Quality,
+    /// The first commands, of the layers behind all widgets: the background of the window,
+    /// which the renderer may keep while it stays the same.
+    pub backdrop_cmds: u32,
 }
 
 #[derive(Default)]
@@ -151,6 +178,8 @@ pub(crate) struct Paint {
     pub reduce_transparency: bool,
     pub flat: Option<Color>,
     pub software: bool,
+    /// Glass is painted as in [`Self::software`], on a GPU that cannot keep up with more.
+    pub plain: bool,
     pub increase_contrast: bool,
 }
 
@@ -177,10 +206,15 @@ impl Paint {
         }
     }
 
-    /// Concatenate layers in the given order.
-    pub fn flatten(&mut self, order: &[usize]) {
+    /// Concatenate layers in the given order. The first `behind` of them are behind all
+    /// widgets, see [`DrawData::backdrop_cmds`].
+    pub fn flatten(&mut self, order: &[usize], behind: usize) {
         let d = &mut self.data;
-        for &li in order {
+        d.backdrop_cmds = 0;
+        for (n, &li) in order.iter().enumerate() {
+            if n == behind {
+                d.backdrop_cmds = d.cmds.len() as u32;
+            }
             let l = &self.layers[li];
             for &(is_glass, idx, image) in &l.order {
                 if is_glass {
@@ -207,7 +241,9 @@ impl Paint {
                 } else {
                     let at = d.shapes.len() as u32;
                     d.shapes.push(l.shapes[idx as usize]);
+                    let across = n >= behind && d.cmds.len() as u32 == d.backdrop_cmds;
                     if let Some(Cmd::Shapes { end, image: im, .. }) = d.cmds.last_mut()
+                        && !across
                         && *end == at
                         && (*im == image || image.0 == u32::MAX || im.0 == u32::MAX)
                     {
@@ -220,6 +256,9 @@ impl Paint {
                     }
                 }
             }
+        }
+        if behind >= order.len() {
+            d.backdrop_cmds = d.cmds.len() as u32;
         }
         for c in &mut d.cmds {
             if let Cmd::Shapes { image, .. } = c
@@ -675,7 +714,8 @@ impl Painter<'_> {
         let m: &Material = &g.material;
         // WARP executes the blur pyramid and refraction on CPU. Keep the
         // original geometry, clipping, theme and input with a single tint pass.
-        if self.paint.software {
+        // A GPU that cannot keep up with glass gets the same, see `Quality::Plain`.
+        if self.paint.software || self.paint.plain {
             let base = Color::hex(0xf3f7ff).lerp(Color::hex(0x121e3a),g.darkness);
             for sh in &g.shapes {
                 let lens = m.glass_tint_response < 0.1 || m.blur <= 0.01;

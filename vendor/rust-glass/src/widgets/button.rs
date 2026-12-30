@@ -374,7 +374,7 @@ impl<'a> SplitButton<'a> {
             // There is no secondary surface at rest.
             if t > 0.001 {
                 let tint = item.1.alpha(0.62 * t.clamp(0.0, 1.0));
-                if ui.ctx.paint.software {
+                if ui.ctx.paint.software || ui.ctx.paint.plain {
                     // CPU rendering has no fused distance field. Paint behind the
                     // main button and reveal the rim only as the drops separate.
                     let distance = (g.rect.center().x - gel.rect.center().x).abs();

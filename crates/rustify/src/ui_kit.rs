@@ -123,9 +123,10 @@ pub fn background_bleed(ctx: &mut Context, g: ImageId, c: Color, bleed: f32) {
     }
 }
 pub fn welcome_panel(id: impl Hash, screen: Rect, t: f32, offset: f32) -> Panel {
+    // A phone is narrower than the card.
     let area = Rect::from_center_size(
         screen.center() + vec2(0., offset + 15. * (1. - t)),
-        vec2(534., 422.),
+        vec2(534f32.min(screen.width() - 24.), 422.),
     );
     Panel::new(id, area).corner(36.).padding(29.).presence(t)
 }
@@ -137,7 +138,7 @@ pub fn welcome_header(ui: &mut Ui, title: &str, subtitle: &str, t: f32, busy: bo
     let time = (ui.ctx.time % 3600.) as f32;
     let moving = !ui.ctx.theme.reduce_motion;
     if moving && ui.ctx.input.focused {
-        ui.ctx.request_repaint_after(Duration::from_millis(if ui.ctx.quality == Quality::Low {
+        ui.ctx.request_repaint_after(Duration::from_millis(if ui.ctx.quality_in_effect().at_most_low() {
             66
         } else {
             33
@@ -1057,8 +1058,8 @@ pub fn right(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color)
 
 /// Five bars mark the current track; they move while it plays.
 pub fn bars(ui: &mut Ui, mid: Vec2, size: f32, playing: bool) {
-    // Low quality is the energy saver.
-    let moving = playing && !ui.ctx.theme.reduce_motion && ui.ctx.quality != Quality::Low;
+    // Low quality is the energy saver, or a GPU that cannot keep up.
+    let moving = playing && !ui.ctx.theme.reduce_motion && !ui.ctx.quality_in_effect().at_most_low();
     if moving {
         ui.ctx.request_repaint_after(Duration::from_millis(66));
     }

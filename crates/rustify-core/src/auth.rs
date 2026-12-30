@@ -1,5 +1,5 @@
 use crate::error::SpotifyError;
-use crate::login::{load_stored_session, persist_rotation};
+use crate::login::{load_stored_session, persist_rotation, StoredSession};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use ring::rand::SystemRandom;
@@ -446,6 +446,23 @@ impl AuthSession {
         Ok(session)
     }
 
+    /// Takes the tokens of a new device sign-in of the same account in place of its own, so
+    /// every client that holds this session uses them from now on. Not a session of the desktop
+    /// app or of the environment, which keep theirs: false then.
+    pub async fn adopt(&self, stored: &StoredSession) -> bool {
+        if self.inner.dbrts.is_some() || !self.inner.persist_standard {
+            return false;
+        }
+        let mut state = self.inner.state.lock().await;
+        if state.expires_at_ms == u64::MAX {
+            return false;
+        }
+        state.access_token = stored.access_token.clone();
+        state.refresh_token = stored.refresh_token.clone();
+        state.expires_at_ms = stored.expires_at_ms;
+        true
+    }
+
     pub fn username(&self) -> Option<String> {
         self.inner
             .username
@@ -819,5 +836,47 @@ mod tests {
         let io = std::io::Error::other("offline");
         assert!(!login_rejected(&SpotifyError::Io(io)));
         assert!(!login_rejected(&SpotifyError::MissingToken));
+    }
+
+    fn session(dbrts: Option<Dbrts>, persist_standard: bool, expires_at_ms: u64) -> AuthSession {
+        AuthSession {
+            inner: Arc::new(SessionInner {
+                dbrts,
+                username: std::sync::Mutex::new(Some("mira".into())),
+                persist_standard,
+                state: tokio::sync::Mutex::new(SessionState {
+                    access_token: "old-access".into(),
+                    expires_at_ms,
+                    nonce: String::new(),
+                    refresh_token: "old-refresh".into(),
+                }),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_sign_in_takes_the_place_of_the_tokens_of_a_saved_one() {
+        let later = now_ms() + 3_600_000;
+        let new = StoredSession {
+            access_token: "new-access".into(),
+            refresh_token: "new-refresh".into(),
+            expires_at_ms: later,
+            scope: None,
+            username: Some("mira".into()),
+        };
+        let saved = session(None, true, now_ms() + 600_000);
+        let other = saved.clone();
+        assert!(saved.adopt(&new).await);
+        // Every holder of the session has them, and the old ones are gone.
+        assert_eq!(other.token().await.unwrap(), "new-access");
+        let state = other.inner.state.lock().await;
+        assert_eq!((state.refresh_token.as_str(), state.expires_at_ms), ("new-refresh", later));
+        drop(state);
+        // The desktop app and the environment keep their own.
+        let desktop = Dbrts { refresh_token: String::new(), pem_private_key: String::new(), nonce: String::new(), username: "mira".into() };
+        for kept in [session(Some(desktop), false, 0), session(None, true, u64::MAX), session(None, false, now_ms() + 600_000)] {
+            assert!(!kept.adopt(&new).await);
+            assert_eq!(kept.inner.state.lock().await.access_token, "old-access");
+        }
     }
 }

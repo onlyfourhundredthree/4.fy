@@ -55,7 +55,7 @@ impl Route {
         let raw = raw.trim();
         // Albums and playlists of YouTube Music have pages. Its songs play from where they are.
         let youtube = rustify_core::youtube::from_link(raw).or_else(|| rustify_core::youtube::is_uri(raw).then(|| raw.to_owned()));
-        if let Some(uri) = youtube {
+        if let Some(uri) = youtube.filter(|_| rustify_core::youtube::PLAYS) {
             return rustify_core::youtube::container(&uri)
                 .filter(|(kind, _)| *kind != rustify_core::youtube::Kind::Artist)
                 .map(|_| Self::item(&uri));
@@ -347,9 +347,11 @@ pub struct ArtistModal {
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FpsLimit {
+    /// A phone starts here: its screen may run at 120 Hz, which is twice the glass to draw.
+    #[cfg_attr(target_os = "android", default)]
     Fps60,
     Fps90,
-    #[default]
+    #[cfg_attr(not(target_os = "android"), default)]
     #[serde(alias = "Monitor")]
     Adaptive,
 }
@@ -722,22 +724,26 @@ pub const EQ_PRESETS: &[(&str, [f32; EQ_BANDS])] = &[
     ("Treble Reducer", [0.0, 0.0, 0.0, -2.0, -3.0, -3.0]),
     ("Vocal Booster", [-1.0, -2.0, 0.0, 3.0, 3.0, 2.0]),
 ];
+/// Whether Fourify can show its own card in Discord: that needs the Discord app of a computer.
+/// A phone has none, so Discord shows the Spotify card there, from what Spotify is told plays.
+pub const DESKTOP_DISCORD: bool = !cfg!(target_os = "android");
+
 impl Extras {
     /// Rich Presence is on by default now that Fourify ships a built-in Discord
     /// application. Existing configs predate the marker and migrate once;
     /// turning the toggle off afterwards is preserved.
     /// Whether Fourify sends its own activity to Discord.
     pub fn own_presence(&self) -> bool {
-        self.discord && self.discord_source == DiscordSource::Own
+        DESKTOP_DISCORD && self.discord && self.discord_source == DiscordSource::Own
     }
     /// Whether Fourify sends its own activity for what the Spotify card cannot show: songs of
     /// YouTube Music and files of this computer.
     pub fn fill_presence(&self) -> bool {
-        self.discord && self.discord_source == DiscordSource::Spotify
+        DESKTOP_DISCORD && self.discord && self.discord_source == DiscordSource::Spotify
     }
     /// Spotify passes on what plays to Discord unless the session is private.
     pub fn private_session(&self) -> bool {
-        !self.discord || self.discord_source == DiscordSource::Own
+        !self.discord || DESKTOP_DISCORD && self.discord_source == DiscordSource::Own
     }
     pub fn migrate_discord_default(&mut self) -> bool {
         if self.discord_migrated {
@@ -958,6 +964,8 @@ pub struct View {
     pub reconnect: bool,
     /// Settings asked for it. `Fourify::update` has the window and the timings it needs.
     pub copy_debug_info: bool,
+    /// The timings of the last frames, for that.
+    pub frames: crate::debug_info::Frames,
     pub cache_bytes: Option<u64>,
     pub scanning: bool,
     pub rescan: bool,

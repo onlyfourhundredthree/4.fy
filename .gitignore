@@ -10,3 +10,6 @@
 /UI_PROMPT.md
 /result
 /result-*
+# The key that signs the APKs belongs in the secrets of the repository, never in it.
+*.jks
+*.keystore

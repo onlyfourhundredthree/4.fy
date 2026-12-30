@@ -940,7 +940,8 @@ impl Desk {
         let to_label = tr("Download to…");
         let to_w = (ui.ctx.measure(to_label, 13.5, Weight::Semibold).x + 44.).max(112.);
         let mut to_folder = false;
-        if x - to_w > a.left() + 90. {
+        // Android saves them in one folder, `offline::PHONE_FOLDER`.
+        if x - to_w > a.left() + 90. && !cfg!(target_os = "android") {
             let to_rect = rect(x - to_w, a.top() + 6., to_w, 32.);
             ui.enabled = old && can;
             to_folder = pill(ui, "select-download-to", to_rect, to_label, Some(Icon::Folder), false);
@@ -1199,7 +1200,11 @@ impl Desk {
         let scanned = !folders.is_empty() || files > 0;
         let adding = if self.v.importing { tr("Adding…") } else { tr("Add songs") };
         if !scanned && ts.is_empty() {
-            let hint = tr("Choose songs on your computer or drop them here: MP3, M4A, AAC, FLAC, Ogg, WAV");
+            let hint = if cfg!(target_os = "android") {
+                tr("Choose songs on your phone: MP3, M4A, AAC, FLAC, Ogg, WAV")
+            } else {
+                tr("Choose songs on your computer or drop them here: MP3, M4A, AAC, FLAC, Ogg, WAV")
+            };
             if state(ui, Icon::Music, tr("No songs yet"), hint, Some((adding, Icon::Plus))) && !self.v.importing && self.can_pick(ui.ctx) {
                 self.jobs.pick_songs()
             }
@@ -1578,12 +1583,17 @@ impl Desk {
         }
         note(ui, tr(self.extra.download_quality.detail()));
         if let Some(a) = self.setting(ui, tr("Download folder")) {
-            if pill(ui, "download-folder", a, tr("Change…"), Some(Icon::Folder), false) {
+            // Android has one folder for them.
+            if !cfg!(target_os = "android") && pill(ui, "download-folder", a, tr("Change…"), Some(Icon::Folder), false) {
                 self.pick_download_folder(ui.ctx, None);
             }
         }
         if !searching {
-            let folder = self.download_dir().display().to_string();
+            let folder = if cfg!(target_os = "android") {
+                offline::PHONE_FOLDER.to_owned()
+            } else {
+                self.download_dir().display().to_string()
+            };
             let a = row(ui, 24.);
             let l = clamp(ui, &folder, 12.5, Weight::Regular, a.width(), 1);
             ui.painter().text(vec2(a.left(), a.center().y - l.size.y * 0.5), &l, MUTED);
@@ -1649,11 +1659,13 @@ impl Desk {
             self.player.set_auto_advance(!self.audio.auto_advance)
         }
         ui.enabled = enabled;
-        if self.setting_switch(ui, tr("Media keys"), !self.extra.no_keys) {
+        // A phone has no media keys, and its notification stays on (`Desk::windows`).
+        let keys = !cfg!(target_os = "android");
+        if keys && self.setting_switch(ui, tr("Media keys"), !self.extra.no_keys) {
             self.extra.no_keys ^= true;
             self.save()
         }
-        if !self.extra.no_keys {
+        if keys && !self.extra.no_keys {
             note(
                 ui,
                 if self.media.is_some() && !self.v.media_error {
@@ -1781,21 +1793,24 @@ impl Desk {
                 },
             );
         }
-        #[cfg(not(windows))]
-        if !searching { group(ui, tr("Window")); }
-        let minimize = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
-        if self.setting_switch(ui, tr("Close button should minimize the Fourify window"), minimize) {
-            self.extra.close_behavior = if minimize { CloseBehavior::Quit } else { CloseBehavior::MinimizeToTray };
-            self.save();
+        // A phone has no close button and no tray.
+        if !cfg!(target_os = "android") {
+            #[cfg(not(windows))]
+            if !searching { group(ui, tr("Window")); }
+            let minimize = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
+            if self.setting_switch(ui, tr("Close button should minimize the Fourify window"), minimize) {
+                self.extra.close_behavior = if minimize { CloseBehavior::Quit } else { CloseBehavior::MinimizeToTray };
+                self.save();
+            }
+            note(
+                ui,
+                match (tray::enabled(), minimize) {
+                    (false, _) => tr("This desktop has no tray, so closing the window quits Fourify."),
+                    (true, true) => tr("Fourify keeps playing and waits in the tray."),
+                    (true, false) => tr("Closing the window quits Fourify."),
+                },
+            );
         }
-        note(
-            ui,
-            match (tray::enabled(), minimize) {
-                (false, _) => tr("This desktop has no tray, so closing the window quits Fourify."),
-                (true, true) => tr("Fourify keeps playing and waits in the tray."),
-                (true, false) => tr("Closing the window quits Fourify."),
-            },
-        );
         if !searching { group(ui, tr("Lyrics")); }
         if let Some(b) = self.setting(ui, tr("Text size")) {
             let lyric_sizes = [tr("Small"), tr("Normal"), tr("Large")];
@@ -1859,7 +1874,8 @@ impl Desk {
             self.extra.discord ^= true;
             self.discord_changed();
         }
-        if self.extra.discord {
+        // On a phone Discord shows the Spotify card only, see `DESKTOP_DISCORD`.
+        if self.extra.discord && DESKTOP_DISCORD {
             if let Some(b) = self.setting(ui, tr("Show in Discord as")) {
                 let mut source = self.extra.discord_source as usize;
                 if ui.in_rect("discord-source", b, |ui| ui.add(Segmented::new(&mut source, &["Fourify", "Spotify"]).width(b.width()))).changed() {
@@ -1898,6 +1914,7 @@ impl Desk {
             note(ui, tr("Spotify can’t show songs of YouTube Music or files of this computer, so Fourify shows them on its own card."));
         }
         lastfm_settings(ui, &q);
+        sync_settings(ui, &q);
         if !searching { group(ui, tr("Storage")); }
         if let Some(a) = self.setting(ui, tr("Cache limit after restart")) {
             let limits = [128, 256, 512, 1024, 2048];
@@ -1945,8 +1962,9 @@ impl Desk {
                 self.v.reconnect = self.v.proxy.apply(ui.ctx)
             }
         }
-        if !searching { group(ui, tr("Keyboard")); }
-        let mut actions: Vec<_> = shortcuts::Action::all().collect();
+        // A phone has no keyboard for shortcuts.
+        let mut actions: Vec<_> = shortcuts::Action::all().filter(|_| !cfg!(target_os = "android")).collect();
+        if !searching && !actions.is_empty() { group(ui, tr("Keyboard")); }
         if searching {
             actions.retain(|a| settings_hit_any(&q, &[a.label(), &self.extra.shortcuts.label(*a), "Keyboard", "Keyboard shortcuts"]));
         }
@@ -1969,9 +1987,11 @@ impl Desk {
             if pill(ui, "copy-debug-info", sub(u, u.width() - 176., 2., 176., 38.), tr("Copy debug info"), Some(Icon::Copy), false) {
                 self.v.copy_debug_info = true
             }
-            if let youtube::ytdlp::Status::Ready(v) = youtube::ytdlp::status() {
-                let u = row(ui, 30.);
-                text(ui, u, &format!("yt-dlp {v}"), 14., Weight::Medium, MUTED);
+            if youtube::PLAYS {
+                if let youtube::ytdlp::Status::Ready(v) = youtube::ytdlp::status() {
+                    let u = row(ui, 30.);
+                    text(ui, u, &format!("yt-dlp {v}"), 14., Weight::Medium, MUTED);
+                }
             }
             let u = row(ui, 42.);
             let checking = self.updater.checking();
@@ -2013,7 +2033,8 @@ impl Desk {
         let w = ui.available_width();
         let [larger, smaller, usual] = [shortcuts::Action::Larger, shortcuts::Action::Smaller, shortcuts::Action::UsualSize].map(|a| self.extra.shortcuts.caps(a).join(" "));
         let keys = [("larger", larger.as_str()), ("smaller", &smaller), ("usual", &usual)];
-        let hint = if keys.iter().all(|k| !k.1.is_empty()) { tf("{larger} and {smaller} change it anywhere, {usual} goes back to 100%.", &keys) } else { String::new() };
+        // A phone has no keys for it.
+        let hint = if !cfg!(target_os = "android") && keys.iter().all(|k| !k.1.is_empty()) { tf("{larger} and {smaller} change it anywhere, {usual} goes back to 100%.", &keys) } else { String::new() };
         let hint = ui.layout_text(&hint, &TextStyle::new(13.).wrap(w - 122.));
         let a = row(ui, hint.size.y + 224.);
         ui.painter().fill(a, 13., Color::white(0.044));
@@ -2120,15 +2141,22 @@ impl Desk {
     /// Which places the menu on the left has. Each one opens from here, in the menu or not.
     fn menu_settings(&mut self, ui: &mut Ui, q: &str) {
         let searching = !q.is_empty();
-        // The Spotify look keeps its search field and has Liked Songs in the library.
+        // The Spotify look keeps its search field and has Liked Songs in the library. A phone has
+        // Search in its tabs, and the other places in the line on top.
+        let phone = phone::on();
         let places: Vec<_> = self
             .places()
             .into_iter()
-            .filter(|(_, label, _)| OPTIONAL_PLACES.contains(label) && !(css::spotify() && matches!(*label, "Search" | "Liked Songs")))
+            .filter(|(_, label, _)| OPTIONAL_PLACES.contains(label) && !(css::spotify() && matches!(*label, "Search" | "Liked Songs")) && !(phone && *label == "Search"))
             .collect();
         if !searching {
             group(ui, tr("Menu"));
-            ui.styled_text(tr("Turned off, a place leaves the menu on the left and opens from here."), TextStyle::new(14.).wrap(ui.available_width()), muted_color());
+            let note = if phone {
+                tr("Turned off, a place leaves the line at the top and opens from here.")
+            } else {
+                tr("Turned off, a place leaves the menu on the left and opens from here.")
+            };
+            ui.styled_text(note, TextStyle::new(14.).wrap(ui.available_width()), muted_color());
         }
         let open = button_width(ui, tr("Open"), 14., 32., 64.);
         for (_, label, route) in places {
@@ -2513,6 +2541,91 @@ fn lastfm_settings(ui: &mut Ui, q: &str) {
             note(ui, &text)
         }
     }
+}
+
+/// When the stats sync last went through: the time, and the day too when it was not today.
+fn synced_at(ms: u64) -> String {
+    let local = ms as i64 + i64::from(stats::utc_offset()) * 60_000;
+    let (day, min) = (local.div_euclid(stats::DAY), local.rem_euclid(stats::DAY) / 60_000);
+    let time = format!("{:02}:{:02}", min / 60, min % 60);
+    if day == stats::today() {
+        return time;
+    }
+    let (y, m, d) = model::civil_from_days(day);
+    format!("{d:02}.{m:02}.{y} {time}")
+}
+
+/// The stats sync between the devices of the account (see [`crate::sync`]).
+fn sync_settings(ui: &mut Ui, q: &str) {
+    use crate::sync::{self, Phase};
+    let searching = !q.is_empty();
+    if searching {
+        if !settings_hit_any(q, &["Stats sync", "Sync stats across your devices", "sync", "devices"]) {
+            return;
+        }
+        settings_mark()
+    } else {
+        group(ui, tr("Stats sync"))
+    }
+    let note = |ui: &mut Ui, s: &str| {
+        if !searching {
+            ui.styled_text(s, TextStyle::new(14.).wrap(ui.available_width()), muted_color());
+        }
+    };
+    let s = sync::status();
+    let label = tr("Sync stats across your devices");
+    if s.phase == Phase::Removed {
+        let again = tr("Join again");
+        let w = button_width(ui, again, 14., 32., 64.);
+        let b = setting_row(ui, label, w);
+        if pill(ui, "sync-join", sub(b, 0., 0., w, 34.), again, None, false) {
+            sync::join_again()
+        }
+    } else {
+        let a = setting_row(ui, label, 52.);
+        let mut on = s.phase != Phase::Off;
+        let r = ui.in_rect("sync-on", sub(a, 0., 1., 52., 32.), |ui| ui.add(Toggle::new(&mut on).scale(0.86).tint(accent_color())));
+        ui.ctx.access_label(r.id, label);
+        if r.changed() {
+            sync::set_on(on)
+        }
+    }
+    let synced;
+    note(
+        ui,
+        match s.phase {
+            Phase::Off => tr("Sync is off. Your stats stay on this device."),
+            Phase::Unready => tr("The sync server isn’t set up yet. Fourify will try again later."),
+            Phase::Unreachable => tr("Couldn’t reach the sync server. Fourify will try again later."),
+            Phase::Full => tr("Your account already has 8 devices in sync. Remove one from another device."),
+            Phase::Removed => tr("This device was removed from sync on another device."),
+            _ if s.synced > 0 => {
+                synced = tf("Last synced at {time}.", &[("time", &synced_at(s.synced))]);
+                &synced
+            }
+            _ => tr("Syncing…"),
+        },
+    );
+    if matches!(s.phase, Phase::Off | Phase::Removed) {
+        return;
+    }
+    for d in &s.devices {
+        let name = tr(sync::kind_name(&d.kind));
+        if d.here {
+            setting_row(ui, &format!("{name} · {}", tr("This device")), 0.);
+            continue;
+        }
+        let remove = tr("Remove");
+        let w = button_width(ui, remove, 14., 32., 64.);
+        let b = setting_row(ui, name, w);
+        if pill(ui, ("sync-remove", &d.id), sub(b, 0., 0., w, 34.), remove, None, false) {
+            sync::remove(&d.id)
+        }
+        if !d.shares {
+            note(ui, tr("Its plays come here once Fourify opens on it."))
+        }
+    }
+    note(ui, tr("Your plays are encrypted before they leave this device, so only your devices can read them. A new device gets the plays of another once Fourify opens there."))
 }
 #[cfg(test)]
 mod tests {

@@ -76,7 +76,7 @@ pub fn iso(ms: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
 }
 
-fn remote_image_url(raw: &str) -> Option<String> {
+pub(crate) fn remote_image_url(raw: &str) -> Option<String> {
     if let Some(id) = raw.strip_prefix("spotify:image:") {
         return Some(format!("https://i.scdn.co/image/{id}"));
     }
@@ -381,10 +381,13 @@ impl Desk {
             stats::watch(d.player.clone(), Some(d.connect.watcher()));
             d.jobs.recent_plays();
             d.jobs.split_long_plays();
+            crate::sync::start(d.jobs.api.clone(), d.jobs.user.clone());
             crate::lastfm::start();
             d.jobs.dj_access();
             // YouTube Music is always on, so its first song, or a Jam's, need not wait for yt-dlp.
-            d.jobs.youtube_ready();
+            if youtube::PLAYS {
+                d.jobs.youtube_ready();
+            }
             d.v.fill_presence = d.extra.fill_presence();
             if d.extra.own_presence() {
                 d.presence = discord::spawn();
@@ -1888,10 +1891,11 @@ impl Desk {
         self.remember_played();
         self.dj_tick(ctx);
         self.sleep_poll(Some(ctx));
+        // At most this, and less on a GPU that cannot keep up with it: as far as plain glass.
         ctx.quality = if self.extra.eco {
-            Quality::Low
+            Quality::AutoLow
         } else {
-            Quality::Reduced
+            Quality::AutoReduced
         };
         ctx.theme.reduce_motion = self.extra.reduce;
         self.import_dropped();
@@ -2296,6 +2300,22 @@ impl Desk {
                     }
                     ctx.request_repaint();
                 }
+                Event::Grant(ask, grant) if ask == stats::GRANT.load(std::sync::atomic::Ordering::Relaxed) => {
+                    match &grant {
+                        // Spotify's page opens by itself, the way a sign-in opens it with a press.
+                        stats::Grant::Waiting { url, .. } if url.starts_with("https://") => {
+                            ctx.host_commands.push(rust_glass::context::HostCommand::OpenUrl(url.clone()))
+                        }
+                        stats::Grant::Done => ctx.toast(Some(Icon::Check), tr("Fourify now counts what your other devices play.")),
+                        _ => {}
+                    }
+                    if matches!(grant, stats::Grant::Done | stats::Grant::Failed(_)) {
+                        self.v.stats.asking = None
+                    }
+                    self.v.stats.grant = if grant == stats::Grant::Done { stats::Grant::Idle } else { grant };
+                    ctx.request_repaint();
+                }
+                Event::Grant(..) => {}
                 Event::ArtistSongs(uri, request, songs) => {
                     let all = Arc::new(songs);
                     if !all.is_empty() {
@@ -2414,7 +2434,8 @@ impl Desk {
     }
     pub fn windows(&mut self, win: Option<&Window>) {
         let Some(w) = win else { return };
-        if self.extra.no_keys {
+        // On a phone it is the notification that keeps the song playing, so it stays on there.
+        if self.extra.no_keys && !cfg!(target_os = "android") {
             self.media = None;
             self.v.media_tried = false
         } else if !self.v.media_tried {

@@ -3,8 +3,62 @@
 //! The text ends up in public issues, so every field is listed here by hand: no account, paths,
 //! host, device or song names, and no raw error texts.
 use crate::{model::*, updater::CURRENT_VERSION, Desk};
-use rust_glass::{prelude::*, winit::{raw_window_handle::{HasWindowHandle, RawWindowHandle}, window::Window}};
+use rust_glass::{prelude::*, winit::{raw_window_handle::{HasWindowHandle, RawWindowHandle}, window::Window}, FrameTimes};
 use rustify_player::PlayerState;
+use std::collections::VecDeque;
+
+/// How far back [`Frames`] looks, in seconds.
+const RECENT: f64 = 10.;
+
+/// The frames of the last ten seconds, for the debug info: how long they took while something
+/// moved, the page under a finger for one.
+#[derive(Default)]
+pub struct Frames {
+    seen: VecDeque<(f64, FrameTimes)>,
+    /// The time of the frame last taken. The UI runs again within one frame, at the same time.
+    at: f64,
+}
+
+impl Frames {
+    /// Takes the frame before the one at `time`, once a frame.
+    pub fn add(&mut self, time: f64, frame: &FrameInfo) {
+        if time == self.at {
+            return;
+        }
+        self.at = time;
+        self.seen.push_back((time, frame.last));
+        while self.seen.front().is_some_and(|(at, _)| time - at > RECENT) {
+            self.seen.pop_front();
+        }
+    }
+
+    /// Half the frames took less, nine in ten took less, and the slowest, of those that came one
+    /// after the other.
+    fn summary(&self) -> String {
+        let moving: Vec<&FrameTimes> = self.seen.iter().map(|(_, t)| t).filter(|t| t.interval_ms > 0.).collect();
+        if moving.is_empty() {
+            return "nothing moved".into();
+        }
+        let spread = |of: &dyn Fn(&FrameTimes) -> Option<f32>| {
+            let mut all: Vec<f32> = moving.iter().filter_map(|t| of(t)).collect();
+            if all.is_empty() {
+                return "unknown".to_owned();
+            }
+            all.sort_by(f32::total_cmp);
+            let at = |share: f32| all[((all.len() - 1) as f32 * share).round() as usize];
+            format!("{:.1} / {:.1} / {:.1} ms", at(0.5), at(0.9), all[all.len() - 1])
+        };
+        let runs = moving.iter().map(|t| t.runs).max().unwrap_or(0);
+        format!(
+            "{} frames one after the other; median / 9 in 10 / slowest: between frames {}, UI {}, encode {}, GPU {}; UI ran up to {runs} times a frame",
+            moving.len(),
+            spread(&|t| Some(t.interval_ms)),
+            spread(&|t| Some(t.ui_ms)),
+            spread(&|t| Some(t.encode_ms)),
+            spread(&|t| t.gpu_ms),
+        )
+    }
+}
 
 /// What each system has its own way to tell. `None` could not be read.
 struct System {
@@ -27,7 +81,7 @@ fn known(fact: Option<impl ToString>) -> String {
 }
 
 /// Everything a bug report needs, as a Markdown list. Reads the system, so call it on a click only.
-pub fn text(ctx: &Context, window: Option<&Window>, frame: &FrameInfo, extra: &Extras, audio: &PlayerState) -> String {
+pub fn text(ctx: &Context, window: Option<&Window>, frame: &FrameInfo, frames: &Frames, extra: &Extras, audio: &PlayerState) -> String {
     let s = system();
     let gib = |bytes: Option<u64>| known(bytes.map(|b| format!("{:.1} GiB", b as f64 / (1u64 << 30) as f64)));
     let ms = |t: f32| format!("{t:.1} ms");
@@ -59,7 +113,22 @@ pub fn text(ctx: &Context, window: Option<&Window>, frame: &FrameInfo, extra: &E
         format!("{}x{}, {state}", w.inner_size().width, w.inner_size().height)
     })));
     line("App zoom", format!("{:.0}%, {:.2} pixels per point in effect", zoom(extra.zoom) * 100., ctx.pixels_per_point));
-    line("Last frame", format!("UI {}, encode {}, GPU {}", ms(frame.last.ui_ms), ms(frame.last.encode_ms), known(frame.last.gpu_ms.map(ms))));
+    let g = &frame.gpu;
+    line("Last frame", format!(
+        "UI {}, encode {}, GPU {} (of it into the window {})",
+        ms(frame.last.ui_ms), ms(frame.last.encode_ms), known(frame.last.gpu_ms.map(ms)), known(g.present_ms_last.map(ms)),
+    ));
+    line("Last 10 s", frames.summary());
+    line("Drawn", format!(
+        "{}x{} pixels, {} passes, {} shapes, {} glass, {} kpx redrawn, quality {:?}",
+        frame.drawn.0, frame.drawn.1, g.passes, g.shapes, g.glasses, g.redrawn_px / 1000, g.quality,
+    ));
+    // Each pixel once for every shape over it: how many layers the GPU fills.
+    let kpx = |px: u64| px / 1000;
+    line("Shaded", format!(
+        "{} kpx, of them {} under a mask, {} soft, {} images, {} lean; {} draws; {} kpx of background kept",
+        kpx(g.shaded_px), kpx(g.masked_px), kpx(g.soft_px), kpx(g.image_px), kpx(g.lean_px), g.draws, kpx(g.kept_px),
+    ));
     let backend = if audio.audio_backend.is_empty() { "nothing played yet" } else { audio.audio_backend };
     let device = if extra.output.is_some() { "chosen" } else { "default" };
     line("Audio", format!("{backend}, {device} device, quality {}", extra.audio_quality.label()));
@@ -71,23 +140,27 @@ pub fn text(ctx: &Context, window: Option<&Window>, frame: &FrameInfo, extra: &E
 
 impl Desk {
     /// Copies the text when Settings asked for it, with the facts of this moment.
+    /// Takes the timings of the frame too, every frame.
     pub fn copy_debug_info(&mut self, ctx: &mut Context, window: Option<&Window>, frame: &FrameInfo) {
+        self.v.frames.add(ctx.time, frame);
         if std::mem::take(&mut self.v.copy_debug_info) {
-            let text = text(ctx, window, frame, &self.extra, &self.local);
+            let text = text(ctx, window, frame, &self.v.frames, &self.extra, &self.local);
             ctx.copy_text(text);
             ctx.toast(Some(Icon::Copy), crate::i18n::tr("Debug info copied"))
         }
     }
 }
 
-#[cfg(target_os = "linux")]
+/// Android runs on Linux, and has its `/proc` too.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn system() -> System {
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
     let field = |text: &str, key: &str| Some(text.lines().find_map(|l| l.strip_prefix(key))?.trim_matches([' ', '\t', ':', '"', '\'']).to_owned());
     let bytes = |text: &str, key: &str| Some(field(text, key)?.strip_suffix(" kB")?.parse::<u64>().ok()? * 1024);
     let memory = read("/proc/meminfo");
+    let name = if cfg!(target_os = "android") { Some("Android".to_owned()) } else { field(&read("/etc/os-release"), "PRETTY_NAME=") };
     System {
-        os: Some(format!("{}, kernel {}", known(field(&read("/etc/os-release"), "PRETTY_NAME=")), known(Some(read("/proc/sys/kernel/osrelease").trim())))),
+        os: Some(format!("{}, kernel {}", known(name), known(Some(read("/proc/sys/kernel/osrelease").trim())))),
         cpu: field(&read("/proc/cpuinfo"), "model name"),
         ram: bytes(&memory, "MemTotal"),
         ram_available: bytes(&memory, "MemAvailable"),
@@ -160,11 +233,28 @@ mod tests {
     fn debug_info_names_nobody() {
         let extra = Extras { output: Some("pulseaudio:Zebediah's AirPods".into()), ..Default::default() };
         let audio = PlayerState { error: Some("local file /home/zebediah/Music/Secret.flac: not found".into()), error_serial: 1, ..Default::default() };
-        let text = text(&Context::new(), None, &FrameInfo::default(), &extra, &audio);
+        let text = text(&Context::new(), None, &FrameInfo::default(), &Frames::default(), &extra, &audio);
         println!("{text}");
         for private in ["zebediah", "airpods", "/home", "secret"] {
             assert!(!text.to_lowercase().contains(private), "{private} in\n{text}");
         }
         assert!(text.contains("chosen device") && text.contains(friendly("local file")), "{text}");
+    }
+
+    #[test]
+    fn the_frames_of_the_last_ten_seconds_count_once_each() {
+        let mut frames = Frames::default();
+        assert_eq!(frames.summary(), "nothing moved");
+        let took = |ui_ms: f32| FrameInfo { last: FrameTimes { ui_ms, interval_ms: 16.7, runs: 1, ..Default::default() }, ..Default::default() };
+        frames.add(1., &took(2.));
+        // The UI runs again within the frame, and its time stays.
+        frames.add(1., &took(50.));
+        for i in 0..9 {
+            frames.add(2. + i as f64 * 0.016, &took(4.));
+        }
+        let s = frames.summary();
+        assert!(s.starts_with("10 frames") && s.contains("UI 4.0 / 4.0 / 4.0 ms") && s.contains("GPU unknown"), "{s}");
+        frames.add(20., &took(9.));
+        assert!(frames.summary().starts_with("1 frames"), "the rest is older than ten seconds");
     }
 }

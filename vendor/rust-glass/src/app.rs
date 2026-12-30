@@ -18,7 +18,7 @@ use winit::window::{CursorIcon, Window, WindowId};
 use crate::clipboard::Clipboard;
 use crate::color::Color;
 use crate::context::{Context, Cursor, HostCommand, Waker};
-use crate::geometry::{Rect, vec2};
+use crate::geometry::{Rect, Vec2, vec2};
 pub use crate::gpu::{FrameStats, Quality};
 use crate::gpu::{Gpu, Renderer};
 use crate::input::{Event, Key, Modifiers};
@@ -43,6 +43,11 @@ pub struct FrameInfo {
     pub last: FrameTimes,
     /// The slowest values of the frames in the last two seconds.
     pub peak: FrameTimes,
+    /// How many frames were drawn in the last two seconds.
+    pub frames: u32,
+    /// The pixels the last frame was drawn with, fewer than those of the window below an
+    /// [`App::render_scale`] of 1.
+    pub drawn: (u32, u32),
 }
 
 /// Timings of one frame, or the largest of several. See [`FrameInfo`].
@@ -57,6 +62,9 @@ pub struct FrameTimes {
     pub gpu_ms: Option<f32>,
     /// Time since the frame before, in milliseconds. 0 after an idle gap.
     pub interval_ms: f32,
+    /// How often the UI code ran for the frame: once, and again for each layout that sizes
+    /// guessed in the run before changed.
+    pub runs: u32,
 }
 
 impl FrameTimes {
@@ -69,6 +77,7 @@ impl FrameTimes {
                 (a, b) => a.or(b),
             },
             interval_ms: self.interval_ms.max(o.interval_ms),
+            runs: self.runs.max(o.runs),
         }
     }
 }
@@ -78,12 +87,14 @@ impl FrameTimes {
 pub(crate) struct Peaks(VecDeque<(f64, FrameTimes)>);
 
 impl Peaks {
-    pub(crate) fn add(&mut self, time: f64, t: FrameTimes) -> FrameTimes {
+    /// Takes a frame. Returns the largest timings of the last two seconds and how many frames
+    /// there were.
+    pub(crate) fn add(&mut self, time: f64, t: FrameTimes) -> (FrameTimes, u32) {
         self.0.push_back((time, t));
         while self.0.front().is_some_and(|(at, _)| time - at > 2.0) {
             self.0.pop_front();
         }
-        self.0.iter().fold(FrameTimes::default(), |m, (_, t)| m.max(*t))
+        (self.0.iter().fold(FrameTimes::default(), |m, (_, t)| m.max(*t)), self.0.len() as u32)
     }
 }
 
@@ -95,11 +106,18 @@ pub trait App {
     /// own frame. Corners stay square when maximized, in full screen and where
     /// the surface cannot be transparent. Read when the window is created.
     fn corner_radius(&self) -> f32 { 0.0 }
-    /// Minimum time between scheduled frames. None allows display refresh rate.
+    /// Minimum time between scheduled frames. None allows display refresh rate. Android is asked
+    /// to run the screen at this rate while the app is in front, where it can.
     fn frame_limit(&self) -> Option<Duration> { None }
     /// How much larger than usual the interface is drawn. It stops where the window
     /// would have less room than [`Options::min_size`].
     fn zoom(&self) -> f32 { 1.0 }
+    /// The part of the pixels of the window that frames are drawn with, in each direction: from
+    /// 0.25 to 1. Below 1 the GPU fills fewer pixels and the frame is stretched over the window,
+    /// a little softer. Sizes in points stay, and [`Context::pixels_per_point`] is that much
+    /// smaller. For screens with more pixels than their GPU fills in time, as on many phones.
+    /// The software renderer always draws them all.
+    fn render_scale(&self) -> f32 { 1.0 }
     /// Opt in to servicing background work without drawing a minimized window.
     fn minimized_interval(&self) -> Option<Duration> { None }
     /// Service non-visual work at the interval requested above.
@@ -238,7 +256,7 @@ impl Trace {
     }
 }
 
-/// Runs one frame of UI code, again when sizes were guessed.
+/// Runs one frame of UI code, again when sizes were guessed. Returns how often it ran.
 pub(crate) fn run_ui(
     ctx: &mut Context,
     app: &mut dyn App,
@@ -247,7 +265,7 @@ pub(crate) fn run_ui(
     ppp: f32,
     time: f64,
     events: &[Event],
-) {
+) -> u32 {
     ctx.begin_frame(size, ppp, time, events);
     app.update(ctx, info);
     ctx.end_frame();
@@ -261,6 +279,7 @@ pub(crate) fn run_ui(
     if ctx.wants_relayout() {
         ctx.request_repaint();
     }
+    1 + tries
 }
 
 struct Live {
@@ -274,8 +293,13 @@ struct Live {
     corner: f32,
     cursor: Cursor,
     access: accesskit_winit::Adapter,
+    /// [`Context::access_fingerprint`] of the last tree AccessKit took, which then needs no other.
+    access_sent: Option<u64>,
     /// Caret rectangle given to the input method, `None` while no field has focus.
     ime: Option<Rect>,
+    /// The surface shows the last frame the renderer drew. One that was configured since does
+    /// not, and the next frame goes to it whether it changed or not.
+    shown: bool,
 }
 
 /// A window whose GPU is set up on another thread meanwhile, see [`Options::gpu_delay`].
@@ -460,19 +484,38 @@ pub const RELEASE_AFTER: Duration = Duration::from_secs(10);
 /// (software rendering, or a surface with nothing to present to) returns at
 /// once, so an uncapped frame rate would spin the event loop. Explicit limits
 /// (60/90 fps or Energy saver) are honored even when the surface is unpaced.
+///
+/// A surface that paces waits for the screen the last bit of a limit, [`VSYNC_SLACK`] at most. A
+/// frame that waited the whole limit on a screen with that refresh rate would start a little late
+/// now and then, miss the refresh, and leave the frame before on the screen twice as long.
 fn frame_interval(limit: Option<Duration>, paced: bool) -> Option<Duration> {
-    if paced { limit } else { limit.or(Some(UNPACED_INTERVAL)) }
+    if paced { limit.map(|dt| dt - (dt / 16).min(VSYNC_SLACK)) } else { limit.or(Some(UNPACED_INTERVAL)) }
+}
+
+/// The most of a frame limit that a surface which paces leaves to the screen.
+const VSYNC_SLACK: Duration = Duration::from_millis(2);
+
+/// The frames a second of a limit, for the system, or 0 for as many as the screen shows.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn frame_rate(limit: Option<Duration>) -> u32 {
+    limit.filter(|dt| !dt.is_zero()).map_or(0, |dt| (1.0 / dt.as_secs_f64()).round() as u32)
 }
 
 #[test]
 fn frames_the_surface_does_not_pace_are_limited() {
     let eco = Duration::from_micros(33333);
+    let fps60 = Duration::from_micros(16666);
     let fps90 = Duration::from_micros(11111);
     assert_eq!(frame_interval(None, true), None);
-    assert_eq!(frame_interval(Some(eco), true), Some(eco));
     assert_eq!(frame_interval(None, false), Some(UNPACED_INTERVAL));
     assert_eq!(frame_interval(Some(eco), false), Some(eco));
     assert_eq!(frame_interval(Some(fps90), false), Some(fps90));
+    // The screen does the end of the wait, a sixteenth of it and never more than 2 ms.
+    assert_eq!(frame_interval(Some(eco), true), Some(eco - VSYNC_SLACK));
+    assert_eq!(frame_interval(Some(fps60), true), Some(fps60 - fps60 / 16));
+    assert!(frame_interval(Some(fps60), true).unwrap() > Duration::from_micros(15500));
+    assert_eq!((frame_rate(Some(eco)), frame_rate(Some(fps60)), frame_rate(Some(fps90))), (30, 60, 90));
+    assert_eq!((frame_rate(None), frame_rate(Some(Duration::ZERO))), (0, 0));
 }
 
 /// Pixels per point of a window of `size` pixels, with the zoom of the app as far as it leaves
@@ -493,8 +536,87 @@ fn zoom_leaves_room_for_the_smallest_window() {
     assert_eq!(ppp(400, 300, 1.0, 0.5), 0.5);
 }
 
+/// How far a finger moves before it swipes rather than presses, in points.
+const TOUCH_SLOP: f32 = 8.0;
+/// How long a finger rests on something before that is a long press, the secondary click of a
+/// phone.
+const LONG_PRESS: Duration = Duration::from_millis(500);
+/// How quickly the content gliding after a swipe slows down, per second: as on a phone.
+const FLING_FRICTION: f32 = 2.0;
+/// Slower than this, in points per second, a swipe that is let go stops where it is.
+const FLING_MIN: f32 = 120.0;
+const FLING_MAX: f32 = 8000.0;
+/// How far back the speed of a swipe that is let go is measured.
+const FLING_WINDOW: Duration = Duration::from_millis(90);
+
+/// What a finger on the screen does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gesture {
+    /// It presses what is under it, until it moves.
+    Press,
+    /// What it pressed follows it, as a slider does.
+    Drag,
+    /// It moves the content under where it went down, along one axis: 0 sideways, 1 up and down.
+    Swipe(usize),
+    /// It rested long enough for the secondary click, and does nothing more.
+    Long,
+    /// It stopped content that was gliding, and presses nothing.
+    Stop,
+}
+
+/// The finger that went down first, see [`Gesture`]. Others while it is down are left alone.
+struct Touch {
+    id: u64,
+    start: Vec2,
+    last: Vec2,
+    since: Instant,
+    gesture: Gesture,
+    /// A frame has seen the press, and so knows what it pressed.
+    seen: bool,
+    /// Where it was lately, for how fast it was let go.
+    track: VecDeque<(Instant, Vec2)>,
+}
+
+/// The content going on after a swipe was let go, slower and slower.
+struct Fling {
+    speed: Vec2,
+    last: Instant,
+}
+
+/// `d` along `axis` only.
+fn along(d: Vec2, axis: usize) -> Vec2 {
+    if axis == 0 { vec2(d.x, 0.0) } else { vec2(0.0, d.y) }
+}
+
+/// How fast a finger moved at the end of `track`, in points per second, or nothing when it
+/// rested before it was let go.
+fn swipe_speed(track: &VecDeque<(Instant, Vec2)>, now: Instant) -> Vec2 {
+    let (Some(&(t0, p0)), Some(&(t1, p1))) = (track.front(), track.back()) else { return Vec2::ZERO };
+    let span = (t1 - t0).as_secs_f32();
+    if now - t1 > Duration::from_millis(60) || span < 0.008 {
+        return Vec2::ZERO;
+    }
+    let v = (p1 - p0) * (1.0 / span);
+    if v.length() > FLING_MAX { v * (FLING_MAX / v.length()) } else { v }
+}
+
+#[test]
+fn a_swipe_let_go_in_motion_glides_and_one_that_rested_does_not() {
+    let t = Instant::now();
+    let at = |ms: u64, y: f32| (t + Duration::from_millis(ms), vec2(0.0, y));
+    let track: VecDeque<_> = [at(0, 0.0), at(50, 50.0), at(80, 80.0)].into();
+    let v = swipe_speed(&track, t + Duration::from_millis(85));
+    assert!((v.y - 1000.0).abs() < 1.0, "{v:?}");
+    assert_eq!(swipe_speed(&track, t + Duration::from_millis(300)), Vec2::ZERO);
+    let fast: VecDeque<_> = [at(0, 0.0), at(10, 500.0)].into();
+    assert_eq!(swipe_speed(&fast, t + Duration::from_millis(10)).y, FLING_MAX);
+}
+
 struct Host<A: App> {
     app: A,
+    /// The finger on the screen, see [`Gesture`].
+    touch: Option<Touch>,
+    fling: Option<Fling>,
     ctx: Context,
     options: Options,
     live: Option<Live>,
@@ -515,12 +637,19 @@ struct Host<A: App> {
     error: Option<String>,
     /// When the app asked for a frame with `request_repaint_after`.
     wake_at: Option<Instant>,
+    /// Pixels of the window per point in the last frame. The context has those it was drawn
+    /// with, which may be fewer, see [`App::render_scale`].
+    ppp: f32,
     peaks: Peaks,
     trace: Option<Trace>,
     window_dark: Option<bool>,
     /// Since when the window is hidden or minimized, and whether what it draws with is freed.
     hidden_since: Option<Instant>,
     released: bool,
+    #[cfg(target_os = "android")]
+    typing: crate::android::Typing,
+    #[cfg(target_os = "android")]
+    rate: crate::android::FrameRate,
 }
 
 /// Opens a window and runs `app` until the window closes.
@@ -530,9 +659,18 @@ struct Host<A: App> {
 /// Returns an error when the window or the GPU cannot be set up.
 pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
     let start = Instant::now();
-    let el = EventLoop::<HostEvent>::with_user_event().build().map_err(|e| e.to_string())?;
+    #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+    let mut builder = EventLoop::<HostEvent>::with_user_event();
+    #[cfg(target_os = "android")]
+    {
+        use winit::platform::android::EventLoopBuilderExtAndroid;
+        builder.with_android_app(crate::android::app().ok_or("android::init was not called")?);
+    }
+    let el = builder.build().map_err(|e| e.to_string())?;
     let mut host = Host {
         app,
+        touch: None,
+        fling: None,
         ctx: Context::new(),
         options,
         live: None,
@@ -549,11 +687,16 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         paced: false,
         error: None,
         wake_at: None,
+        ppp: 1.0,
         peaks: Peaks::default(),
         trace: Trace::open(),
         window_dark: None,
         hidden_since: None,
         released: false,
+        #[cfg(target_os = "android")]
+        typing: Default::default(),
+        #[cfg(target_os = "android")]
+        rate: Default::default(),
     };
     let ran = el.run_app(&mut host).map_err(|e| e.to_string());
     host.app.closed();
@@ -685,14 +828,17 @@ impl<A: App> Host<A> {
         let cpu = cfg!(windows) && software;
         config.present_mode =
             if self.options.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
-        config.desired_maximum_frame_latency = 1;
+        // Android's compositor keeps a shown frame until the next refresh. With one image waiting
+        // the next frame stalls for it and a late one costs a whole refresh, so a phone stutters:
+        // there the GPU draws one frame while the next one is made.
+        config.desired_maximum_frame_latency = if cfg!(target_os = "android") { 2 } else { 1 };
         let corner = round_corners(&window, &caps, &mut config, self.app.corner_radius());
         if !cpu { surface.configure(&gpu.device, &config); }
         let raster = cpu.then(crate::raster::Raster::default);
         log::info!("rendering on {}", gpu.describe());
         let info = gpu.adapter.get_info();
         self.ctx.graphics = format!("{}, {:?}, {:?}, driver {} {}", info.name, info.device_type, info.backend, info.driver, info.driver_info).trim_end().trim_end_matches(", driver").into();
-        Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, ime: None })
+        Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, access_sent: None, ime: None, shown: false })
     }
 
     fn hide(&mut self, el: &ActiveEventLoop) {
@@ -706,6 +852,11 @@ impl<A: App> Host<A> {
             }
             return;
         }
+        self.park();
+    }
+
+    /// Destroys the window but keeps what it draws with, for [`Self::reopen`].
+    fn park(&mut self) {
         let Some(Live { window, gpu, config, renderer, .. }) = self.live.take() else { return };
         let (maximized, fullscreen) = (window.is_maximized(), window.fullscreen().is_some());
         if !maximized && !fullscreen {
@@ -738,7 +889,7 @@ impl<A: App> Host<A> {
                 p.config.width = 0;
                 self.app.host_window(window.clone());
                 let Parked { gpu, config, renderer, .. } = p;
-                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, cursor: Cursor::Default, access, ime: None });
+                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, cursor: Cursor::Default, access, access_sent: None, ime: None, shown: false });
             }
             Err(e) => {
                 log::error!("the window stays hidden: {e}");
@@ -760,6 +911,7 @@ impl<A: App> Host<A> {
             l.config.width = 1;
             l.config.height = 1;
             l.surface.configure(&l.gpu.device, &l.config);
+            l.shown = false;
         }
         let renderer = match (&mut self.live, &mut self.parked) {
             (Some(l), _) => l.renderer.as_mut(),
@@ -790,7 +942,11 @@ impl<A: App> Host<A> {
             live.config.width = width;
             live.config.height = height;
             if live.raster.is_none() { live.surface.configure(&live.gpu.device, &live.config); }
+            live.shown = false;
         }
+        // A screen of 90 or 120 Hz that can run at the limit of the app runs at it.
+        #[cfg(target_os = "android")]
+        self.rate.set(&live.window, frame_rate(self.app.frame_limit()));
         let now = Instant::now();
         let mut interval = 0.0;
         if self.was_animating {
@@ -805,23 +961,55 @@ impl<A: App> Host<A> {
         self.wake_at = None;
         self.paced = false;
 
-        if let Some(renderer) = &mut live.renderer { self.ctx.apply_stats(renderer.poll_stats()); }
+        if let Some(renderer) = &mut live.renderer {
+            self.ctx.apply_stats(renderer.poll_stats());
+            // Glass is painted for the step an automatic quality is at now.
+            self.ctx.quality_drawn = Some(renderer.quality_in_effect());
+        }
         let scale = live.window.scale_factor();
         let ppp = pixels_per_point(PhysicalSize { width, height }, scale, self.app.zoom(), self.options.min_size);
         let size = vec2(width as f32, height as f32) / ppp;
+        // Drawn with fewer pixels, everything keeps its size in points.
+        let fill = if live.renderer.is_some() { crate::gpu::usable_fill(self.app.render_scale()) } else { 1.0 };
+        // Content let go in a swipe glides on, slower and slower.
+        if let Some(f) = &mut self.fling {
+            let dt = (now - f.last).as_secs_f32().min(0.05);
+            f.last = now;
+            self.events.push(Event::Swipe(f.speed * dt));
+            f.speed = f.speed * (-FLING_FRICTION * dt).exp();
+            if f.speed.length() < FLING_MIN * 0.3 {
+                self.fling = None;
+                self.events.push(Event::PointerLeft);
+            }
+        }
         let mut events = std::mem::take(&mut self.events);
         // A new scale moves everything under a pointer that rests.
-        let old = self.ctx.pixels_per_point;
+        let old = std::mem::replace(&mut self.ppp, ppp);
         if old != ppp
             && let Some(p) = self.ctx.input.pointer
         {
             events.insert(0, Event::PointerMoved(p * (old / ppp)));
         }
         let time = (now - self.start).as_secs_f64();
-        run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp, time, &events);
+        let runs = run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp * fill, time, &events);
+        if let Some(t) = &mut self.touch {
+            t.seen = true;
+        }
+        // Once anything on Windows has asked for the tree, it is sent for every frame from then on.
+        // A frame that changed nothing in it, such as one that only fades a color, sends nothing.
         if self.ctx.accessibility() {
             let (ctx, title) = (&self.ctx, &self.options.title);
-            live.access.update_if_active(|| ctx.access_update(title));
+            let now = ctx.access_fingerprint(title);
+            if live.access_sent != Some(now) {
+                let mut taken = false;
+                live.access.update_if_active(|| {
+                    taken = true;
+                    ctx.access_update(title)
+                });
+                if taken {
+                    live.access_sent = Some(now)
+                }
+            }
         }
         if live.ime != self.ctx.ime_area {
             match self.ctx.ime_area {
@@ -829,12 +1017,18 @@ impl<A: App> Host<A> {
                     if live.ime.is_none() {
                         live.window.set_ime_allowed(true);
                     }
+                    #[cfg(target_os = "android")]
+                    self.typing.focus(live.ime.is_none());
                     live.window.set_ime_cursor_area(
                         PhysicalPosition::new(r.min.x * ppp, r.min.y * ppp),
                         PhysicalSize::new(r.width().max(1.0) * ppp, r.height().max(1.0) * ppp),
                     );
                 }
-                None => live.window.set_ime_allowed(false),
+                None => {
+                    live.window.set_ime_allowed(false);
+                    #[cfg(target_os = "android")]
+                    self.typing.blur();
+                }
             }
             live.ime = self.ctx.ime_area;
         }
@@ -866,7 +1060,19 @@ impl<A: App> Host<A> {
         } else if let Some(raster)=&mut live.raster {raster.upload(&mut self.ctx); }
 
         let enc;
-        if let Some(renderer) = &mut live.renderer {
+        let square = live.corner <= 0.0 || live.window.is_maximized() || live.window.fullscreen().is_some();
+        let corner = if square { 0.0 } else { live.corner * ppp };
+        // A frame in which nothing changed goes nowhere: the window still shows the last one,
+        // and the GPU, the compositor and the battery are spared a copy of it.
+        if let Some(renderer) = &mut live.renderer
+            && !renderer.prepare(&self.ctx.paint.data, width, height, fill)
+            && live.shown
+            && renderer.corner == corner
+        {
+            enc = Instant::now();
+            renderer.skip();
+            self.info.gpu = renderer.frame_stats;
+        } else if let Some(renderer) = &mut live.renderer {
             use wgpu::CurrentSurfaceTexture as C;
             let frame = match live.surface.get_current_texture() {
                 C::Success(t) => t,
@@ -876,28 +1082,31 @@ impl<A: App> Host<A> {
                     t
                 }
                 C::Outdated | C::Lost => {
+                    renderer.abandon();
                     live.surface.configure(&live.gpu.device, &live.config);
+                    live.shown = false;
                     self.redraw = true;
                     return;
                 }
                 _ => {
+                    renderer.abandon();
                     self.redraw = !live.window.is_minimized().unwrap_or(false);
                     return;
                 }
             };
             enc = Instant::now();
             let view = frame.texture.create_view(&Default::default());
-            let square = live.corner <= 0.0
-                || live.window.is_maximized()
-                || live.window.fullscreen().is_some();
-            renderer.corner = if square { 0.0 } else { live.corner * ppp };
-            renderer.render(&self.ctx.paint.data, &view, width, height);
+            renderer.corner = corner;
+            renderer.render(&self.ctx.paint.data, &view, width, height, fill);
             self.info.gpu = renderer.frame_stats;
+            self.info.drawn = crate::gpu::scene_size(width, height, fill);
             live.window.pre_present_notify();
             live.gpu.queue.present(frame);
+            live.shown = true;
             self.paced = true;
         } else {
             enc = Instant::now();
+            self.info.drawn = (width, height);
             #[cfg(windows)]
             if let Some(raster) = &mut live.raster {
                 let pixels = raster.draw(&self.ctx, width as usize, height as usize);
@@ -908,16 +1117,16 @@ impl<A: App> Host<A> {
         let encode_ms = enc.elapsed().as_secs_f32() * 1000.0;
         self.info.encode_ms = smooth(self.info.encode_ms, encode_ms);
 
-        let last = FrameTimes { ui_ms, encode_ms, gpu_ms: self.info.gpu.gpu_ms_last, interval_ms: interval };
+        let last = FrameTimes { ui_ms, encode_ms, gpu_ms: self.info.gpu.gpu_ms_last, interval_ms: interval, runs };
         self.info.last = last;
-        self.info.peak = self.peaks.add(time, last);
+        (self.info.peak, self.info.frames) = self.peaks.add(time, last);
         if let Some(t) = &mut self.trace {
             let g = &self.info.gpu;
             let gpu = g.gpu_ms_last.map_or("-".into(), |ms| format!("{ms:.2}"));
             let _ = write!(
                 t.out,
                 "t={time:.3} frame ui {ui_ms:.2} encode {encode_ms:.2} gpu {gpu} interval {interval:.1} ms, \
-                 {} passes, {} kpx redrawn, {} kpx captured",
+                 {runs} runs, {} passes, {} kpx redrawn, {} kpx captured",
                 g.passes,
                 g.redrawn_px / 1000,
                 g.captured_px / 1000,
@@ -944,7 +1153,7 @@ impl<A: App> Host<A> {
             });
         }
         self.was_animating = self.ctx.wants_repaint();
-        self.redraw |= self.was_animating || !self.ctx.uploads.is_empty();
+        self.redraw |= self.was_animating || !self.ctx.uploads.is_empty() || self.fling.is_some();
         self.wake_at =
             self.ctx.repaint_deadline().map(|at| self.start + Duration::from_secs_f64(at.max(0.0)));
         self.sync_window_theme();
@@ -1001,6 +1210,98 @@ impl<A: App> Host<A> {
                 }
             }
         }
+    }
+
+    /// A finger on the screen, see [`Gesture`].
+    fn touched(&mut self, id: u64, phase: winit::event::TouchPhase, p: Vec2) {
+        use winit::event::TouchPhase as P;
+        let now = Instant::now();
+        let e = &mut self.events;
+        match phase {
+            P::Started => {
+                if self.touch.is_some() {
+                    return;
+                }
+                // A finger on content that glides stops it, and presses nothing.
+                let gesture = if self.fling.take().is_some() { Gesture::Stop } else { Gesture::Press };
+                e.push(Event::PointerMoved(p));
+                if gesture == Gesture::Press {
+                    e.push(Event::PointerDown);
+                }
+                let track = [(now, p)].into();
+                self.touch = Some(Touch { id, start: p, last: p, since: now, gesture, seen: false, track });
+            }
+            P::Moved => {
+                let Some(t) = self.touch.as_mut().filter(|t| t.id == id) else { return };
+                t.track.push_back((now, p));
+                while t.track.len() > 2 && t.track.front().is_some_and(|&(at, _)| now - at > FLING_WINDOW) {
+                    t.track.pop_front();
+                }
+                let moved = p - t.start;
+                let far = moved.length() > TOUCH_SLOP;
+                let axis = if moved.x.abs() > moved.y.abs() { 0 } else { 1 };
+                match t.gesture {
+                    // Until a frame tells what was pressed, the press stays where it is.
+                    Gesture::Press if far && !t.seen => return,
+                    Gesture::Press if far && self.ctx.press_follows_finger() => {
+                        t.gesture = Gesture::Drag;
+                        e.push(Event::PointerMoved(p))
+                    }
+                    Gesture::Press if far => {
+                        // It is no click then. The distance to here is part of the swipe.
+                        t.gesture = Gesture::Swipe(axis);
+                        e.push(Event::PointerCanceled);
+                        e.push(Event::Swipe(along(moved, axis)))
+                    }
+                    Gesture::Stop if far => {
+                        t.gesture = Gesture::Swipe(axis);
+                        e.push(Event::Swipe(along(moved, axis)))
+                    }
+                    Gesture::Press | Gesture::Drag => e.push(Event::PointerMoved(p)),
+                    // The pointer stays where the finger went down, over what it swipes.
+                    Gesture::Swipe(axis) => e.push(Event::Swipe(along(p - t.last, axis))),
+                    Gesture::Long | Gesture::Stop => {}
+                }
+                t.last = p;
+            }
+            P::Ended | P::Cancelled => {
+                let Some(t) = self.touch.take_if(|t| t.id == id) else { return };
+                match t.gesture {
+                    Gesture::Press | Gesture::Drag if phase == P::Ended => {
+                        e.push(Event::PointerMoved(p));
+                        e.push(Event::PointerUp)
+                    }
+                    Gesture::Press | Gesture::Drag => e.push(Event::PointerCanceled),
+                    Gesture::Swipe(axis) if phase == P::Ended => {
+                        let speed = along(swipe_speed(&t.track, now), axis);
+                        if speed.length() >= FLING_MIN {
+                            // It leaves the pointer when it stops.
+                            self.fling = Some(Fling { speed, last: now });
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+                e.push(Event::PointerLeft)
+            }
+        }
+    }
+
+    /// A finger that rests on something long enough opens what a secondary click would, and the
+    /// press is no click then. Returns when to look again.
+    fn long_press(&mut self, now: Instant) -> Option<Instant> {
+        let t = self.touch.as_mut().filter(|t| t.gesture == Gesture::Press && t.seen)?;
+        let at = t.since + LONG_PRESS;
+        if now < at {
+            return Some(at);
+        }
+        if !self.ctx.press_follows_finger() {
+            t.gesture = Gesture::Long;
+            self.events.push(Event::SecondaryDown);
+            self.events.push(Event::PointerCanceled);
+            self.redraw = true;
+        }
+        None
     }
 
     fn key(&mut self, k: &WKey, physical: PhysicalKey) -> Option<Key> {
@@ -1103,6 +1404,12 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 return;
             }
         };
+        // A screen reader that comes, or comes back, gets the whole tree.
+        if !matches!(ev.window_event, W::ActionRequested(_))
+            && let Some(live) = &mut self.live
+        {
+            live.access_sent = None
+        }
         match ev.window_event {
             W::InitialTreeRequested => self.ctx.set_accessibility(true),
             W::ActionRequested(req) => {
@@ -1119,7 +1426,20 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         self.clipboard = None;
     }
 
+    /// Android takes the surface away when the app goes to the background, and gives a new one
+    /// when it is back in front.
+    fn suspended(&mut self, _el: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        self.park();
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        if self.parked.is_some() {
+            self.reopen(el);
+            self.redraw = true;
+            return;
+        }
         if self.live.is_some() || self.parked.is_some() || self.bare.is_some() {
             return;
         }
@@ -1224,19 +1544,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             },
             WindowEvent::Touch(t) => {
                 let p = t.location.to_logical::<f32>(ppp);
-                self.events.push(Event::PointerMoved(vec2(p.x, p.y)));
-                match t.phase {
-                    winit::event::TouchPhase::Started => self.events.push(Event::PointerDown),
-                    winit::event::TouchPhase::Moved => {}
-                    winit::event::TouchPhase::Ended => {
-                        self.events.push(Event::PointerUp);
-                        self.events.push(Event::PointerLeft);
-                    }
-                    winit::event::TouchPhase::Cancelled => {
-                        self.events.push(Event::PointerCanceled);
-                        self.events.push(Event::PointerLeft);
-                    }
-                }
+                self.touched(t.id, t.phase, vec2(p.x, p.y));
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta {
@@ -1256,6 +1564,14 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                     alt: s.alt_key(),
                     command: if cfg!(target_os = "macos") { s.super_key() } else { s.control_key() },
                 }));
+            }
+            // The back key of a phone goes back, as the back button of a mouse does.
+            WindowEvent::KeyboardInput { event, .. }
+                if cfg!(target_os = "android")
+                    && event.state == ElementState::Pressed
+                    && matches!(event.logical_key, WKey::Named(NamedKey::BrowserBack | NamedKey::GoBack)) =>
+            {
+                self.events.push(Event::Back)
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // A whole chord may arrive between redraws. Use the most
@@ -1312,6 +1628,12 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             return;
         }
         let now = Instant::now();
+        let long_press = self.long_press(now);
+        // What the soft keyboard typed comes with no event of winit, only a wake.
+        #[cfg(target_os = "android")]
+        if self.live.as_ref().is_some_and(|l| l.ime.is_some()) && self.typing.poll(&mut self.events) {
+            self.redraw = true;
+        }
         let hidden = match &self.live {
             Some(l) => l.window.is_minimized() == Some(true) || l.window.is_visible() == Some(false),
             None => self.parked.is_some() || self.bare.is_some(),
@@ -1353,8 +1675,12 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             el.set_control_flow(ControlFlow::Wait);
             return;
         }
-        // Nothing to draw, but measurements may still be on their way.
-        let mut until = self.wake_at;
+        // Nothing to draw, but measurements may still be on their way, or a finger may be about
+        // to rest long enough.
+        let mut until = match (self.wake_at, long_press) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         if let Some(renderer)=&mut live.renderer && renderer.stats_pending() {
             let stats = renderer.poll_stats();
             if self.ctx.apply_stats(stats) {
@@ -1427,15 +1753,21 @@ fn open_url(u: &str) {
     if !(u.starts_with("https://") || u.starts_with("http://")) {
         return;
     }
-    #[cfg(target_os = "windows")]
-    let r = open_url_windows(u);
-    // Something has to wait for the program, or it stays in the process list until this one ends.
-    #[cfg(not(target_os = "windows"))]
-    let r = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" })
-        .arg(u)
-        .spawn()
-        .map(|mut child| drop(std::thread::spawn(move || child.wait())));
-    if let Err(e) = r {
-        log::warn!("could not open {u}: {e}");
+    #[cfg(target_os = "android")]
+    crate::android::open_url(u);
+    #[cfg(not(target_os = "android"))]
+    {
+        #[cfg(target_os = "windows")]
+        let r = open_url_windows(u);
+        // Something has to wait for the program, or it stays in the process list until this one
+        // ends.
+        #[cfg(not(target_os = "windows"))]
+        let r = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" })
+            .arg(u)
+            .spawn()
+            .map(|mut child| drop(std::thread::spawn(move || child.wait())));
+        if let Err(e) = r {
+            log::warn!("could not open {u}: {e}");
+        }
     }
 }

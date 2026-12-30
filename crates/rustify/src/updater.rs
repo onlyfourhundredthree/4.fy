@@ -105,7 +105,13 @@ fn asset_name(version: &str) -> String {
     format!("Fourify-{version}-macos-universal.zip")
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+/// Android installs the APK itself, after it asked.
+#[cfg(target_os = "android")]
+fn asset_name(version: &str) -> String {
+    format!("Fourify-{version}-android-arm64.apk")
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
 fn asset_name(version: &str) -> String {
     format!("Fourify-{version}-linux-x86_64")
 }
@@ -226,6 +232,9 @@ enum StagedInstall {
         target_app: PathBuf,
         script_dir: PathBuf,
     },
+    /// The APK, which the installer of Android takes from Fourify.
+    #[cfg(target_os = "android")]
+    Apk { path: PathBuf },
 }
 
 struct StagedUpdate {
@@ -249,6 +258,10 @@ impl Drop for StagedUpdate {
             } => {
                 let _ = fs::remove_dir_all(new_app);
                 let _ = fs::remove_dir_all(script_dir);
+            }
+            #[cfg(target_os = "android")]
+            StagedInstall::Apk { path } => {
+                let _ = fs::remove_file(path);
             }
         }
     }
@@ -335,7 +348,7 @@ fn download_to_part(
     Ok(())
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
 fn finalize_update(_r: &UpdateRelease, _part: &Path) -> Result<(PathBuf, PathBuf, bool), String> {
     Err(tr("Automatic updates aren't supported on this platform").into())
 }
@@ -525,18 +538,19 @@ fn finalize_update(r: &UpdateRelease, part: &Path) -> Result<StagedInstall, Stri
     })
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
 fn stage_update(
     r: &UpdateRelease,
     part: &Path,
     _progress: &DownloadProgress,
 ) -> Result<StagedUpdate, String> {
     let (stage, target, desktop) = finalize_update(r, part)?;
+    let spawn = target.clone();
     Ok(StagedUpdate {
         install: StagedInstall::ReplaceExe {
             stage,
             target,
-            spawn: target.clone(),
+            spawn,
             user_desktop: desktop,
         },
         cleanup: true,
@@ -570,6 +584,22 @@ fn stage_update(
 ) -> Result<StagedUpdate, String> {
     Ok(StagedUpdate {
         install: finalize_update(r, part)?,
+        cleanup: true,
+    })
+}
+
+/// The APK stays in the folder that the installer of Android is let read (res/xml/updates.xml).
+#[cfg(target_os = "android")]
+fn stage_update(
+    r: &UpdateRelease,
+    part: &Path,
+    _progress: &DownloadProgress,
+) -> Result<StagedUpdate, String> {
+    let apk = update_dir().join(&r.asset);
+    let _ = fs::remove_file(&apk);
+    stage_file(part, &apk)?;
+    Ok(StagedUpdate {
+        install: StagedInstall::Apk { path: apk },
         cleanup: true,
     })
 }
@@ -657,16 +687,27 @@ fn write_user_desktop(exe: &Path) {
 }
 
 fn prune_previous() {
+    // The APK that Android installed, or one that was left: a new one is downloaded again.
+    #[cfg(target_os = "android")]
+    if let Ok(entries) = fs::read_dir(update_dir()) {
+        for entry in entries.flatten() {
+            if entry.path().extension().is_some_and(|e| e == "apk") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
     // Backups are next to the .AppImage, not inside the mount.
     #[cfg(target_os = "linux")]
     if let Some(app) = own_appimage() {
         return prune_backups(&app);
     }
+    #[cfg(not(target_os = "android"))]
     if let Ok(exe) = std::env::current_exe() {
         prune_backups(&exe)
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn prune_backups(exe: &Path) {
     let Some(dir) = exe.parent() else { return };
     let Some(name) = exe.file_name().and_then(|s| s.to_str()) else {
@@ -760,6 +801,10 @@ impl StagedUpdate {
                 let _ = (new_app, target_app);
                 Ok(())
             }
+            // Android asks, then ends Fourify to install it. The APK is kept until then, for when
+            // its installer is closed without that.
+            #[cfg(target_os = "android")]
+            StagedInstall::Apk { path } => crate::android::install_apk(path),
         }
     }
 }
@@ -1019,7 +1064,8 @@ impl Updater {
         }
         let release = self.offer.clone().unwrap();
         let screen = ctx.screen;
-        let area = Rect::from_center_size(screen.center(), vec2(446., 274.));
+        // Narrower on a phone, inside its edges.
+        let area = Rect::from_center_size(screen.center(), vec2(446f32.min(screen.width() - 24.), 274.));
         let layer = ctx.layer(Id::new("update-modal-scrim"), Order::Modal);
         ctx.interact(
             Id::new("update-modal-block"),
@@ -1127,6 +1173,9 @@ impl Updater {
                     } else {
                         tr("Pause")
                     }
+                } else if ready && cfg!(target_os = "android") {
+                    // Android installs it, and opens the new version from its own screen.
+                    tr("Install Update")
                 } else if ready {
                     tr("Update & Restart")
                 } else if failed.is_some() {
@@ -1159,6 +1208,8 @@ impl Updater {
             } else if self.ready.is_some() {
                 let mut staged = self.ready.take().unwrap();
                 match staged.install() {
+                    // Its installer has it now. The sheet stays for when that is closed.
+                    Ok(()) if cfg!(target_os = "android") => self.ready = Some(staged),
                     Ok(()) => {
                         self.installed = true;
                         self.restarting = true;
@@ -1384,7 +1435,7 @@ impl News {
         let top = chrome::top_inset(36.);
         let body = sub(screen, 0., top, screen.width(), screen.height() - top);
         ctx.interact(Id::new("news-block"), body, screen, layer, Sense::Click);
-        let blur = !ctx.theme.reduce_motion && ctx.quality != Quality::Low;
+        let blur = !ctx.theme.reduce_motion && !ctx.quality_in_effect().at_most_low();
         let mut p = ctx.painter(layer, screen);
         if blur && t > 0.01 {
             p.blur(body, 0., 6. * t);

@@ -291,6 +291,8 @@ pub struct Context {
     /// start with [`Quality::Auto`](crate::Quality::Auto), which steps down
     /// only on a GPU that cannot keep up.
     pub quality: crate::Quality,
+    /// What the renderer drew the last frame with, for an automatic `quality`.
+    pub(crate) quality_drawn: Option<crate::Quality>,
     /// Mouse cursor for this frame. Widgets set it while hovered.
     pub cursor: Cursor,
     /// Requests to the window host, handled after the frame.
@@ -300,6 +302,9 @@ pub struct Context {
     /// Caret of the focused text field, where an input method shows its
     /// candidates. The field sets it every frame it has focus.
     pub ime_area: Option<Rect>,
+    /// How far below the top of the window the first toast is, in points.
+    /// An app with controls along the top edge puts toasts below them.
+    pub toast_top: f32,
     next_image: u32,
     /// State by id: the value, and the frame and time it was last used.
     states: HashMap<(Id, TypeId), Stored>,
@@ -337,6 +342,8 @@ pub struct Context {
     morphs: HashMap<Id, Morph>,
     /// Drawing a lifted drag copy: register no hits, focus targets or scroll areas.
     pub(crate) ghost: bool,
+    /// The drag sources of this frame, which a finger swipes past rather than picks up.
+    lifts: Vec<Id>,
 }
 
 /// A widget's state, with the frame and time it was last used.
@@ -369,6 +376,9 @@ impl Default for Context {
 }
 
 impl Context {
+    /// Where toasts start without [`Self::toast_top`] set otherwise.
+    pub const TOAST_TOP: f32 = 24.0;
+
     /// Creates the state of a window with the default theme.
     pub fn new() -> Self {
         Self {
@@ -384,11 +394,13 @@ impl Context {
             pixels_per_point: 1.0,
             clear_color: Color::gray(0.85),
             quality: crate::Quality::Auto,
+            quality_drawn: None,
             cursor: Cursor::Default,
             host_commands: Vec::new(),
             uploads: Vec::new(),
             removed_images: Vec::new(),
             ime_area: None,
+            toast_top: Self::TOAST_TOP,
             next_image: 1,
             states: HashMap::new(),
             retention: 300.0,
@@ -421,6 +433,7 @@ impl Context {
             drag: None,
             morphs: HashMap::new(),
             ghost: false,
+            lifts: Vec::new(),
         }
     }
 
@@ -455,11 +468,13 @@ impl Context {
         self.paint.glass_tint = self.theme.glass_tint;
         self.paint.reduce_transparency = self.theme.reduce_transparency;
         self.paint.flat = self.theme.flat;
+        self.paint.plain = self.quality_in_effect() == crate::Quality::Plain;
         self.paint.increase_contrast = self.theme.increase_contrast;
         self.text.begin_frame(ppp, time);
 
         std::mem::swap(&mut self.hits, &mut self.prev_hits);
         self.hits.clear();
+        self.lifts.clear();
         self.hovered = None;
         self.scroll_target = [None; 2];
         if let Some(p) = self.input.pointer {
@@ -576,7 +591,8 @@ impl Context {
         let mut order: Vec<usize> =
             (0..self.layers.len()).filter(|&i| self.layers[i].used == self.frame).collect();
         order.sort_by_key(|&i| (self.layers[i].order, self.layers[i].z, i));
-        self.paint.flatten(&order);
+        let behind = order.iter().take_while(|&&i| self.layers[i].order == Order::Background).count();
+        self.paint.flatten(&order, behind);
         self.drawn = order;
         let a = self.light.value;
         let d = &mut self.paint.data;
@@ -830,6 +846,19 @@ impl Context {
         self.paint.software
     }
 
+    /// The quality frames are drawn with: [`Self::quality`], or the step an automatic one took
+    /// on this GPU.
+    pub fn quality_in_effect(&self) -> crate::Quality {
+        use crate::Quality::*;
+        match (self.quality, self.quality_drawn) {
+            (q, Some(drawn)) if q.automatic() => drawn,
+            (Auto, None) => Full,
+            (AutoReduced, None) => Reduced,
+            (AutoLow, None) => Low,
+            (q, _) => q,
+        }
+    }
+
     /// Returns a painter for the whole window, behind all widgets.
     pub fn background(&mut self) -> Painter<'_> {
         let l = self.layer(Id::new("background"), Order::Background);
@@ -1020,6 +1049,16 @@ impl Context {
     /// Returns `true` while any widget is being pressed or dragged.
     pub fn any_active(&self) -> bool {
         self.active.is_some()
+    }
+    /// Marks `id` as a drag source this frame. See [`Self::press_follows_finger`].
+    pub(crate) fn lift(&mut self, id: Id) {
+        self.lifts.push(id);
+    }
+    /// Whether the widget pressed in the last frame follows a finger that moves, as a slider or
+    /// a switch does. A finger moves other things by swiping the content they are on, items
+    /// that can be dragged elsewhere too.
+    pub(crate) fn press_follows_finger(&self) -> bool {
+        self.active.is_some_and(|id| !self.lifts.contains(&id) && self.hits.iter().any(|h| h.id == id && h.sense == Sense::Drag))
     }
 
     // ----- glass -----
@@ -1222,16 +1261,27 @@ impl Context {
         self.access.requests.push((id, a));
     }
 
+    fn access_layers(&self) -> Vec<LayerInfo> {
+        self.drawn.iter().map(|&i| LayerInfo { index: i, id: self.layers[i].id, order: self.layers[i].order }).collect()
+    }
+
     /// Returns the full accessibility tree of the last frame for AccessKit.
     pub fn access_update(&self, title: &str) -> accesskit::TreeUpdate {
-        let layers: Vec<LayerInfo> = self
-            .drawn
-            .iter()
-            .map(|&i| LayerInfo { index: i, id: self.layers[i].id, order: self.layers[i].order })
-            .collect();
         crate::accessibility::tree(
             &self.access.nodes,
-            &layers,
+            &self.access_layers(),
+            self.focus,
+            self.pixels_per_point,
+            self.screen,
+            title,
+        )
+    }
+
+    /// A number that is the same for two frames whose [`Self::access_update`] is.
+    pub(crate) fn access_fingerprint(&self, title: &str) -> u64 {
+        crate::accessibility::fingerprint(
+            &self.access.nodes,
+            &self.access_layers(),
             self.focus,
             self.pixels_per_point,
             self.screen,
@@ -1481,6 +1531,37 @@ mod tests {
         ctx.begin_frame(vec2(200.0, 200.0), 1.0, t, ev);
         f(ctx);
         ctx.end_frame();
+    }
+
+    #[test]
+    fn plain_quality_paints_glass_as_fills() {
+        use crate::Quality::*;
+        let mut c = Context::new();
+        // Glass elements and shapes drawn by one frame of one glass panel.
+        let run = |c: &mut Context, quality, drawn| {
+            c.quality = quality;
+            c.quality_drawn = drawn;
+            frame(c, &[], |c| {
+                let layer = c.layer(Id::new("l"), Order::Content);
+                let mut ui = crate::ui::Ui::new(c, layer, Id::new("u"), rect(0., 0., 200., 200.));
+                let g = Glass::new(rect(20., 20., 120., 60.), 16., crate::material::Material::blur(12.));
+                ui.painter().glass(&g);
+            });
+            (c.paint.data.glasses.len(), c.paint.data.shapes.len())
+        };
+        assert_eq!(run(&mut c, Reduced, None).0, 1);
+        let (glass, shapes) = run(&mut c, Plain, None);
+        assert_eq!(glass, 0);
+        assert!(shapes > 0, "plain glass is still seen");
+        // An automatic quality follows the step the renderer is at.
+        assert_eq!(run(&mut c, AutoReduced, None).0, 1);
+        assert_eq!(run(&mut c, AutoReduced, Some(Low)).0, 1);
+        assert_eq!(run(&mut c, AutoReduced, Some(Plain)).0, 0);
+        assert_eq!(run(&mut c, Reduced, Some(Plain)).0, 1, "a fixed quality is kept");
+        assert!(!c.quality_in_effect().at_most_low());
+        c.quality_drawn = Some(Low);
+        c.quality = AutoLow;
+        assert!(c.quality_in_effect().at_most_low());
     }
 
     #[test]

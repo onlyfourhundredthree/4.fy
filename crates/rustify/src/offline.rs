@@ -36,7 +36,16 @@ pub struct ActiveExport {
     pub cancel: Arc<AtomicBool>,
 }
 
+/// Where downloaded songs go on Android, which other apps see: they are saved to the phone there,
+/// see `crate::android::save_song`.
+pub const PHONE_FOLDER: &str = "Music/Fourify";
+
 pub fn default_download_dir() -> PathBuf {
+    // Apps write only to their own folders on Android. A song waits in this one until Android has
+    // put it in `PHONE_FOLDER`.
+    if cfg!(target_os = "android") {
+        return user_data::data_dir().join("export");
+    }
     #[cfg(windows)]
     if let Some(dir) = crate::setup::downloads_dir() {
         return dir;
@@ -78,12 +87,19 @@ impl Desk {
             .download_dir
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && !cfg!(target_os = "android"))
             .map(PathBuf::from)
             .unwrap_or_else(default_download_dir)
     }
 
     pub fn pick_download_folder(&mut self, ctx: &mut Context, pending: Option<ExportPick>) {
+        // Android has one folder for them, `PHONE_FOLDER`.
+        if cfg!(target_os = "android") {
+            if let Some(pick) = pending {
+                self.start_export(ctx, pick.tracks, pick.source, None)
+            }
+            return;
+        }
         if !self.can_pick(ctx) {
             return;
         }

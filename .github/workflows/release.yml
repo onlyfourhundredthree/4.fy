@@ -1,8 +1,10 @@
 name: Release
 
-# Builds Fourify for Windows and publishes it as a GitHub release: only Setup
-# (Fourify-<version>-windows-x86_64-Setup.exe) and SHA256SUMS.txt. The in-app updater downloads the
-# same Setup, checks it against SHA256SUMS.txt, and takes the program out of it.
+# Builds Fourify for Windows and Android and publishes it as a GitHub release: Setup
+# (Fourify-<version>-windows-x86_64-Setup.exe), the APK (Fourify-<version>-android-arm64.apk) and
+# SHA256SUMS.txt. The in-app updater downloads the same Setup, checks it against SHA256SUMS.txt,
+# and takes the program out of it. The APK is added to the release after Windows, see the
+# android job for its key.
 #
 # It runs after the Test workflow passed on a push to main. When something that goes into the
 # app changed since the last release, it publishes the next patch version on its own: 0.2.0,
@@ -91,25 +93,7 @@ jobs:
       - name: Set the version
         if: env.VERSION != env.BASE
         shell: pwsh
-        run: |
-          function Get-Crates($version) {
-            (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
-              Where-Object version -eq $version | ForEach-Object name
-          }
-          $old = [regex]::Escape($env:BASE)
-          $before = @(Get-Crates $env:BASE)
-          $toml = [IO.File]::ReadAllText("$PWD/Cargo.toml")
-          $toml = ([regex]"(?m)^version = `"$old`"").Replace($toml, "version = `"$env:VERSION`"", 1)
-          [IO.File]::WriteAllText("$PWD/Cargo.toml", $toml)
-          # The crates that take the workspace version have it in Cargo.lock too.
-          $crates = @(Get-Crates $env:VERSION | Where-Object { $_ -in $before })
-          if ($crates.Count -eq 0) { Write-Error "No crate takes the version from Cargo.toml"; exit 1 }
-          $lock = [IO.File]::ReadAllText("$PWD/Cargo.lock")
-          foreach ($crate in $crates) {
-            $lock = $lock -replace "(name = `"$([regex]::Escape($crate))`"\r?\nversion = )`"$old`"", "`${1}`"$env:VERSION`""
-          }
-          [IO.File]::WriteAllText("$PWD/Cargo.lock", $lock)
-          "Version $env:VERSION for: $($crates -join ', ')"
+        run: ./scripts/set-version.ps1
 
       - name: Build
         # The key of Fourify's Last.fm application, from the secrets of the repository. Without
@@ -172,3 +156,152 @@ jobs:
             gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:SHA --title $title --notes-file $notes --latest
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  # The APK for Android phones (arm64, Android 10 or newer), as .github/workflows/android.yml
+  # builds its test APKs, but signed with the key of Fourify. That is in two secrets of the
+  # repository (Settings > Secrets and variables > Actions):
+  #
+  #   ANDROID_KEYSTORE           the keystore, in base64
+  #   ANDROID_KEYSTORE_PASSWORD  its password
+  #
+  # The keystore is made once, with the keytool of a JDK, and its key is named fourify:
+  #
+  #   keytool -genkeypair -keystore fourify-release.jks -alias fourify -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Fourify"
+  #
+  # and this puts it on the clipboard in base64, for the first secret (PowerShell):
+  #
+  #   [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\fourify-release.jks")) | Set-Clipboard
+  #
+  # Keep the keystore and its password apart from the repository, and a copy of both: a phone
+  # updates only to an APK with the same key, and with a new one the app has to be removed first,
+  # with its data. The name in it, CN=Fourify, is in every APK for anyone to read.
+  android:
+    name: Build the APK of ${{ needs.check.outputs.version }}
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      BASE: ${{ needs.check.outputs.base }}
+      VERSION: ${{ needs.check.outputs.version }}
+      TARGET: aarch64-linux-android
+      # The oldest Android it runs on: 10.
+      API: 29
+    steps:
+      - name: Check the key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE" ] || [ -z "$PASSWORD" ]; then
+            echo "::error::No APK without the key of Fourify: add ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD to the secrets of the repository, as the android job of release.yml says."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+
+      - name: Set the version
+        if: env.VERSION != env.BASE
+        shell: pwsh
+        run: ./scripts/set-version.ps1
+
+      - name: Use the NDK
+        run: |
+          ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          if [ ! -x "$bin/aarch64-linux-android$API-clang" ]; then
+            echo "::error::No clang for Android $API in $bin"
+            exit 1
+          fi
+          echo "NDK: $ndk"
+          {
+            echo "ANDROID_NDK_HOME=$ndk"
+            echo "ANDROID_NDK_ROOT=$ndk"
+            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android$API-clang"
+            echo "CXX_aarch64_linux_android=$bin/aarch64-linux-android$API-clang++"
+            echo "AR_aarch64_linux_android=$bin/llvm-ar"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android$API-clang"
+            # Pages of 16 KB, which newer phones have.
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
+          } >> "$GITHUB_ENV"
+
+      - name: Build the app
+        env:
+          FOURIFY_LASTFM_KEY: ${{ secrets.LASTFM_API_KEY }}
+          FOURIFY_LASTFM_SECRET: ${{ secrets.LASTFM_SHARED_SECRET }}
+        run: |
+          cargo rustc --locked --release -p rustify --lib --crate-type cdylib --target "$TARGET"
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp "target/$TARGET/release/librustify.so" android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Build the APK
+        working-directory: android
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          FOURIFY_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          # Android updates an app only to a bigger versionCode: 0.2.5 is 200005, 1.0.0 is 10000000.
+          IFS=. read -r major minor patch <<< "$VERSION"
+          if [ "$minor" -ge 100 ] || [ "$patch" -ge 100000 ]; then
+            echo "::error::$VERSION does not fit in the versionCode of the APK"
+            exit 1
+          fi
+          code=$((major * 10000000 + minor * 100000 + patch))
+          export FOURIFY_KEYSTORE="$RUNNER_TEMP/fourify.keystore"
+          trap 'rm -f "$FOURIFY_KEYSTORE"' EXIT
+          printf '%s' "$KEYSTORE" | tr -d ' \r\n' | base64 --decode > "$FOURIFY_KEYSTORE"
+          gradle --no-daemon assembleRelease "-PfourifyVersionCode=$code" "-PfourifyVersionName=$VERSION"
+          apk=app/build/outputs/apk/release/app-release.apk
+          # The key it is signed with, the same in every release.
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$tools/apksigner" verify --min-sdk-version "$API" --print-certs "$apk"
+          mkdir -p ../dist
+          cp "$apk" "../dist/Fourify-$VERSION-android-arm64.apk"
+          ls -l ../dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist/*.apk
+          retention-days: 1
+          if-no-files-found: error
+
+  # Only once the release is there: Windows is never held up by Android.
+  android-publish:
+    name: Add the APK to ${{ needs.check.outputs.version }}
+    needs: [check, release, android]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: dist
+      - name: Publish the APK
+        working-directory: dist
+        run: |
+          tag="v$VERSION"
+          apk="Fourify-$VERSION-android-arm64.apk"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --clobber
+          # The sum of Setup stays, and one of the APK from an earlier run goes.
+          awk -v apk="$apk" '{ sub(/\r$/, "") } $2 != apk && $2 != "*" apk' SHA256SUMS.txt > sums.txt
+          sha256sum "$apk" >> sums.txt
+          mv sums.txt SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$tag" "$apk" SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"

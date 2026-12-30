@@ -24,7 +24,8 @@ symphonia-codec-vorbis = { path = "vendor/symphonia-codec-vorbis" }
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", features = ["json", "socks"] }
+# The TLS of the system, but on Android, which has no OpenSSL to link: see `rustify-core`.
+reqwest = { version = "0.12", default-features = false, features = ["json", "socks", "charset", "http2", "system-proxy"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
 
 # Releases are built on GitHub, where a longer link costs nothing. The whole program is optimized

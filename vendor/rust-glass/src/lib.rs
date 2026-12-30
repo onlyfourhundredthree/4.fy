@@ -36,6 +36,8 @@
 #![warn(missing_docs)]
 
 pub mod accessibility;
+#[cfg(target_os = "android")]
+pub mod android;
 pub mod animation;
 pub mod app;
 mod clipboard;

@@ -103,6 +103,21 @@ impl ApiClient {
         }
     }
 
+    /// The access token of now, refreshed when it is about to end: for a service of Fourify that
+    /// asks Spotify who the listener is.
+    pub async fn access_token(&self) -> Result<String, SpotifyError> {
+        self.bearer().await
+    }
+
+    /// Gives the session of this client the tokens of a new sign-in of the same account. See
+    /// [`AuthSession::adopt`].
+    pub async fn adopt(&self, stored: &crate::login::StoredSession) -> bool {
+        match &self.session {
+            Some(session) => session.adopt(stored).await,
+            None => false,
+        }
+    }
+
     pub async fn get_json(&self, url: &str) -> Result<Value, SpotifyError> {
         let resp = self
             .send_auth(|token| {

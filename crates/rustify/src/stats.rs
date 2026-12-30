@@ -4,7 +4,7 @@
 //!
 //! A song counts once it was heard for 30 seconds, or for half of a shorter one, as Spotify counts
 //! it. Each play is a line in the file of its month in `stats/`. Nothing of it leaves this
-//! computer.
+//! computer but encrypted, for the other devices of the account (see [`crate::sync`]).
 use super::*;
 use rust_glass::context::Sense;
 use serde::{Deserialize, Serialize};
@@ -60,6 +60,10 @@ pub struct Play {
     /// told of it later. None for this computer.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub device: String,
+    /// The device of the stats sync this play came from, by its id there (see [`crate::sync`]).
+    /// None for what was heard here, or told of here by Connect or Spotify.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub via: String,
     /// How long the song is, in milliseconds, for Last.fm. Not kept.
     #[serde(skip)]
     pub length: u64,
@@ -90,12 +94,18 @@ pub(crate) fn same_play(a: &Play, b: &Play) -> bool {
     // Their clocks may be a little apart, but less than half of the song.
     let near = (a.ms.min(b.ms) as i64 / 2).min(60_000);
     let overlap = a1.min(b1) - a0.max(b0);
-    same_song(a, b) && ((a0 - b0).abs() <= near || (a1 - b1).abs() <= near || overlap * 2 >= a.ms.min(b.ms) as i64)
+    // The time first, which most plays are told apart by without a word of their names.
+    ((a0 - b0).abs() <= near || (a1 - b1).abs() <= near || overlap * 2 >= a.ms.min(b.ms) as i64) && same_song(a, b)
 }
 /// Whether two plays are of the same song, which may have two addresses on Spotify.
 fn same_song(a: &Play, b: &Play) -> bool {
     let first = |p: &Play| p.artists.first().map(|a| a.name.to_lowercase());
     a.uri == b.uri || !a.title.is_empty() && a.title.to_lowercase() == b.title.to_lowercase() && first(a) == first(b)
+}
+/// [`same_play`] for a play of another device of the sync: when one of the two is what Spotify
+/// told of later, whose time is only about right, as [`heard_then`] tells.
+pub(crate) fn same_synced(a: &Play, b: &Play) -> bool {
+    same_play(a, b) || a.device == "Spotify" && heard_then(a, b) || b.device == "Spotify" && heard_then(b, a)
 }
 
 /// What Spotify tells of the songs heard last on any device of the listener.
@@ -104,6 +114,26 @@ pub const RECENT: &str = "https://api.spotify.com/v1/me/player/recently-played?l
 static RECENT_DENIED: AtomicBool = AtomicBool::new(false);
 pub fn set_recent_denied(denied: bool) {
     RECENT_DENIED.store(denied, Ordering::Relaxed)
+}
+
+/// Where the ask of Spotify to allow them is, without signing out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Grant {
+    #[default]
+    Idle,
+    Asking,
+    Waiting { code: String, url: String, end: Instant },
+    Failed(&'static str),
+    Done,
+}
+/// The newest ask. Replies of those before it are late.
+pub static GRANT: AtomicU64 = AtomicU64::new(0);
+/// Ends the ask that it holds when it is dropped, with the page or the account.
+pub struct Asking(pub tokio::task::AbortHandle);
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.abort()
+    }
 }
 
 /// `ms` since 1970 of a time the way Spotify writes it, as `2026-12-29T10:15:30.123Z`.
@@ -142,7 +172,7 @@ fn recent_plays(v: &serde_json::Value, after: u64, tz: i32) -> Vec<Play> {
         let images = t["album"]["images"].as_array().into_iter().flatten();
         let sources = images.map(|i| ImageSource { url: text(&i["url"]), width: i["width"].as_u64().map(|w| w as u32), height: i["height"].as_u64().map(|h| h as u32) });
         let art = web_cover(&ImageSet { sources: sources.filter(|s| !s.url.is_empty()).collect() });
-        out.push(Play { at, ms: end - at, tz, uri, title: text(&t["name"]), artists, album, art, device: "Spotify".into(), length });
+        out.push(Play { at, ms: end - at, tz, uri, title: text(&t["name"]), artists, album, art, device: "Spotify".into(), via: String::new(), length });
     }
     out
 }
@@ -152,7 +182,7 @@ fn recent_plays(v: &serde_json::Value, after: u64, tz: i32) -> Vec<Play> {
 fn heard_then(told: &Play, kept: &Play) -> bool {
     let (len, end) = (told.length.max(told.ms) as i64, (told.at + told.ms) as i64);
     let (k0, k1) = (kept.at as i64, (kept.at + kept.ms) as i64);
-    same_song(told, kept) && k0 < end + len + 60_000 && k1 > end - 2 * len - 60_000
+    k0 < end + len + 60_000 && k1 > end - 2 * len - 60_000 && same_song(told, kept)
 }
 
 /// Keeps the songs Spotify tells were heard last that are not kept yet: those of the other
@@ -349,6 +379,7 @@ impl Tracker {
                     album: t.album.clone(),
                     art: web_cover(&t.art),
                     device: self.device.clone(),
+                    via: String::new(),
                     length: 0,
                 },
                 generation: s.playback_generation,
@@ -522,7 +553,8 @@ pub fn watch(player: Player, connect: Option<tokio::sync::watch::Receiver<connec
             };
             if let Some(p) = ended {
                 crate::lastfm::played(&p);
-                history::record(&dir, &p)
+                history::record(&dir, &p);
+                crate::sync::soon()
             }
             aside.update(&dir, going.as_ref(), now);
             crate::lastfm::heard(&s);
@@ -535,7 +567,8 @@ pub fn watch(player: Player, connect: Option<tokio::sync::watch::Receiver<connec
                     t.observe(&s, now, wall, utc_offset)
                 };
                 if let Some(p) = ended {
-                    history::record(&dir, &p)
+                    history::record(&dir, &p);
+                    crate::sync::soon()
                 }
             }
         }
@@ -885,6 +918,9 @@ pub struct Board {
     asked: Option<(Key, mpsc::Receiver<Summary>)>,
     /// The calendar, and what the listener had of artists, from all that was heard.
     pub index: history::Cache,
+    /// Asking Spotify to tell of the plays of the other devices.
+    pub grant: Grant,
+    pub asking: Option<Asking>,
 }
 impl Board {
     /// The summary of the choice, and whether a newer one is on its way. The old one stays on
@@ -1070,12 +1106,63 @@ impl Desk {
             self.stats_top(ui, "albums", tr("Top albums"), &s.top_albums);
         }
         ui.space(30.);
-        para(ui, tr("Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. These stats stay on this computer."));
-        if RECENT_DENIED.load(Ordering::Relaxed) {
+        para(
+            ui,
+            if crate::sync::on() {
+                tr("Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. Your devices on this account share these stats, encrypted.")
+            } else {
+                tr("Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. These stats stay on this computer.")
+            },
+        );
+        if RECENT_DENIED.load(Ordering::Relaxed) || self.v.stats.grant != Grant::Idle {
             ui.space(10.);
-            para(ui, tr("To count what your other devices play while Fourify is closed, sign out and sign in again."))
+            para(ui, tr("To count what your other devices play while Fourify is closed, Spotify has to allow it once."));
+            ui.space(10.);
+            self.stats_grant(ui)
         }
         ui.space(12.)
+    }
+    /// The ask of Spotify to allow the plays of other devices, without signing out.
+    fn stats_grant(&mut self, ui: &mut Ui) {
+        let cancel = |board: &mut Board| {
+            GRANT.fetch_add(1, Ordering::Relaxed);
+            board.asking = None;
+            board.grant = Grant::Idle
+        };
+        match self.v.stats.grant.clone() {
+            Grant::Asking => {
+                para(ui, tr("Asking Spotify for a code…"));
+                ui.space(8.);
+                if action(ui, tr("Cancel"), Icon::Close, false) {
+                    cancel(&mut self.v.stats)
+                }
+            }
+            Grant::Waiting { code, url, end } => {
+                let secs = end.saturating_duration_since(Instant::now()).as_secs();
+                let time = format!("{}:{:02}", secs / 60, secs % 60);
+                para(ui, &tf("Approve on the Spotify page that opened. Code: {code}  ·  {time}", &[("code", &code), ("time", &time)]));
+                ui.space(8.);
+                ui.horizontal(|ui| {
+                    if action(ui, tr("Open in browser"), Icon::Link, true) && url.starts_with("https://") {
+                        ui.ctx.host_commands.push(rust_glass::context::HostCommand::OpenUrl(url.clone()))
+                    }
+                    if action(ui, tr("Cancel"), Icon::Close, false) {
+                        cancel(&mut self.v.stats)
+                    }
+                });
+                ui.ctx.request_repaint_after(Duration::from_millis(500))
+            }
+            grant => {
+                if let Grant::Failed(why) = grant {
+                    para(ui, why);
+                    ui.space(8.);
+                }
+                if action(ui, tr("Allow on Spotify"), Icon::Check, true) {
+                    self.v.stats.grant = Grant::Asking;
+                    self.v.stats.asking = Some(self.jobs.grant())
+                }
+            }
+        }
     }
     /// The span on show, the way to those before it and back, and to share `shown` of it.
     fn stats_period(&mut self, ui: &mut Ui, shown: Option<&Summary>) {

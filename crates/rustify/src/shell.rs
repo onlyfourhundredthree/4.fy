@@ -26,8 +26,8 @@ fn shelf_at(w: f32, room: f32) -> Option<f32> {
 }
 
 impl Desk {
-    /// Closes the topmost thing, one per press.
-    fn escape(&mut self, ctx: &mut Context) {
+    /// Closes the topmost thing, one per press. Returns whether there was one.
+    fn escape(&mut self, ctx: &mut Context) -> bool {
         if self.updater.visible() {
             let now = ctx.time;
             self.updater.dismiss(now);
@@ -59,7 +59,8 @@ impl Desk {
             self.search_library(ctx, false)
         } else if !self.v.searching && !self.v.editing && self.picking_lyrics(ctx.frame) {
             self.v.lyric_pick = None
-        } else if self.v.searching || !self.v.query.is_empty() && !self.v.expanded {
+        } else if self.v.searching || !self.v.query.is_empty() && !self.v.expanded && (matches!(self.route, Route::Search(_)) || !phone::is_phone(ctx.screen)) {
+            // A phone shows the field only on the search, which keeps it for its tab.
             self.leave_search(ctx)
         } else if self.v.editing {
             ctx.set_focus(None)
@@ -73,9 +74,13 @@ impl Desk {
             self.v.expanded = false
         } else if self.v.library_search {
             self.search_library(ctx, false)
+        } else {
+            self.v.editing = false;
+            return false;
         }
         // Escape never leaves the song quiz: a press meant for something else lost the game.
-        self.v.editing = false
+        self.v.editing = false;
+        true
     }
     /// Clears the search, and leaves its results for the page it began on.
     fn leave_search(&mut self, ctx: &mut Context) {
@@ -87,7 +92,8 @@ impl Desk {
             self.history_back()
         }
     }
-    fn keys(&mut self, ctx: &mut Context) {
+    /// `back` says that the Escape of this frame is the Back of a phone.
+    fn keys(&mut self, ctx: &mut Context, back: bool) {
         if !ctx.input.keys.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
@@ -104,7 +110,11 @@ impl Desk {
             return;
         }
         if ctx.input.take_key(Key::Escape) {
-            self.escape(ctx);
+            // With nothing left to close it goes back, but never from under a dialog of its own.
+            if !self.escape(ctx) && back && self.v.cleanup.is_none() {
+                ctx.close_popups();
+                self.history_back()
+            }
             return;
         }
         if self.updater.visible()
@@ -147,6 +157,11 @@ impl Desk {
     /// Starts a frame: shortcuts and the release notes. Returns whether the notes are up.
     fn begin(&mut self, ctx: &mut Context) -> bool {
         self.v.right_targets.clear();
+        // On a phone Back first closes what is open, the way Escape does, in menus and dialogs too.
+        let back = phone::is_phone(ctx.screen) && ctx.input.take_back();
+        if back {
+            ctx.input.keys.push((Key::Escape, Default::default()))
+        }
         let show_news = self.news.as_ref().is_some_and(|news| {
             news.visible()
                 || (matches!(self.route, Route::Home(_))
@@ -163,7 +178,7 @@ impl Desk {
         } else if let Some(action) = self.v.recording {
             self.record_shortcut(ctx, action)
         } else if self.v.menu.is_none() || self.menu_leaves() {
-            self.keys(ctx);
+            self.keys(ctx, back);
         }
         self.v.editing = false;
         show_news
@@ -232,10 +247,16 @@ impl Desk {
         self.lab_keys(ctx);
         let show_news = self.begin(ctx);
         self.apply_look(ctx);
+        let phone = phone::begin(ctx.screen);
+        // On a phone the search and the profile are in the line on top, so toasts come below it.
+        ctx.toast_top = if phone { phone::TOAST_TOP } else { Context::TOAST_TOP };
         if css::spotify() {
             let all = ctx.screen;
             ctx.background().fill(all, 0., css::active().bg_top.unwrap_or(Color::BLACK));
-            self.spotify_layout(ctx)
+            if phone { self.phone_layout(ctx) } else { self.spotify_layout(ctx) }
+        } else if phone {
+            self.backdrop(ctx, g);
+            self.phone_layout(ctx)
         } else {
             self.backdrop(ctx, g);
             self.layout(ctx)

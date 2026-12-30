@@ -3433,3 +3433,99 @@ async fn mix_editor_visuals() {
     w.desk().extra.mix_effects = false;
     w.desk().extra.mixes.remove("spotify:playlist:m_road");
 }
+/// A phone in both versions: the tabs, the song above them, and the big player and the panels
+/// over the whole screen. Back closes those before it leaves a page.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn phone() {
+    let mut w = Walk::scaled((824, 1784), 2.).await;
+    // The fonts of the app: the heavy titles of the Spotify version are not in every system font.
+    crate::add_fonts(&mut w.host.ctx);
+    // A release newer than this build would lie over everything.
+    w.desk().updater = Default::default();
+    play_sound(&mut w, "water").await;
+    for (skin, tag) in [(Skin::Glass, "glass"), (Skin::Spotify, "sp")] {
+        w.app.0.set_skin(&mut w.host.ctx, skin);
+        let library = if skin == Skin::Spotify { "Your Library" } else { "Library" };
+        for (name, route) in [
+            ("01-home", Route::home()),
+            ("02-playlist", list("m_road")),
+            ("03-album", Route::item("spotify:album:water")),
+            ("04-artist", Route::item("spotify:artist:juno")),
+            ("05-library", Route::library()),
+            ("06-search", Route::Search("ода".into())),
+            ("07-browse", Route::Search(String::new())),
+            ("08-stats", Route::Stats),
+            ("09-settings", Route::Settings),
+        ] {
+            w.go(route).await;
+            w.save(&format!("phone-{tag}-{name}"));
+            // What is above and below the page is all on the screen, and every button has a name.
+            let s = w.host.ctx.screen;
+            for label in ["Home", "Search", library, "Expand player", "Profile and settings"] {
+                let n = w.node(label).unwrap_or_else(|| panic!("{tag} {name}: no {label:?}"));
+                assert!(n.rect.left() >= s.left() - 0.5 && n.rect.right() <= s.right() + 0.5, "{tag} {name}: {n:?}");
+            }
+            let nameless: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.role == Role::Button && n.label.is_empty()).map(|n| n.rect).collect();
+            assert!(nameless.is_empty(), "{tag} {name}: {nameless:?}");
+        }
+        // The tabs lead to their pages, and Back comes back from them.
+        w.go(Route::home()).await;
+        w.click(library);
+        w.wait().await;
+        assert_eq!(w.desk().route, Route::library(), "{tag}");
+        w.click("Search");
+        w.wait().await;
+        assert!(matches!(w.desk().route, Route::Search(_)), "{tag}");
+        w.save(&format!("phone-{tag}-10-search-tab"));
+        // The first press closes the recent searches below the field.
+        w.events(&[E::Back]);
+        w.wait().await;
+        assert!(!w.desk().v.search_history_open && matches!(w.desk().route, Route::Search(_)), "{tag}");
+        w.events(&[E::Back]);
+        w.wait().await;
+        assert_eq!(w.desk().route, Route::library(), "{tag}");
+        // The song opens the big player, and Back closes what lies over it one at a time.
+        w.click("Expand player");
+        w.wait().await;
+        assert!(w.desk().v.expanded, "{tag}");
+        assert!(w.node("Home").is_none(), "{tag}: the tabs are under the player");
+        w.save(&format!("phone-{tag}-11-player"));
+        w.click("Queue");
+        w.wait().await;
+        assert_eq!(w.desk().v.pane, Pane::Queue, "{tag}");
+        w.save(&format!("phone-{tag}-12-queue"));
+        w.events(&[E::Back]);
+        w.wait().await;
+        assert!(w.desk().v.pane == Pane::None && w.desk().v.expanded, "{tag}");
+        w.click("Lyrics");
+        w.wait().await;
+        w.save(&format!("phone-{tag}-13-player-lyrics"));
+        w.desk().show_mode(0);
+        w.events(&[E::Back]);
+        w.wait().await;
+        assert!(!w.desk().v.expanded, "{tag}");
+        assert_eq!(w.desk().route, Route::library(), "{tag}: Back closed the player and stayed");
+        w.desk().v.pane = Pane::Lyrics;
+        w.wait().await;
+        w.save(&format!("phone-{tag}-14-lyrics"));
+        w.desk().v.pane = Pane::Connect;
+        w.wait().await;
+        w.save(&format!("phone-{tag}-15-devices"));
+        w.events(&[E::Back]);
+        w.wait().await;
+        assert_eq!(w.desk().v.pane, Pane::None, "{tag}");
+        // A long press on the song opens its menu, which Back closes.
+        let song = w.find("Expand player").expect("the song");
+        w.right_press(song);
+        // A finger leaves no pointer over the menu, which would open what it rests on.
+        w.at(vec2(200., 1.));
+        w.wait().await;
+        assert!(w.desk().v.menu.is_some(), "{tag}");
+        w.save(&format!("phone-{tag}-16-song-menu"));
+        w.events(&[E::Back]);
+        w.wait().await;
+        assert!(w.desk().v.menu.is_none(), "{tag}");
+        assert_eq!(w.desk().route, Route::library(), "{tag}");
+    }
+}

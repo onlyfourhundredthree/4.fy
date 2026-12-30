@@ -326,7 +326,7 @@ impl App for Setup {
         ctx.theme.scroll_bars = false;
         ctx.theme.control_height = 40.;
         ctx.theme.accent = Color::hex(0x518fff);
-        ctx.quality = Quality::Reduced;
+        ctx.quality = Quality::AutoReduced;
         self.glow = Some(glow(ctx));
         if !self.remove {
             self.drives.setup(ctx);

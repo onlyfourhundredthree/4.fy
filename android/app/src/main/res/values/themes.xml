@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <color name="fourify_background">#121212</color>
+    <color name="fourify_red">#E0092C</color>
+
+    <style name="Theme.Fourify" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/fourify_background</item>
+        <item name="android:statusBarColor">@color/fourify_background</item>
+        <item name="android:navigationBarColor">@color/fourify_background</item>
+        <!-- The window stays between the status bar and the navigation bar, so nothing of
+             Fourify is drawn under them. Until it keeps clear of them itself. -->
+        <item name="android:windowOptOutEdgeToEdgeEnforcement" tools:targetApi="35">true</item>
+    </style>
+</resources>

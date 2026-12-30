@@ -1,0 +1,102 @@
+name: Android
+
+# Builds a test APK of Fourify for Android phones (arm64, Android 10 or newer) and keeps it as an
+# artifact of the run for 14 days: Actions > the run > Artifacts. The Release workflow builds the
+# APKs that are released, signed with the key of Fourify.
+#
+# Cargo builds the app as librustify.so with the NDK of the runner, and Gradle puts it into an
+# APK with the Java shell in android/. Every test APK is signed with the same debug key, kept in
+# the cache of the repository, so a new one installs over the last. If the cache loses it (a week
+# without a run), the next APK has a new key and Android asks to remove the old app first. The
+# same goes between a test APK and a released one, whose keys differ.
+
+on:
+  push:
+    branches: [android]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: Test APK
+    runs-on: ubuntu-24.04
+    env:
+      TARGET: aarch64-linux-android
+      # The oldest Android it runs on: 10.
+      API: 29
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+
+      - name: Use the NDK
+        run: |
+          ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          if [ ! -x "$bin/aarch64-linux-android$API-clang" ]; then
+            echo "::error::No clang for Android $API in $bin"
+            exit 1
+          fi
+          echo "NDK: $ndk"
+          {
+            echo "ANDROID_NDK_HOME=$ndk"
+            echo "ANDROID_NDK_ROOT=$ndk"
+            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android$API-clang"
+            echo "CXX_aarch64_linux_android=$bin/aarch64-linux-android$API-clang++"
+            echo "AR_aarch64_linux_android=$bin/llvm-ar"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android$API-clang"
+            # Pages of 16 KB, which newer phones have.
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
+          } >> "$GITHUB_ENV"
+
+      - name: Build the app
+        # The key of Fourify's Last.fm application, as in the Release workflow.
+        env:
+          FOURIFY_LASTFM_KEY: ${{ secrets.LASTFM_API_KEY }}
+          FOURIFY_LASTFM_SECRET: ${{ secrets.LASTFM_SHARED_SECRET }}
+        run: |
+          cargo rustc --locked --release -p rustify --lib --crate-type cdylib --target "$TARGET"
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp "target/$TARGET/release/librustify.so" android/app/src/main/jniLibs/arm64-v8a/
+          ls -l android/app/src/main/jniLibs/arm64-v8a
+
+      - name: Keep the debug key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore
+
+      - name: Build the APK
+        working-directory: android
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' ../Cargo.toml | head -n 1 | tr -d '\r')
+          name="$version-test.$GITHUB_RUN_NUMBER"
+          gradle --no-daemon assembleDebug \
+            "-PfourifyVersionCode=$GITHUB_RUN_NUMBER" "-PfourifyVersionName=$name"
+          mkdir -p ../dist
+          cp app/build/outputs/apk/debug/app-debug.apk "../dist/Fourify-$name-android-arm64.apk"
+          echo "APK=Fourify-$name-android-arm64" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APK }}
+          path: dist/*.apk
+          retention-days: 14
+          if-no-files-found: error

@@ -96,12 +96,14 @@ fn counter(ui: &mut Ui, n: &mut i32) {
 
 The fields of `Options` are `title`, `size` and `min_size` in points, `vsync`, `low_power`, which prefers the integrated GPU on machines with two (off on Windows, where the system chooses), `visible` (false starts the app hidden), `icon` for the window and task bar, and `title_bar_follows_theme` and `title_bar_colors` for the title bar on Windows.
 
-`FrameInfo` holds timings of recent frames (`ui_ms`, `encode_ms`, `gpu`, `interval_ms`) in case you want to show them. These are smoothed, so one slow frame barely moves them. `info.last` has the last frame as measured and `info.peak` the slowest values of the last two seconds, which is what to look at for a hitch. `gpu.gpu_ms` is `None` where the GPU cannot measure time. `gpu.redrawn_px` tells how much of the window the last frame drew again.
+`FrameInfo` holds timings of recent frames (`ui_ms`, `encode_ms`, `gpu`, `interval_ms`) in case you want to show them. These are smoothed, so one slow frame barely moves them. `info.last` has the last frame as measured and `info.peak` the slowest values of the last two seconds, which is what to look at for a hitch. `info.frames` counts the frames of those two seconds, and `last.runs` how often the UI code ran for the frame, more than once when guessed sizes changed. `gpu.gpu_ms` is `None` where the GPU cannot measure time, and `gpu.present_ms_last` is the part of the last measured frame that put the scene into the window. `gpu.redrawn_px` tells how much of the window the last frame drew again, and `info.drawn` how many pixels it was drawn with. `gpu.shaded_px` counts each of those pixels once for every shape over it, so it says how many layers the GPU fills; `masked_px`, `soft_px` and `image_px` are the part of it from shapes that work out a rounded mask in every pixel, soft shapes such as shadows, and images.
+
+A screen with many more pixels than its GPU fills in time, as on many phones, can be drawn with fewer: `App::render_scale` returns the part of the pixels in each direction, from 0.25 to 1. Everything keeps its size in points, `ctx.pixels_per_point` is that much smaller, and the frame is stretched over the window, a little softer. The software renderer draws them all.
 
 Set the environment variable `RUST_GLASS_TRACE` to a file name to have every frame written there, with its timings and the time from input to the frame on screen:
 
 ```text
-t=46.676 frame ui 0.21 encode 0.70 gpu 1.45 interval 16.6 ms, 3 passes, 486 kpx redrawn, 486 kpx captured, press to present 4.3 ms
+t=46.676 frame ui 0.21 encode 0.70 gpu 1.45 interval 16.6 ms, 1 runs, 3 passes, 486 kpx redrawn, 486 kpx captured, press to present 4.3 ms
 ```
 
 All lengths are in points. `ctx.screen` is the window, `ctx.pixels_per_point` the number of pixels per point.
@@ -680,9 +682,21 @@ fn start_download(ctx: &Context) {
 }
 ```
 
-Only the part of the window that changed is drawn again. Glass keeps the backdrop it captured as long as nothing under it changed, so a meter that moves next to glass redraws the meter and the glass that sees it, not the window. `RUST_GLASS_FULL_REDRAW=1` draws every frame in full, for comparison.
+Only the part of the window that changed is drawn again. Glass keeps the backdrop it captured as long as nothing under it changed, so a meter that moves next to glass redraws the meter and the glass that sees it, not the window. A frame in which nothing changed is not sent to the window at all: it keeps showing the last one. `RUST_GLASS_FULL_REDRAW=1` draws every frame in full, for comparison.
 
 Large blurred glass, such as a sidebar, a sheet or a page that blurs as it appears, draws its smooth inside at half resolution and scales it up. Only the edge, where the glass bends and catches the light, is drawn at full size. The picture stays the same within one step of 8 bit color. `RUST_GLASS_NO_HALF=1` turns it off.
+
+Phone GPUs fill pixels slowly, so the pixel work of shapes is kept small. Each shape is read from memory once a corner, not once a pixel. A shape that lies where its masks show it fully, as most rows of a scrolling list do, is drawn without them, and only shapes over a mask's round corner or fading edge work the mask out in every pixel. Wallpaper waves and video frames have a pipeline of their own, so the registers they need do not slow every other shape down. Fills, outlines, shadows and text with no mask, which is most of a window, have a small one too, which keeps more pixels in flight on a phone GPU; small ones after an icon or a cover stay with the full pipeline rather than switching for every glyph.
+
+No pixel is filled that cannot show:
+
+- A shape is drawn only inside its clip, and a row cut at the edge of a list fills only the part that shows. Images keep their place under the cut.
+- A shape that lies outside its masks, such as a row scrolled out of a list, is not drawn at all.
+- A shape hidden under an opaque fill drawn later in the same pass is left out. Only the straight middle of a rounded fill counts, and only fills of at least 64 by 64 pixels.
+
+The picture stays the same. At `Quality::Plain` an image smaller than its pixels takes one sample of the closest mipmap rather than four of a finer one.
+
+The background of the window, what `ctx.background()` and other layers of `Order::Background` paint, is kept in a texture of its own while it stays the same. From its second frame alike on, the renderer copies it into the scene, one plain copy of each pixel, instead of blending a gradient, a glow and a picture over each other in every frame that scrolls. A background that changes in every frame, while it fades say, is drawn as before. So is one that covers the window less than one and a half times, since the copy costs about as much as one layer. A background with glass, a mask, wallpaper waves or video is never kept. `RUST_GLASS_NO_KEEP=1` turns it off.
 
 On a GPU that cannot keep up, a window lowers the quality of its glass by itself, and raises it again once there is room. `ctx.quality` sets how far it may go:
 
@@ -703,12 +717,14 @@ fn status(ui: &mut Ui, info: &FrameInfo) {
 
 | Value | Meaning |
 | --- | --- |
-| `Auto` | The default for windows. Full quality, one step lower after three large frames over `Quality::AUTO_BUDGET_MS` (14 ms) of GPU time, and back up after 120 frames with plenty of room. Needs a GPU that can time frames. |
+| `Auto` | The default for windows. Full quality, one step lower after three large frames over `Quality::AUTO_BUDGET_MS` (14 ms) of GPU time, as far as `Plain`, and back up after 240 frames with plenty of room. Each time a step proves too slow, going back to it waits twice as long, and eight times as long when all three frames took over twice the budget. Needs a GPU that can time frames. |
+| `AutoReduced`, `AutoLow` | The same, starting at `Reduced` or `Low` and never above it. |
 | `Full` | Always full quality. `Headless` starts with it. |
 | `Reduced` | Glass casts no shadow, so it covers only its body. On integrated GPUs glass costs by the pixels it covers, so this saves the most: about 12 percent of a 4K frame on Intel UHD Graphics, and a fifth of opening a menu or a sheet. |
 | `Low` | Also no rainbow edges, no light spilled onto edges, and plain filtered blur. |
+| `Plain` | Glass is a tinted surface with a thin light edge, as with the software renderer: nothing is blurred or bent. For a phone GPU that needs a fifth of a second for one frame of real glass. |
 
-`info.gpu.quality` is the step a frame was drawn with.
+`info.gpu.quality` is the step a frame was drawn with, and `ctx.quality_in_effect()` the step glass is painted for. `Quality::at_most_low()` tells whether that is `Low` or below, for an app that also drops its own costly effects then.
 
 Widgets that select, such as the rows of `nav_list`, react when the button goes down (`Sense::Press`), not when it is released. When input changes state that was already drawn earlier in the same frame, for example the page next to a sidebar drawn before it, call `ctx.request_relayout()`: the frame runs again before it is shown. `nav_list` does that for you.
 
@@ -765,7 +781,7 @@ Input methods for Chinese, Japanese, Korean and other scripts work in every text
 
 ## Accessibility
 
-Screen readers see every built in widget with its role, name, value and state, and can operate it: press buttons, flip switches, move sliders, pick tabs and segments, and set the text of fields. The tree goes to the platform through [AccessKit](https://accesskit.dev). It is built only while a screen reader listens, so an app without one pays nothing.
+Screen readers see every built in widget with its role, name, value and state, and can operate it: press buttons, flip switches, move sliders, pick tabs and segments, and set the text of fields. The tree goes to the platform through [AccessKit](https://accesskit.dev). It is built only while a screen reader listens, so an app without one pays nothing. A frame that changed nothing in it, such as one that only fades a color, sends it no new tree.
 
 It has been checked with Windows UI Automation. VoiceOver on macOS and Orca on Linux have not been tried yet.
 

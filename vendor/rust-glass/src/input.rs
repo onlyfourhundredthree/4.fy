@@ -67,6 +67,9 @@ pub enum Event {
     Forward,
     /// The wheel or touchpad scrolled by this many points.
     Scroll(Vec2),
+    /// A finger moved the content under it by this many points, or the content glides on after
+    /// it was let go. It scrolls as the wheel does, but follows at once.
+    Swipe(Vec2),
     /// A key was pressed.
     Key(Key),
     /// The same key again, because it is held.
@@ -133,6 +136,8 @@ pub struct Input {
     pub press_origin: Vec2,
     /// Wheel movement this frame. Shift turns vertical movement sideways.
     pub scroll: Vec2,
+    /// The movement of this frame came from a finger, which the content follows without delay.
+    pub swiped: bool,
     /// Keys pressed this frame. Widgets remove the ones they handle with
     /// [`Input::take_key`].
     pub keys: Vec<(Key, Modifiers)>,
@@ -170,6 +175,7 @@ impl Input {
         self.forward = false;
         self.double_clicked = false;
         self.scroll = Vec2::ZERO;
+        self.swiped = false;
         self.keys.clear();
         self.repeat = false;
         self.text.clear();
@@ -210,6 +216,10 @@ impl Input {
                 Event::Back => self.back = true,
                 Event::Forward => self.forward = true,
                 Event::Scroll(d) => self.scroll += d,
+                Event::Swipe(d) => {
+                    self.scroll += d;
+                    self.swiped = true
+                }
                 Event::Key(k) => self.push_key(k, self.modifiers),
                 Event::Repeat(k) => {
                     self.repeat = true;
@@ -232,7 +242,7 @@ impl Input {
         }
         self.waiting = events;
         // Shift turns a mouse wheel sideways.
-        if self.modifiers.shift && self.scroll.x == 0.0 {
+        if self.modifiers.shift && !self.swiped && self.scroll.x == 0.0 {
             self.scroll = vec2(self.scroll.y, 0.0);
         }
     }
@@ -322,9 +332,58 @@ impl Input {
     }
 }
 
+/// What a soft keyboard did to the text of an editor of its own, from `old` to `new`, as the
+/// keys and text that do the same where the caret of a field is: Backspace for every grapheme
+/// from the first that changed, and then what comes there now, with Enter for a line break.
+///
+/// The editor is Android's, see `android::Typing`. It starts empty when a field gets the focus,
+/// and the keyboard writes at its end, so its end is where the caret of the field is.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn soft_edits(old: &str, new: &str, out: &mut Vec<Event>) {
+    use unicode_segmentation::UnicodeSegmentation;
+    let same = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    // A grapheme that changed goes whole: an accent or the skin of an emoji can come later.
+    let start = old.grapheme_indices(true).map(|(i, _)| i).chain([old.len()]).take_while(|&i| i <= same).last().unwrap_or(0);
+    out.extend(old[start..].graphemes(true).map(|_| Event::Key(Key::Backspace)));
+    for (n, line) in new[start..].split('\n').enumerate() {
+        if n > 0 {
+            out.push(Event::Key(Key::Enter));
+        }
+        if !line.is_empty() {
+            out.push(Event::Text(line.into()));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The events from `old` to `new`, and `want`, to compare: events have no `==`.
+    fn soft(old: &str, new: &str, want: &[Event]) -> (String, String) {
+        let mut out = Vec::new();
+        soft_edits(old, new, &mut out);
+        (format!("{out:?}"), format!("{want:?}"))
+    }
+
+    #[test]
+    fn a_soft_keyboard_types_at_the_end_of_its_text() {
+        let text = |t: &str| Event::Text(t.into());
+        let back = || Event::Key(Key::Backspace);
+        let same = |(a, b): (String, String)| assert_eq!(a, b);
+        same(soft("", "a", &[text("a")]));
+        same(soft("ab", "abc", &[text("c")]));
+        same(soft("abc", "ab", &[back()]));
+        same(soft("ab", "ab", &[]));
+        // A word that the keyboard corrects goes back to where it differs.
+        same(soft("teh ", "the ", &[back(), back(), back(), text("he ")]));
+        // The emoji is one grapheme of several characters, and a skin added to it is new text.
+        same(soft("ok 👩‍🚀", "ok ", &[back()]));
+        same(soft("👍", "👍🏽", &[text("🏽")]));
+        same(soft("ş", "şu", &[text("u")]));
+        same(soft("ab", "a\nb", &[back(), Event::Key(Key::Enter), text("b")]));
+        same(soft("", "\n", &[Event::Key(Key::Enter)]));
+    }
 
     #[test]
     fn click_within_one_frame_is_not_lost() {

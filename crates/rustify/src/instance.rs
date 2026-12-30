@@ -43,6 +43,33 @@ pub fn take_link() -> Option<String> {
     LINK.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
+/// Whether `link` is one of Spotify's: a `spotify:` link, a page of open.spotify.com, or a short
+/// link of the phone app. Its page opens here.
+pub fn is_spotify(link: &str) -> bool {
+    let link = link.trim();
+    link.starts_with("spotify:")
+        || link.starts_with("https://open.spotify.com/")
+        || rustify_core::short_link::is_short(link)
+}
+
+/// Whether `link` is for a Jam: a `fourify:` link, or an invite.
+pub fn is_jam(link: &str) -> bool {
+    let link = link.trim();
+    link.get(..8).is_some_and(|head| head.eq_ignore_ascii_case("fourify:")) || crate::jam::parse_invite(link).is_some()
+}
+
+/// The link in what an app shared with Fourify on Android. The Spotify app shares a link alone,
+/// a chat may put words, quotes or a dot around it. None when there is no link of Spotify or of a
+/// Jam in it.
+#[cfg(any(target_os = "android", test))]
+pub fn shared_link(text: &str) -> Option<String> {
+    let words = text.split_whitespace().map(|word| word.trim_matches(|c: char| "\"'()<>[]{}“”‘’«».,;!?".contains(c)));
+    // An invite is a link only to Fourify, and may also be shared as its code alone.
+    let link = words.clone().find(|w| is_spotify(w)).or_else(|| words.clone().find(|w| is_jam(w)));
+    let link = link.or_else(|| is_jam(text).then_some(text.trim()))?;
+    Some(link.chars().take(LINK_LEN).collect())
+}
+
 pub enum Start {
     First(Guard),
     Existing,
@@ -498,8 +525,53 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    use super::{link_arg, player_file};
+    use super::{is_jam, is_spotify, link_arg, player_file, shared_link};
     use std::path::Path;
+
+    #[test]
+    fn links_go_where_they_belong() {
+        for link in [
+            "spotify:track:4uLU6hMCjMI75M1A2tKUQC",
+            "spotify:",
+            "https://open.spotify.com/album/1A2GTWGtFfWp7KSQTwWOyo?si=abc",
+            "https://spotify.link/ZbDXcOK1oDb",
+            " spotify.link/ZbDXcOK1oDb ",
+        ] {
+            assert!(is_spotify(link) && !is_jam(link), "{link}");
+        }
+        let code = crate::jam::code(iroh::SecretKey::generate().public());
+        for link in [format!("fourify://jam/{code}/"), "FOURIFY://jam/x".into(), crate::jam::link(&code), code.clone()] {
+            assert!(is_jam(&link) && !is_spotify(&link), "{link}");
+        }
+        for link in ["", "hello", "https://example.com/track/1", "http://open.spotify.com.evil.example/track/1"] {
+            assert!(!is_spotify(link) && !is_jam(link), "{link}");
+        }
+    }
+
+    #[test]
+    fn a_shared_text_gives_its_link() {
+        let track = "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=1f2e";
+        assert_eq!(shared_link(track).as_deref(), Some(track), "what the Spotify app shares");
+        assert_eq!(shared_link(&format!("Bunu dinle: {track}")).as_deref(), Some(track));
+        assert_eq!(shared_link(&format!("Dinle ({track}).")).as_deref(), Some(track), "in a sentence");
+        assert_eq!(shared_link(&format!("“{track}”, harika!")).as_deref(), Some(track));
+        assert_eq!(
+            shared_link("Check this out https://spotify.link/ZbDXcOK1oDb\nnice").as_deref(),
+            Some("https://spotify.link/ZbDXcOK1oDb"),
+            "a short link"
+        );
+        assert_eq!(shared_link("spotify:album:1A2GTWGtFfWp7KSQTwWOyo").as_deref(), Some("spotify:album:1A2GTWGtFfWp7KSQTwWOyo"));
+        // A Spotify link wins over a word that only looks like an invite.
+        let code = crate::jam::code(iroh::SecretKey::generate().public());
+        assert_eq!(shared_link(&format!("{code} {track}")).as_deref(), Some(track));
+        let invite = crate::jam::link(&code);
+        assert_eq!(shared_link(&format!("Jam'e gel: {invite}")).as_deref(), Some(invite.as_str()));
+        assert_eq!(shared_link(&format!("{} {}", &code[..20], &code[20..])).as_deref(), Some(&*format!("{} {}", &code[..20], &code[20..])), "a code split over lines");
+        for text in ["", "   ", "merhaba nasılsın", "https://example.com/a", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"] {
+            assert_eq!(shared_link(text), None, "{text}");
+        }
+        assert_eq!(shared_link(&format!("{track}{}", "a".repeat(1000))).map(|l| l.chars().count()), Some(256));
+    }
 
     #[test]
     fn a_link_start_takes_nothing_else() {
