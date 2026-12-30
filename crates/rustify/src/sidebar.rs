@@ -85,7 +85,7 @@ fn sliding_text(ui: &mut Ui, key: &str, a: Rect, s: &str, size: f32) {
     ui.clip = clip
 }
 /// Where the menu button of a row is.
-fn row_menu(b: Rect) -> Rect {
+pub fn row_menu(b: Rect) -> Rect {
     Rect::from_center_size(vec2(b.right() - 22.8, b.center().y), Vec2::splat(30.))
 }
 /// Whether the last press on a row meant its menu button.
@@ -258,7 +258,7 @@ impl Desk {
             if self.audio.upcoming.is_empty() {
                 side_title(ui, tr("Nothing up next"), 52.);
                 let a = row(ui, 20.);
-                text(ui, sub(a, ROW_PAD, 0., a.width() - 2. * ROW_PAD, 20.), tr("Right-click a song to queue it"), SMALL, Weight::Regular, MUTED)
+                text(ui, sub(a, ROW_PAD, 0., a.width() - 2. * ROW_PAD, 20.), phone::queue_words(), SMALL, Weight::Regular, MUTED)
             }
             self.queue_groups(ui);
             ui.space(12.)
@@ -311,7 +311,8 @@ impl Desk {
             ui.space(12.)
         })
     }
-    /// Cover, title and artists of a song. The pointer brings its play and menu buttons.
+    /// Cover, title and artists of a song. The pointer brings its play and menu buttons. On a phone
+    /// the menu button is always there.
     pub fn side_row(&mut self, ui: &mut Ui, b: Rect, i: &RecentItem, explicit: bool, h: f32, on: bool) {
         ui.painter().fill(b, 3.6, Color::white(0.1 * h));
         let art = Rect::from_center_size(vec2(b.left() + ROW_PAD + COVER * 0.5, b.center().y), Vec2::splat(COVER));
@@ -319,11 +320,14 @@ impl Desk {
         if h > 0.01 {
             let glyph = if on && self.audio.is_playing() { Icon::Pause } else { Icon::Play };
             ui.painter().fill(art, 3.6, Color::black(0.5 * h));
-            ui.painter().icon(art.center(), 20., glyph, WHITE.fade(h));
-            ui.painter().icon(row_menu(b).center(), 20., Icon::Ellipsis, muted_color().fade(h))
+            ui.painter().icon(art.center(), 20., glyph, WHITE.fade(h))
+        }
+        let menu = phone::shown(h);
+        if menu > 0.01 {
+            ui.painter().icon(row_menu(b).center(), 20., Icon::Ellipsis, muted_color().fade(menu))
         }
         let x = ROW_PAD + 54.5;
-        let w = b.width() - x - lerp(8., 42., h);
+        let w = b.width() - x - lerp(8., 42., menu);
         text(ui, sub(b, x, 8.8, w, 20.), item_title(&i.uri, &i.title), TEXT, Weight::Medium, if on { accent_color() } else { WHITE });
         let e = if explicit { explicit_badge(ui, sub(b, x, 30.2, 17., 18.)) } else { 0. };
         text(ui, sub(b, x + e, 30.2, w - e, 18.), &i18n::subtitle(&strip_html(&i.subtitle)), SMALL, Weight::Regular, muted_color().lerp(text_color(), h))
@@ -381,9 +385,9 @@ impl Desk {
         }
         ui.opacity = before
     }
-    /// Whether the pointer is on the panel, eased.
+    /// Whether the pointer is on the panel, eased. On a phone its buttons are always there.
     fn side_hover(&mut self, ui: &mut Ui, a: Rect) -> f32 {
-        let on = ui.enabled && ui.ctx.input.pointer.is_some_and(|p| a.contains(p));
+        let on = phone::touch() || ui.enabled && ui.ctx.input.pointer.is_some_and(|p| a.contains(p));
         ui.ctx.animate_bool(Id::new("side-hover"), on, Tuning::SNAP).clamp(0., 1.)
     }
     fn now_playing_view(&mut self, ui: &mut Ui) {

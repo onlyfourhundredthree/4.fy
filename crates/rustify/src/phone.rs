@@ -62,6 +62,82 @@ pub fn on() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
+/// Whether fingers do what a pointer does elsewhere: nothing rests on a row, so what a pointer
+/// brings has to be there already.
+pub fn touch() -> bool {
+    cfg!(any(target_os = "android", target_os = "ios")) || on()
+}
+/// How much of a button shows that a pointer on its row brings, `h` being how much the pointer has.
+pub fn shown(h: f32) -> f32 {
+    if touch() { 1. } else { h }
+}
+/// How to queue a song, for a queue without any.
+pub fn queue_words() -> &'static str {
+    if touch() { tr("Swipe a song to the right to queue it") } else { tr("Right-click a song to queue it") }
+}
+
+/// How far a song goes to the right before letting go of it queues it, in points.
+const PULL: f32 = 72.;
+/// How much further than that it gives.
+const PULL_GIVE: f32 = 30.;
+
+/// A row under a finger that goes to the right.
+#[derive(Clone, Copy, Default)]
+struct Pull {
+    /// How far the finger has gone.
+    far: f32,
+    /// Where the row is.
+    at: rust_glass::animation::Spring,
+    /// The last frame it was drawn in. One that comes back into view starts anew.
+    frame: u64,
+}
+/// Lets a finger pull the row `b` to the right, on a phone. Draws what is behind it, and returns how
+/// far it is and whether it was let go far enough to queue its song.
+pub fn pull(ui: &mut Ui, id: Id, b: Rect) -> (f32, bool) {
+    if touch() { pull_row(ui, id, b) } else { (0., false) }
+}
+fn pull_row(ui: &mut Ui, id: Id, b: Rect) -> (f32, bool) {
+    let moved = ui.scroll_wheel(id, b, true, false).x;
+    let (frame, finger) = (ui.ctx.frame, ui.ctx.input.swiped && !ui.ctx.input.glides);
+    let mut s = ui.ctx.try_get::<Pull>(id).filter(|s| s.frame + 1 >= frame).unwrap_or_default();
+    if moved != 0. && finger {
+        s.far = (s.far + moved).max(0.)
+    }
+    let far_enough = s.far >= PULL;
+    let mut done = false;
+    if s.far > 0. && !ui.ctx.input.swiping {
+        done = far_enough && ui.ctx.input.swipe_done;
+        s.far = 0.
+    }
+    if s.far > 0. {
+        s.at.set(s.far.min(PULL) + rust_glass::widgets::press::rubber_band((s.far - PULL).max(0.), PULL_GIVE))
+    } else if s.at.value != 0. {
+        // Back to its place.
+        if s.at.step_within(0., Tuning::SNAP, ui.ctx.dt, 0.4) {
+            ui.ctx.request_repaint()
+        } else {
+            s.at.set(0.)
+        }
+    } else {
+        return (0., done);
+    }
+    s.frame = frame;
+    ui.ctx.set(id, s);
+    let x = s.at.value.max(0.);
+    let lit = ui.ctx.animate_bool(id.with("far"), far_enough, Tuning::SNAP).clamp(0., 1.);
+    let a = Rect { max: vec2(b.left() + (x - 4.).max(0.), b.bottom()), ..b };
+    if a.width() > 1. {
+        let clip = ui.clip;
+        ui.clip = clip.intersect(a);
+        let mut p = ui.painter();
+        p.fill(a, (a.width() * 0.5).min(10.), accent_color().fade(lerp(0.2, 0.95, lit)));
+        p.icon(a.center(), 20. + 3. * lit, Icon::Queue, accent_color().lerp(ink_color(), lit));
+        drop(p);
+        ui.clip = clip
+    }
+    (x, done)
+}
+
 fn place_route(label: &str) -> Route {
     match label {
         "Liked Songs" => Route::item(LIKED),
@@ -355,6 +431,50 @@ mod tests {
         assert!(!is_phone(rect(0., 0., 760., 540.)), "the smallest window is not one");
     }
 
+    /// Where a row is in each frame of `frames`, and whether it was let go far enough.
+    fn pulled(frames: &[Vec<rust_glass::input::Event>]) -> Vec<(f32, bool)> {
+        let mut ctx = Context::new();
+        let mut out = Vec::new();
+        let start = vec![rust_glass::input::Event::PointerMoved(vec2(120., 30.))];
+        for (t, ev) in [&start, &start].into_iter().chain(frames).enumerate() {
+            ctx.begin_frame(vec2(400., 300.), 1., t as f64 / 60., ev);
+            region(&mut ctx, "page", rect(0., 0., 400., 300.), |ui| {
+                let id = ui.make_id("row");
+                out.push(pull_row(ui, id, rect(0., 10., 400., 48.)));
+                // The one below it is left alone.
+                let id = ui.make_id("other");
+                assert_eq!(pull_row(ui, id, rect(0., 58., 400., 48.)), (0., false))
+            });
+            ctx.end_frame()
+        }
+        out.split_off(2)
+    }
+
+    #[test]
+    fn a_song_pulled_far_enough_is_queued_once() {
+        use rust_glass::input::Event as E;
+        let go = |x: f32| vec![E::Swipe(vec2(x, 0.))];
+        let ended = |frames: Vec<Vec<E>>, end: E| {
+            let n = frames.len();
+            let mut all = frames;
+            all.push(vec![end]);
+            all.extend(vec![vec![]; 40]);
+            let out = pulled(&all);
+            assert_eq!(out.last(), Some(&(0., false)), "back in its place");
+            assert!(out[..n].iter().all(|o| !o.1), "not before it is let go");
+            (out[n - 1].0, out.iter().filter(|o| o.1).count())
+        };
+        let (at, queued) = ended(vec![go(30.), go(30.), go(30.)], E::SwipeEnd(true));
+        assert!(at > PULL && at < PULL + PULL_GIVE && queued == 1, "{at} {queued}");
+        assert_eq!(ended(vec![go(30.), go(30.)], E::SwipeEnd(true)), (60., 0), "not far enough");
+        assert_eq!(ended(vec![go(90.), go(-40.)], E::SwipeEnd(true)), (50., 0), "taken back");
+        assert_eq!(ended(vec![go(90.)], E::SwipeEnd(false)).1, 0, "the system took the finger, to go back");
+        assert_eq!(ended(vec![go(-90.)], E::SwipeEnd(true)), (0., 0), "to the left is nothing");
+        assert_eq!(ended(vec![vec![E::Swipe(vec2(0., 90.))]], E::SwipeEnd(true)), (0., 0), "nor is up and down");
+        assert_eq!(ended(vec![vec![E::Glide(vec2(90., 0.))]], E::PointerLeft), (0., 0), "a glide pulls nothing");
+        assert_eq!(ended(vec![vec![E::Scroll(vec2(90., 0.))]], E::PointerLeft), (0., 0), "nor does a wheel");
+    }
+
     #[test]
     fn a_dense_phone_draws_with_fewer_pixels() {
         assert!((render_scale(2.75, false) - 2. / 2.75).abs() < 1e-6);
@@ -369,5 +489,113 @@ mod tests {
         for (_, label) in PLACES {
             assert_eq!(place_route(label) == Route::Files, label == "Local files", "{label}");
         }
+    }
+}
+
+#[cfg(all(test, feature = "lab"))]
+mod frames {
+    use super::*;
+    use rust_glass::headless::Headless;
+    use rust_glass::input::Event as E;
+
+    struct Demo(Desk, ImageId, Option<Track>);
+    impl App for Demo {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            self.0.tick(ctx);
+            if self.2.is_some() {
+                Arc::make_mut(&mut self.0.audio).now_playing = self.2.clone()
+            }
+            self.0.shell(ctx, self.1)
+        }
+    }
+
+    /// The window on a narrow phone, under a finger: a song pulled to the queue, a list that
+    /// scrolls, and what is open from a tap, as PNGs in `LAB_OUT`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+    async fn phone_frames() {
+        assert!(crate::lab::fixture::active());
+        std::env::set_var("SPOTIFY_ACCESS_TOKEN", "fixture");
+        let out = PathBuf::from(std::env::var_os("LAB_OUT").unwrap());
+        for (tag, skin) in [("glass", Skin::Glass), ("spotify", Skin::Spotify)] {
+            let (w, h) = (720u32, 1600u32);
+            let mut host = Headless::new(w, h, 2.).unwrap();
+            host.ctx.theme.dark = true;
+            add_fonts(&mut host.ctx);
+            css::set_skin(skin);
+            Look::of(skin, &Default::default()).apply(&mut host.ctx);
+            let mut desk = Desk::new(AuthSession::from_default().await.unwrap());
+            desk.extra.skin = Some(skin);
+            desk.extra.language = Some(i18n::Language::Turkish);
+            i18n::set(i18n::Language::Turkish);
+            // What a new release has to say would lie over all of it.
+            (desk.updater, desk.news) = (Default::default(), None);
+            let songs = crate::lab::fixture::all_tracks();
+            desk.extra.local_recent = songs[..3]
+                .iter()
+                .map(|t| RecentItem { uri: t.uri.clone(), title: t.title.clone(), subtitle: format!("Song • {}", t.artist_names), ..Default::default() })
+                .collect();
+            let g = glow(&mut host.ctx);
+            let mut app = Demo(desk, g, None);
+            let mut run = |app: &mut Demo, name: &str, frames: usize, events: &[E]| {
+                host.step(app, 1. / 60., events);
+                for _ in 1..frames {
+                    host.step(app, 1. / 60., &[]);
+                    std::thread::sleep(Duration::from_millis(4))
+                }
+                if !name.is_empty() {
+                    image::RgbaImage::from_raw(w, h, host.pixels()).unwrap().save(out.join(format!("phone-{tag}-{name}.png"))).unwrap()
+                }
+            };
+            run(&mut app, "", 20, &[]);
+            app.0.v.pane = Pane::Queue;
+            run(&mut app, "queue-empty", 40, &[]);
+            app.0.v.pane = Pane::None;
+            app.0.go(Route::item("spotify:playlist:m_road"));
+            run(&mut app, "list", 120, &[]);
+            let finger = vec2(150., 620.);
+            run(&mut app, "", 2, &[E::PointerMoved(finger), E::PointerDown]);
+            run(&mut app, "pull", 8, &[E::PointerCanceled, E::Swipe(vec2(48., 0.))]);
+            run(&mut app, "pulled", 20, &[E::Swipe(vec2(44., 0.))]);
+            run(&mut app, "queued", 24, &[E::SwipeEnd(true), E::PointerLeft]);
+            assert_eq!(app.0.audio.upcoming.len(), 1, "one song in the queue");
+            // Down the list with a finger on it.
+            run(&mut app, "", 1, &[E::PointerMoved(finger)]);
+            for _ in 0..12 {
+                run(&mut app, "", 1, &[E::Swipe(vec2(0., -14.))])
+            }
+            run(&mut app, "scrolling", 1, &[E::Swipe(vec2(0., -14.))]);
+            run(&mut app, "", 200, &[E::SwipeEnd(true), E::PointerLeft]);
+            assert_eq!(app.0.audio.upcoming.len(), 1, "scrolling queues nothing");
+            // The dots of a song, with nothing on the row before the finger.
+            let right = w as f32 / 2.;
+            let tap = |name: &'static str, p: Vec2| [("", 2, vec![E::PointerMoved(p), E::PointerDown]), (name, 40, vec![E::PointerMoved(p), E::PointerUp, E::PointerLeft])];
+            for (name, frames, events) in tap("dots", vec2(right - 34., 430.)) {
+                run(&mut app, name, frames, &events)
+            }
+            assert!(app.0.v.menu.is_some(), "the dots open the menu of the song");
+            app.0.v.menu = None;
+            app.0.v.pane = Pane::Queue;
+            run(&mut app, "queue", 60, &[]);
+            let dots = if css::spotify() { vec2(right - 28., 138.) } else { vec2(right - 44., 128.) };
+            for (name, frames, events) in tap("queue-dots", dots) {
+                run(&mut app, name, frames, &events)
+            }
+            assert!(app.0.v.menu.is_some(), "and in the queue");
+            assert_eq!(app.0.audio.upcoming.len(), 1, "without playing it");
+            app.0.v.menu = None;
+            app.2 = Some(songs[2].clone());
+            app.0.v.pane = Pane::Details;
+            run(&mut app, "now", 60, &[]);
+            app.2 = None;
+            app.0.v.pane = Pane::None;
+            app.0.go(Route::Search(String::new()));
+            run(&mut app, "", 40, &[]);
+            for (name, frames, events) in tap("searches", vec2(200., 26.)) {
+                run(&mut app, name, frames, &events)
+            }
+            assert!(app.0.v.search_history_open);
+        }
+        i18n::set(i18n::Language::English)
     }
 }

@@ -67,9 +67,14 @@ pub enum Event {
     Forward,
     /// The wheel or touchpad scrolled by this many points.
     Scroll(Vec2),
-    /// A finger moved the content under it by this many points, or the content glides on after
-    /// it was let go. It scrolls as the wheel does, but follows at once.
+    /// A finger moved the content under it by this many points. It scrolls as the wheel does, but
+    /// follows at once.
     Swipe(Vec2),
+    /// The finger of a swipe left the screen (`true`), or the system took it for a gesture of its
+    /// own.
+    SwipeEnd(bool),
+    /// Content that was let go in a swipe glides on by this many points.
+    Glide(Vec2),
     /// A key was pressed.
     Key(Key),
     /// The same key again, because it is held.
@@ -136,8 +141,15 @@ pub struct Input {
     pub press_origin: Vec2,
     /// Wheel movement this frame. Shift turns vertical movement sideways.
     pub scroll: Vec2,
-    /// The movement of this frame came from a finger, which the content follows without delay.
+    /// The movement of this frame came from a finger, or from content gliding on after one, which
+    /// the content follows without delay.
     pub swiped: bool,
+    /// The movement of this frame came from content gliding on: no finger holds it.
+    pub glides: bool,
+    /// A finger that moved what is under it is still on the screen.
+    pub swiping: bool,
+    /// The finger of a swipe was let go this frame. Not set when the system took it.
+    pub swipe_done: bool,
     /// Keys pressed this frame. Widgets remove the ones they handle with
     /// [`Input::take_key`].
     pub keys: Vec<(Key, Modifiers)>,
@@ -176,6 +188,8 @@ impl Input {
         self.double_clicked = false;
         self.scroll = Vec2::ZERO;
         self.swiped = false;
+        self.glides = false;
+        self.swipe_done = false;
         self.keys.clear();
         self.repeat = false;
         self.text.clear();
@@ -218,7 +232,17 @@ impl Input {
                 Event::Scroll(d) => self.scroll += d,
                 Event::Swipe(d) => {
                     self.scroll += d;
-                    self.swiped = true
+                    self.swiped = true;
+                    self.swiping = true
+                }
+                Event::SwipeEnd(done) => {
+                    self.swipe_done = done && self.swiping;
+                    self.swiping = false
+                }
+                Event::Glide(d) => {
+                    self.scroll += d;
+                    self.swiped = true;
+                    self.glides = true
                 }
                 Event::Key(k) => self.push_key(k, self.modifiers),
                 Event::Repeat(k) => {
@@ -235,6 +259,7 @@ impl Input {
                 Event::Focus(f) => {
                     self.focused = f;
                     if !f {
+                        self.swiping = false;
                         self.cancel();
                     }
                 }

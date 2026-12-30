@@ -975,7 +975,7 @@ impl<A: App> Host<A> {
         if let Some(f) = &mut self.fling {
             let dt = (now - f.last).as_secs_f32().min(0.05);
             f.last = now;
-            self.events.push(Event::Swipe(f.speed * dt));
+            self.events.push(Event::Glide(f.speed * dt));
             f.speed = f.speed * (-FLING_FRICTION * dt).exp();
             if f.speed.length() < FLING_MIN * 0.3 {
                 self.fling = None;
@@ -991,7 +991,14 @@ impl<A: App> Host<A> {
             events.insert(0, Event::PointerMoved(p * (old / ppp)));
         }
         let time = (now - self.start).as_secs_f64();
+        self.ctx.glide = None;
         let runs = run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp * fill, time, &events);
+        // At an end, or where nothing scrolls, there is nothing left to glide. A finger that comes
+        // down then presses, instead of stopping what stands still.
+        if self.ctx.glide == Some(false) && self.fling.take().is_some() {
+            self.events.push(Event::PointerLeft);
+            self.redraw = true;
+        }
         if let Some(t) = &mut self.touch {
             t.seen = true;
         }
@@ -1266,6 +1273,9 @@ impl<A: App> Host<A> {
             }
             P::Ended | P::Cancelled => {
                 let Some(t) = self.touch.take_if(|t| t.id == id) else { return };
+                if matches!(t.gesture, Gesture::Swipe(_)) {
+                    e.push(Event::SwipeEnd(phase == P::Ended));
+                }
                 match t.gesture {
                     Gesture::Press | Gesture::Drag if phase == P::Ended => {
                         e.push(Event::PointerMoved(p));

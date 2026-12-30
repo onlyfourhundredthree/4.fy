@@ -1678,12 +1678,7 @@ impl Desk {
                 }
                 Do::Queue(next) => {
                     if let Song(t, _) = m {
-                        if self.track_blocked(&t) {
-                            ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
-                        } else {
-                            let said = self.queue_track_active(&t, next);
-                            ctx.toast(Some(Icon::Queue), tr(said));
-                        }
+                        self.queue_song(ctx, &t, next)
                     }
                 }
                 Do::Sleep(choice) => match choice {

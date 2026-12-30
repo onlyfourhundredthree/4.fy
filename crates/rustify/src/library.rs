@@ -1033,13 +1033,19 @@ impl Desk {
             let src = list.order.map_or(i, |o| o.get(i).copied().unwrap_or(i));
             let Some(t) = ts.get(src) else { continue };
             let b = sub(area, 0., step * i as f32, w, if flat { h } else { h - 2. });
-            let mid = |x: f32, w: f32| sub(b, x, 0., w, b.height());
             let id = ui.make_id(("row", list.limit, i, &t.uri));
             // A song added through Fourify can be taken out of any playlist, one of Spotify only of the listener's own.
             let source = list.own.and_then(|l| {
                 let own = l.owner == "You";
                 l.uids.get(src).filter(|x| !x.is_empty() && (own || playlist_extras::is_extra(x))).map(|x| (list.uri.to_owned(), x.clone()))
             });
+            // A finger pulls the song to the right to queue it.
+            let (x, queued) = if choosing { (0., false) } else { phone::pull(ui, id.with("pull"), b) };
+            let b = b.translate(vec2(x, 0.));
+            let mid = |x: f32, w: f32| sub(b, x, 0., w, b.height());
+            if queued {
+                self.queue_song(ui.ctx, t, false)
+            }
             self.v.right_targets.push((b, Menu::track(t.clone(), source.clone())));
             let name = if t.title.is_empty() {
                 tr("Untitled")
@@ -1136,7 +1142,7 @@ impl Desk {
             if let Some(n) = t.playcount.filter(|_| plays) {
                 right(ui, mid(plays_x, 92.), &format_count(n), 12.2, Weight::Regular, MUTED);
             }
-            self.heart(ui, id.with("like"), sub(b, time_x - 34., y - 17., 34., 34.), t, hover);
+            self.heart(ui, id.with("like"), sub(b, time_x - 34., y - 17., 34., 34.), t, phone::shown(hover));
             let time = if t.duration_ms == 0 {
                 "–".into()
             } else if flat && mix {
@@ -1146,7 +1152,7 @@ impl Desk {
             };
             right(ui, mid(time_x, 50.), &time, 12.2, Weight::Regular, MUTED);
             let old = ui.opacity;
-            ui.opacity *= hover;
+            ui.opacity *= phone::shown(hover);
             let dots = icon(ui, id.with("dots"), sub(b, w - 38., y - 17., 34., 34.), Icon::Ellipsis, tr("Song options"), false);
             ui.opacity = old;
             if dots || on_album || r.secondary_clicked && !on_artist {

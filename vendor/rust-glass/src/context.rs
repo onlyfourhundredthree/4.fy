@@ -318,6 +318,8 @@ pub struct Context {
     prev_hits: Vec<Hit>,
     pub(crate) hovered: Option<Id>,
     scroll_target: [Option<Id>; 2],
+    /// Whether something still moved with the content that glides on, or `None` when nothing glides.
+    pub(crate) glide: Option<bool>,
     pub(crate) active: Option<Id>,
     pub(crate) focus: Option<Id>,
     focus_by_key: bool,
@@ -413,6 +415,7 @@ impl Context {
             prev_hits: Vec::new(),
             hovered: None,
             scroll_target: [None; 2],
+            glide: None,
             active: None,
             focus: None,
             focus_by_key: false,
@@ -457,6 +460,9 @@ impl Context {
         self.ime_area = None;
         self.reveal_rect = None;
         self.input.begin(events, time);
+        if self.input.glides {
+            self.glide = Some(false);
+        }
         self.access.nodes.clear();
         self.access.requests.clear();
         for e in events {
@@ -1019,6 +1025,12 @@ impl Context {
             if x && self.scroll_target[0] == Some(id) { s.x } else { 0.0 },
             if y && self.scroll_target[1] == Some(id) { s.y } else { 0.0 },
         )
+    }
+
+    /// Says that content moved with what is left of a swipe, see [`Input::glides`](crate::input::Input::glides).
+    /// The glide ends when nothing does: at the end of a list, or where nothing scrolls.
+    pub fn glide_on(&mut self) {
+        self.glide = Some(true);
     }
 
     /// Returns `true` while `id` is being pressed or dragged.

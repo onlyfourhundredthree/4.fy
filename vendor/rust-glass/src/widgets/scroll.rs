@@ -38,6 +38,8 @@ struct Axis {
     target: f32,
     content: f32,
     grab: f32,
+    /// How far a finger on the screen has gone on past an end. The content gives a part of it.
+    pull: f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -223,14 +225,34 @@ impl ScrollArea {
                 *ax = Axis::default();
                 continue;
             }
-            if wheel[a] != 0.0 {
-                ax.target -= wheel[a];
-                // Content under a finger stays under it.
-                if ui.ctx.input.swiped {
-                    ax.offset.set(ax.target);
+            // Content under a finger stays under it. Past an end it gives by how far the finger has
+            // gone, not by how fast it goes: the touches of a screen do not come evenly, and it would
+            // shake. Content that fits its view stays where it is.
+            if ax.pull > 0.0 && ax.target < max[a] {
+                // The list went on meanwhile.
+                ax.target = (ax.target + rubber_band(ax.pull, limit)).min(max[a]);
+                ax.pull = 0.0;
+            }
+            if wheel[a] != 0.0 && ui.ctx.input.swiped {
+                let from = ax.target.clamp(0.0, max[a]);
+                let to = from + ax.pull - wheel[a];
+                if max[a] > 0.5 {
+                    ax.target = to.clamp(0.0, max[a]);
+                    ax.pull = if ui.ctx.input.glides { 0.0 } else { to - ax.target };
+                    ax.offset.set(ax.target + rubber_band(ax.pull, limit));
+                    if ax.target != from {
+                        ui.ctx.glide_on();
+                        ui.ctx.add_scroll_energy(wheel[a] * 0.004);
+                    }
+                    s.last_move = ui.ctx.time;
                 }
+            } else if wheel[a] != 0.0 {
+                ax.target -= wheel[a];
                 s.last_move = ui.ctx.time;
                 ui.ctx.add_scroll_energy(wheel[a] * 0.004);
+            }
+            if !ui.ctx.input.swiping {
+                ax.pull = 0.0;
             }
             // Past the ends the target is pulled back, so it gives and returns.
             let over = ax.target - ax.target.clamp(0.0, max[a]);
@@ -241,7 +263,7 @@ impl ScrollArea {
                 ax.target = ax.target.clamp(0.0, max[a]) + if o.abs() < 0.4 { 0.0 } else { o * back };
                 ui.ctx.request_repaint();
             }
-            if ax.offset.step_within(ax.target, Tuning::new(0.17, 1.0), dt, POINTS) {
+            if ax.offset.step_within(ax.target + rubber_band(ax.pull, limit), Tuning::new(0.17, 1.0), dt, POINTS) {
                 s.last_move = ui.ctx.time;
                 ui.ctx.request_repaint();
             }
@@ -419,6 +441,7 @@ pub fn set_scroll_offset(ui: &mut Ui, id: &'static str, offset: Vec2) {
     let mut s: State = ui.ctx.get(id);
     for (a, v) in [offset.x, offset.y].into_iter().enumerate() {
         s.axes[a].target = v.max(0.0);
+        s.axes[a].pull = 0.0;
         s.axes[a].offset.set(v.max(0.0));
     }
     ui.ctx.set(id, s);
@@ -508,6 +531,97 @@ mod tests {
             }
             assert_eq!(offset == 30.0, at_once, "{offset}");
         }
+    }
+
+    /// Where a page of `length` points in a view of 300 stands in each frame of `frames`, each with
+    /// its events, and what is left to glide. It starts at `from`.
+    fn stands(length: f32, from: f32, frames: &[Vec<Event>]) -> Vec<(f32, Option<bool>)> {
+        let mut ctx = Context::new();
+        let mut out = Vec::new();
+        for t in 0..frames.len() + 3 {
+            let ev = if t < 3 { &vec![Event::PointerMoved(vec2(50.0, 50.0))] } else { &frames[t - 3] };
+            ctx.glide = None;
+            ctx.begin_frame(vec2(400.0, 300.0), 1.0, t as f64 / 90.0, ev);
+            region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 300.0), |ui| {
+                if t == 2 {
+                    set_scroll_offset(ui, "scroll", vec2(0.0, from));
+                }
+                ScrollArea::new().show(ui, |ui| ui.space(length));
+                if t > 2 {
+                    out.push((scroll_position(ui, "scroll").y, ui.ctx.glide));
+                }
+            });
+            ctx.end_frame();
+        }
+        out
+    }
+    /// A finger that goes on for `n` frames. The touches of a screen do not come evenly.
+    fn finger(n: usize, step: f32) -> Vec<Vec<Event>> {
+        let touches = [1, 0, 2, 1, 1, 0, 2];
+        (0..n).map(|n| vec![Event::Swipe(vec2(0.0, step)); touches[n % 7]]).collect()
+    }
+
+    #[test]
+    fn a_page_that_fits_its_view_stays_under_a_finger() {
+        let mut frames = finger(40, 10.0);
+        frames.push(vec![Event::SwipeEnd(true)]);
+        frames.extend((0..40).map(|_| vec![Event::Glide(vec2(0.0, 30.0))]));
+        assert!(stands(200.0, 0.0, &frames).iter().all(|s| s.0 == 0.0 && s.1 != Some(true)));
+    }
+
+    #[test]
+    fn past_an_end_a_page_gives_without_shaking_and_waits_for_the_finger() {
+        for (from, step) in [(0.0, 10.0), (700.0, -10.0)] {
+            let mut frames = finger(60, step);
+            let held = frames.len();
+            frames.extend(vec![vec![]; 20]);
+            let back = frames.len();
+            frames.push(vec![Event::SwipeEnd(true), Event::PointerLeft]);
+            frames.extend(vec![vec![]; 60]);
+            let at: Vec<f32> = stands(1000.0, from, &frames).iter().map(|s| (s.0 - from) * -step.signum()).collect();
+            // Further with the finger and never back, less and less, and no more than it gives.
+            assert!(at[..held].windows(2).all(|w| w[1] >= w[0]), "{at:?}");
+            assert!(at[2] > 5.0 && at[held - 1] > 30.0 && at[held - 1] < 46.0, "{at:?}");
+            assert!(at[held..back].iter().all(|&y| y == at[held - 1]), "it waits: {at:?}");
+            assert!(at[back..].windows(2).all(|w| w[1] <= w[0]) && at.last() == Some(&0.0), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn a_finger_that_comes_back_from_an_end_takes_the_page_along() {
+        let mut frames = vec![vec![Event::Swipe(vec2(0.0, 80.0))], vec![Event::Swipe(vec2(0.0, -80.0))], vec![Event::Swipe(vec2(0.0, -25.0))]];
+        frames.push(vec![Event::SwipeEnd(true)]);
+        let at: Vec<f32> = stands(1000.0, 0.0, &frames).iter().map(|s| s.0).collect();
+        assert!(at[0] < -20.0 && at[1..] == [0.0, 25.0, 25.0], "{at:?}");
+    }
+
+    #[test]
+    fn a_glide_ends_with_the_page() {
+        let frames = vec![vec![Event::Glide(vec2(0.0, -300.0))]; 5];
+        let at = stands(1000.0, 0.0, &frames);
+        assert_eq!(at, [(300.0, Some(true)), (600.0, Some(true)), (700.0, Some(true)), (700.0, Some(false)), (700.0, Some(false))]);
+    }
+
+    #[test]
+    fn a_page_that_gets_longer_under_a_finger_does_not_jump() {
+        let mut ctx = Context::new();
+        let mut at = Vec::new();
+        for t in 0..14 {
+            let ev = match t {
+                0..3 => vec![Event::PointerMoved(vec2(50.0, 50.0))],
+                3..8 => vec![Event::Swipe(vec2(0.0, -40.0))],
+                10.. => vec![Event::Swipe(vec2(0.0, -10.0))],
+                _ => vec![],
+            };
+            ctx.begin_frame(vec2(400.0, 300.0), 1.0, t as f64 / 90.0, &ev);
+            region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 300.0), |ui| {
+                ScrollArea::new().show(ui, |ui| ui.space(if t < 8 { 340.0 } else { 2000.0 }));
+                at.push(scroll_position(ui, "scroll").y)
+            });
+            ctx.end_frame();
+        }
+        assert!(at[7] > 60.0 && (at[9] - at[7]).abs() < 1.0, "{at:?}");
+        assert!((at[13] - at[9] - 40.0).abs() < 1.0, "{at:?}");
     }
 
     #[test]

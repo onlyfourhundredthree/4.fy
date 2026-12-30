@@ -460,7 +460,11 @@ impl Desk {
         let max = (total - view.width()).max(0.);
         if overflow {
             let wheel = ui.scroll_wheel(ui.make_id("preset-scroll"), a, true, true);
-            e.preset_offset -= wheel.x + wheel.y;
+            let before = e.preset_offset;
+            e.preset_offset = (before - wheel.x - wheel.y).clamp(0., max);
+            if e.preset_offset != before && ui.ctx.input.glides {
+                ui.ctx.glide_on()
+            }
             if e.reveal_preset {
                 let i = choices
                     .iter()

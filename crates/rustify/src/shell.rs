@@ -810,7 +810,8 @@ impl Desk {
         }
         let field = self.v.search_rect;
         let items = self.history_items();
-        let w = field.width().clamp(380., 560.);
+        // A narrow phone has less room than it would like.
+        let w = field.width().clamp(380., 560.).min(ctx.screen.width() - 2. * self.look.gap);
         let top = field.bottom() + 12.;
         let tall = 32. + items.len().max(1) as f32 * LINE + 44. + 24.;
         let x = (field.left() - 12.).clamp(self.look.gap, (ctx.screen.right() - w - self.look.gap).max(self.look.gap));
@@ -852,7 +853,7 @@ impl Desk {
                         text(ui, sub(b, 58., 6., b.width() - 104., 22.), title, 14.5, Weight::Semibold, WHITE);
                         text(ui, sub(b, 58., 28., b.width() - 104., 18.), &i18n::subtitle(&item.subtitle), 12.5, Weight::Regular, MUTED);
                         let old = ui.opacity;
-                        ui.opacity *= h;
+                        ui.opacity *= phone::shown(h);
                         if icon(ui, ("forget", &item.uri), sub(b, b.width() - 42., 9., 34., 34.), Icon::Close, tr("Remove from recent searches"), false) {
                             gone = Some(item.uri.clone())
                         } else if r.clicked() {

@@ -933,10 +933,15 @@ impl Desk {
                 return self.side_row(ui, b, &recent_item_from_track(t), t.explicit, h, false);
             }
             ui.painter().fill(b, 12., Color::white(0.085 * h));
+            // On a phone the menu button of the song stands after its time.
+            let menu = if phone::touch() { 36. } else { 0. };
+            if menu > 0. {
+                ui.painter().icon(sidebar::row_menu(b).center(), 20., Icon::Ellipsis, MUTED)
+            }
             self.cover(ui, sub(b, 4., 5., 38., 38.), &t.art, false, Icon::Music);
             text(
                 ui,
-                sub(b, 54., 4., b.width() - 108., 22.),
+                sub(b, 54., 4., b.width() - 108. - menu, 22.),
                 if t.title.is_empty() {
                     tr("Untitled")
                 } else {
@@ -953,7 +958,7 @@ impl Desk {
             };
             text(
                 ui,
-                sub(b, artist_x, 25., (b.width() - artist_x - 52.).max(10.), 18.),
+                sub(b, artist_x, 25., (b.width() - artist_x - 52. - menu).max(10.), 18.),
                 i18n::label(&t.artist_names),
                 13.5,
                 Weight::Regular,
@@ -961,7 +966,7 @@ impl Desk {
             );
             right(
                 ui,
-                sub(b, b.width() - 52., 0., 46., 48.),
+                sub(b, b.width() - 52. - menu, 0., 46., 48.),
                 &format_ms(t.duration_ms),
                 13.5,
                 Weight::Regular,
@@ -1006,7 +1011,7 @@ impl Desk {
                     .right_targets
                     .push((r.rect, Menu::track(t.clone(), None)));
             }
-            let menu = flat && r.clicked() && sidebar::pressed_menu(ui, r.rect);
+            let menu = (flat || phone::touch()) && r.clicked() && sidebar::pressed_menu(ui, r.rect);
             if r.clicked() && !menu {
                 if self.remote_target().is_some() {
                     ui.ctx.toast(
@@ -1025,7 +1030,7 @@ impl Desk {
     /// What comes next. The current track stays out, the player already shows it.
     pub fn queue(&mut self, ui: &mut Ui) {
         if self.audio.upcoming.is_empty() {
-            state(ui, Icon::Queue, tr("Nothing up next"), tr("Right-click a song to queue it"), None);
+            state(ui, Icon::Queue, tr("Nothing up next"), phone::queue_words(), None);
             return;
         }
         ScrollArea::new().id("next").fade(6., 28.).show(ui, |ui| {

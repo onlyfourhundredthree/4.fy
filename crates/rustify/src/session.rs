@@ -1148,6 +1148,15 @@ impl Desk {
         };
         self.set_repeat_active(mode);
     }
+    /// Queues a song, at the front of the queue or at its end, and says so.
+    pub fn queue_song(&mut self, ctx: &mut Context, t: &Track, next: bool) {
+        if self.track_blocked(t) {
+            ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
+        } else {
+            let said = self.queue_track_active(t, next);
+            ctx.toast(Some(Icon::Queue), tr(said));
+        }
+    }
     /// Returns what to tell the listener. In a Jam of someone else the song goes to that queue.
     pub fn queue_track_active(&mut self, track: &Track, next: bool) -> &'static str {
         if let Some(jam) = self.jam_guest() {

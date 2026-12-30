@@ -1242,5 +1242,6 @@
  "New artists": "Yeni sanatçılar",
  "New songs": "Yeni şarkılar",
  "Your #{n} song this year": "Bu yıl en çok dinlediğiniz {n}. şarkı",
- "Your #{n} album this year": "Bu yıl en çok dinlediğiniz {n}. albüm"
+ "Your #{n} album this year": "Bu yıl en çok dinlediğiniz {n}. albüm",
+ "Swipe a song to the right to queue it": "Sıraya eklemek için bir şarkıyı sağa kaydırın"
 }
