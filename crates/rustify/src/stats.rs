@@ -69,7 +69,8 @@ pub struct Play {
     pub length: u64,
 }
 impl Play {
-    fn local(&self) -> i64 {
+    /// When it began, on the clock of this computer.
+    pub(crate) fn local(&self) -> i64 {
         self.at as i64 + i64::from(self.tz) * 60_000
     }
     /// The day on the calendar of this computer, counted from 1970-01-01.
@@ -77,7 +78,7 @@ impl Play {
         self.local().div_euclid(DAY)
     }
     /// When it stopped, on the clock of this computer.
-    fn end(&self) -> i64 {
+    pub(crate) fn end(&self) -> i64 {
         self.local() + self.ms as i64
     }
 }
@@ -464,7 +465,7 @@ impl Aside {
 fn web_cover(art: &ImageSet) -> String {
     art.pick(128).filter(|u| u.starts_with("https://") && u.len() <= 400).unwrap_or_default()
 }
-fn cover(url: &str) -> ImageSet {
+pub(crate) fn cover(url: &str) -> ImageSet {
     let sources = if url.is_empty() { Vec::new() } else { vec![ImageSource { url: url.into(), width: None, height: None }] };
     ImageSet { sources }
 }
@@ -673,7 +674,8 @@ pub fn utc_offset() -> i32 {
 }
 
 /// Now on the clock of this computer, in milliseconds since 1970.
-fn now_local() -> i64 {
+/// Now, on the clock of this computer.
+pub(crate) fn now_local() -> i64 {
     session::now_ms() as i64 + i64::from(utc_offset()) * 60_000
 }
 /// Today on the calendar of this computer, counted from 1970-01-01.
@@ -682,7 +684,8 @@ pub fn today() -> i64 {
 }
 
 /// How long a summary looks back.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Span {
     #[default]
     Day,
@@ -692,7 +695,7 @@ pub enum Span {
 }
 impl Span {
     pub const ALL: [Span; 4] = [Span::Day, Span::Week, Span::Month, Span::Year];
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Span::Day => "Day",
             Span::Week => "Week",
@@ -997,7 +1000,7 @@ pub(crate) fn period(span: Span, back: i64, from: i64, to: i64) -> String {
         (Span::Year, _) => model::civil_from_days(from).0.to_string(),
     }
 }
-fn percent(n: u64) -> String {
+pub(crate) fn percent(n: u64) -> String {
     if i18n::current() == i18n::Language::Turkish {
         format!("%{n}")
     } else {
@@ -1105,6 +1108,7 @@ impl Desk {
             self.stats_top(ui, "artists", tr("Top artists"), &s.top_artists);
             self.stats_top(ui, "albums", tr("Top albums"), &s.top_albums);
         }
+        self.compare_section(ui);
         ui.space(30.);
         para(ui, tr("Fourify counts what you play from Spotify, YouTube Music and your files once a song has played for 30 seconds, and what your other devices play on Spotify. Your devices on this account share these stats, encrypted."));
         if RECENT_DENIED.load(Ordering::Relaxed) || self.v.stats.grant != Grant::Idle {

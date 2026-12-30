@@ -322,3 +322,8 @@ module.exports = (req, res) => {
 module.exports.make = make;
 module.exports.spotify = spotify;
 module.exports.LIMITS = LIMITS;
+// For compare.js, which keeps its own in the same Redis.
+module.exports.Answer = Answer;
+module.exports.fail = fail;
+module.exports.read = read;
+module.exports.upstash = upstash;

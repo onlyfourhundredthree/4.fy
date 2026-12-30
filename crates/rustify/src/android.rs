@@ -237,10 +237,26 @@ pub fn share_picture(path: &Path, title: &str) -> bool {
     }) == Some(true)
 }
 
-/// What an app shared with Fourify, or a link of Spotify that Android opened it with
+/// Opens the share menu of Android over the window for `text`, a link of stats to compare with
+/// (Files.java). `title` heads the menu. False when Android could not open it.
+pub fn share_text(text: &str, title: &str) -> bool {
+    rust_glass::android::with_context(|env, app| {
+        let class = app_class(env, app, "app.fourify.player.Files")?;
+        let (text, title) = (env.new_string(text)?, env.new_string(title)?);
+        env.call_static_method(
+            &class,
+            "shareText",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z",
+            &[JValue::Object(app), JValue::Object(&text), JValue::Object(&title)],
+        )?
+        .z()
+    }) == Some(true)
+}
+
+/// What an app shared with Fourify, or a link of Spotify or of Fourify that Android opened it with
 /// (MainActivity.java). Java calls it on its main thread, also before the window is there. The
-/// window takes the link as it takes one on Windows; with no link of Spotify or of a Jam in it, it
-/// says that it can't open it.
+/// window takes the link as it takes one on Windows; with no link of Spotify, of stats to compare
+/// or of a Jam in it, it says that it can't open it.
 #[no_mangle]
 pub extern "system" fn Java_app_fourify_player_MainActivity_link<'local>(
     mut env: JNIEnv<'local>,

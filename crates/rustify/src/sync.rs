@@ -50,7 +50,7 @@ const OPENED: u64 = 32 << 20;
 // ---------------------------------------------------------------------------------------------
 // Keys
 
-fn random<const N: usize>() -> [u8; N] {
+pub(crate) fn random<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
     SystemRandom::new().fill(&mut b).expect("the system gives random bytes");
     b
@@ -72,13 +72,15 @@ fn wrapping(shared: &[u8; 32], from: &[u8; 32], to: &[u8; 32]) -> LessSafeKey {
     let okm = prk.expand(&info, &CHACHA20_POLY1305).expect("a key is short enough");
     LessSafeKey::new(UnboundKey::from(okm))
 }
-fn seal(key: &LessSafeKey, aad: &[u8], plain: &[u8]) -> Vec<u8> {
+/// `plain` sealed with `key`: a nonce of its own, then the ciphertext. The comparisons of
+/// [`crate::compare`] are sealed so too.
+pub(crate) fn seal(key: &LessSafeKey, aad: &[u8], plain: &[u8]) -> Vec<u8> {
     let nonce = random::<12>();
     let mut out = plain.to_vec();
     key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad), &mut out).expect("short enough to seal");
     [&nonce[..], &out].concat()
 }
-fn open(key: &LessSafeKey, aad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn open(key: &LessSafeKey, aad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
     if sealed.len() < 12 + aead::MAX_TAG_LEN {
         return None;
     }
@@ -99,7 +101,7 @@ fn unwrap(secret: &[u8; 32], from: &[u8; 32], wrapped: &str) -> Option<[u8; 32]>
     let key = wrapping(&shared(secret, from)?, from, &public(secret));
     open(&key, WRAP, &B64.decode(wrapped).ok()?)?.try_into().ok()
 }
-fn stream_key(stream: &[u8; 32]) -> LessSafeKey {
+pub(crate) fn stream_key(stream: &[u8; 32]) -> LessSafeKey {
     LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, stream).expect("32 bytes"))
 }
 /// Plays, as the device of `owner` sends them with its stream key.

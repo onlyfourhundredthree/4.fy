@@ -58,14 +58,19 @@ pub fn is_jam(link: &str) -> bool {
     link.get(..8).is_some_and(|head| head.eq_ignore_ascii_case("fourify:")) || crate::jam::parse_invite(link).is_some()
 }
 
+/// Whether `link` is one of stats to compare with, which is also a `fourify:` link.
+pub fn is_compare(link: &str) -> bool {
+    crate::compare::parse_link(link).is_some()
+}
+
 /// The link in what an app shared with Fourify on Android. The Spotify app shares a link alone,
-/// a chat may put words, quotes or a dot around it. None when there is no link of Spotify or of a
-/// Jam in it.
+/// a chat may put words, quotes or a dot around it. None when there is no link of Spotify, of
+/// stats to compare or of a Jam in it.
 #[cfg(any(target_os = "android", test))]
 pub fn shared_link(text: &str) -> Option<String> {
     let words = text.split_whitespace().map(|word| word.trim_matches(|c: char| "\"'()<>[]{}“”‘’«».,;!?".contains(c)));
     // An invite is a link only to Fourify, and may also be shared as its code alone.
-    let link = words.clone().find(|w| is_spotify(w)).or_else(|| words.clone().find(|w| is_jam(w)));
+    let link = words.clone().find(|w| is_spotify(w)).or_else(|| words.clone().find(|w| is_compare(w))).or_else(|| words.clone().find(|w| is_jam(w)));
     let link = link.or_else(|| is_jam(text).then_some(text.trim()))?;
     Some(link.chars().take(LINK_LEN).collect())
 }
@@ -525,7 +530,7 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_jam, is_spotify, link_arg, player_file, shared_link};
+    use super::{is_compare, is_jam, is_spotify, link_arg, player_file, shared_link};
     use std::path::Path;
 
     #[test]
@@ -544,8 +549,15 @@ mod tests {
             assert!(is_jam(&link) && !is_spotify(&link), "{link}");
         }
         for link in ["", "hello", "https://example.com/track/1", "http://open.spotify.com.evil.example/track/1"] {
-            assert!(!is_spotify(link) && !is_jam(link), "{link}");
+            assert!(!is_spotify(link) && !is_jam(link) && !is_compare(link), "{link}");
         }
+        // Stats to compare, which the window looks for before a Jam.
+        let compare = crate::compare::link("AAAAAAAAAAAAAAAA", &[7; 32]);
+        let opened = format!("fourify://compare/{}", &compare["https://jam.4cord.com/#vs.".len()..]);
+        for link in [&compare, &opened] {
+            assert!(is_compare(link) && !is_spotify(link), "{link}");
+        }
+        assert!(!is_compare(&crate::jam::link(&code)));
     }
 
     #[test]
@@ -570,6 +582,10 @@ mod tests {
         for text in ["", "   ", "merhaba nasılsın", "https://example.com/a", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"] {
             assert_eq!(shared_link(text), None, "{text}");
         }
+        // A link of stats to compare, as Fourify shares it from a phone, in a sentence.
+        let compare = crate::compare::link("AbC-_dEfGhIjKlMn", &[200; 32]);
+        assert_eq!(shared_link(&format!("Fourify'da ne dinlediğimizi karşılaştıralım: {compare}")).as_deref(), Some(compare.as_str()));
+        assert_eq!(shared_link(&format!("({compare}).")).as_deref(), Some(compare.as_str()));
         assert_eq!(shared_link(&format!("{track}{}", "a".repeat(1000))).map(|l| l.chars().count()), Some(256));
     }
 

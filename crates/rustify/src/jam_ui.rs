@@ -171,6 +171,8 @@ impl Desk {
         if let Some(link) = instance::take_link() {
             if instance::is_spotify(&link) {
                 self.outside_link(ctx, &link)
+            } else if instance::is_compare(&link) {
+                self.compare_link(ctx, &link)
             } else if instance::is_jam(&link) {
                 self.jam_link(ctx, &link)
             } else {
@@ -178,6 +180,7 @@ impl Desk {
                 ctx.toast(Some(Icon::Warning), tr("Fourify can’t open this link"))
             }
         }
+        self.pump_compare(ctx);
         self.hold_advance();
         if let Some(said) = self.v.jam_notice.take() {
             ctx.toast(Some(Icon::Info), tr(said))
@@ -208,6 +211,12 @@ impl Desk {
                 Event::Allowed(may) => {
                     let was = std::mem::replace(&mut jam.may, may);
                     Self::jam_allowed(ctx, jam.host.as_deref().unwrap_or(""), was, may)
+                }
+                Event::Taste { who, name, taste } => {
+                    if taste.is_some() && !jam.tastes.iter().any(|(w, ..)| *w == who) {
+                        ctx.toast(Some(Icon::Chart), tf("{name} shared their stats in the Jam", &[("name", &name)]))
+                    }
+                    jam.take_taste(who, name, taste)
                 }
                 Event::Ended(e) => end = Some(e),
             }
@@ -332,6 +341,20 @@ impl Desk {
         button(ui, key, a, label, Some(Icon::Close), 14., Tone::Danger, false)
     }
 
+    /// The button that shares what was heard here with the others in the Jam, to compare, and
+    /// opens what they shared.
+    fn jam_compare(&mut self, ui: &mut Ui, a: Rect) {
+        let Some(j) = &self.jam else { return };
+        let label = match (j.shared_taste, j.tastes.len()) {
+            (true, _) => tr("See the comparison").to_owned(),
+            (false, 0) => tr("Compare stats").to_owned(),
+            (false, n) => i18n::tn("Compare stats · {count} shared", "Compare stats · {count} shared", n as u64),
+        };
+        if pill(ui, "jam-compare", a, &label, Some(Icon::Chart), false) {
+            self.compare_in_jam()
+        }
+    }
+
     fn jam_waiting(ui: &mut Ui, card: Rect, label: &str) {
         let a = sub(card, 14., 64., card.width() - 28., 36.);
         spinner(ui, vec2(a.left() + 12., a.center().y), 0.9);
@@ -385,7 +408,10 @@ impl Desk {
         let list = Self::members_height(names.len());
         // How what each guest may do is set.
         let hint = if members.is_empty() { 0. } else { 22. };
-        let card = row(ui, 152. + list + hint + if remote { 26. } else { 4. } + 10.);
+        let tail = 152. + list + hint + if remote { 26. } else { 4. };
+        // With someone to compare with.
+        let compare = if members.is_empty() { 0. } else { 44. };
+        let card = row(ui, tail + compare + 10.);
         Self::jam_head(ui, card, tr("Your Jam"), tr("Others join with this code"));
         let w = card.width() - 28.;
         let field = sub(card, 14., 64., w, 36.);
@@ -419,6 +445,9 @@ impl Desk {
         if remote {
             text(ui, sub(card, 14., 152. + list + hint + 4., w, 20.), tr("The Jam shares what plays on this computer"), 12., Weight::Medium, MUTED);
         }
+        if compare > 0. {
+            self.jam_compare(ui, sub(card, 14., tail + 4., w, 36.))
+        }
         if end {
             self.jam = None
         }
@@ -449,7 +478,7 @@ impl Desk {
         };
         let top = if alone { 108. } else { 64. };
         let list = Self::members_height(names.len());
-        let card = row(ui, top + list + 8. + 36. + 14.);
+        let card = row(ui, top + list + 8. + 44. + 36. + 14.);
         Self::jam_head(ui, card, &tf("{name}’s Jam", &[("name", &host)]), &detail);
         let w = card.width() - 28.;
         if alone && pill(ui, "jam-rejoin", sub(card, 14., 64., w, 36.), tr("Listen along"), Some(Icon::Connect), false) {
@@ -458,7 +487,8 @@ impl Desk {
             }
         }
         Self::jam_members(ui, card, top, &names, 0.);
-        if Self::jam_end(ui, "jam-leave", sub(card, 14., top + list + 8., w, 36.), tr("Leave")) {
+        self.jam_compare(ui, sub(card, 14., top + list + 8., w, 36.));
+        if Self::jam_end(ui, "jam-leave", sub(card, 14., top + list + 8. + 44., w, 36.), tr("Leave")) {
             self.jam = None
         }
     }

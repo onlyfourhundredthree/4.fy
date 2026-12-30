@@ -90,8 +90,8 @@ public class MainActivity extends GameActivity {
     }
 
     /**
-     * Gives Rust what an app shared with Fourify (Share), or the link of Spotify that Android
-     * opened it with. Rust finds the link in it and opens its page.
+     * Gives Rust what an app shared with Fourify (Share), or the link that Android opened it
+     * with: of Spotify, or Fourify's own. Rust finds the link in it and opens its page.
      */
     private static void shared(Intent intent) {
         if (intent == null) {

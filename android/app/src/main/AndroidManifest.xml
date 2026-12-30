@@ -56,6 +56,14 @@
                 <data android:host="spotify.link" />
                 <data android:host="spotify.app.link" />
             </intent-filter>
+            <!-- Fourify's own links, which jam.4cord.com opens it with: an invite to a Jam, and
+                 stats of a friend to compare with. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="fourify" />
+            </intent-filter>
         </activity>
 
         <!-- Shows the song that plays in a notification and on the lock screen, with its

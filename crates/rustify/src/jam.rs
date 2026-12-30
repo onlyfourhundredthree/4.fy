@@ -8,6 +8,7 @@ use iroh::{
     endpoint::{presets, ConnectionError, Connection, Incoming, RecvStream, SendStream, VarInt},
     Endpoint, EndpointId,
 };
+use crate::compare::Taste;
 use crate::quiz::{Clue, Mode};
 use rust_glass::context::Waker;
 use rustify_core::catalog::{ImageSet, Track};
@@ -123,6 +124,18 @@ enum Msg {
     Members { names: Vec<String> },
     /// What the host lets this guest do. A host before it lets them queue songs, and no more.
     Allowed(May),
+    /// What someone heard, to compare (see [`crate::compare`]): a guest's to the host, which
+    /// names who it is of and sends it on to the others. Only for those who press for it.
+    Taste {
+        /// The host is 0, a guest the number the host gave them.
+        #[serde(default)]
+        who: u64,
+        #[serde(default)]
+        name: String,
+        taste: Box<Taste>,
+    },
+    /// The host to its guests: the one of `who` is gone, as they left.
+    TasteGone { who: u64 },
     /// The song quiz, in both ways. Its messages carry their own type, which a version before
     /// them does not know, so it skips them.
     #[serde(untagged)]
@@ -791,6 +804,8 @@ pub enum Event {
     /// The song quiz: from guest `from` to the host, or from the host (0) to a guest, cleaned
     /// and with the times of a guest's clock.
     Quiz { from: u64, msg: QuizMsg },
+    /// What `who` heard, to compare, cleaned; nothing once they left.
+    Taste { who: u64, name: String, taste: Option<Arc<Taste>> },
     Ended(End),
 }
 
@@ -812,6 +827,8 @@ enum Cmd {
     Allow(u64, May),
     /// The song quiz: from the host to one guest or to all who can play, from a guest to the host.
     Quiz(Option<u64>, QuizMsg),
+    /// What was heard here, for the others to compare.
+    Taste(Box<Taste>),
     Stop,
 }
 
@@ -845,6 +862,10 @@ pub struct Jam {
     /// What the host plays, as last heard.
     pub shared: Option<Shared>,
     pub follower: Follower,
+    /// What the others shared of what they heard, to compare: who, their name, and theirs.
+    pub tastes: Vec<(u64, String, Arc<Taste>)>,
+    /// This one shared its own.
+    pub shared_taste: bool,
     cmds: mpsc::UnboundedSender<Cmd>,
     events: std_mpsc::Receiver<Event>,
 }
@@ -861,6 +882,8 @@ impl Jam {
             may: May::default(),
             shared: None,
             follower: Follower::default(),
+            tastes: Vec::new(),
+            shared_taste: false,
             cmds,
             events,
         };
@@ -919,6 +942,29 @@ impl Jam {
             let _ = self.cmds.send(Cmd::Quiz(to, msg));
         }
     }
+
+    /// Shares what was heard here with the others, to compare: the host with every guest, a
+    /// guest through the host. It is cut to fit on a line.
+    pub fn share_taste(&mut self, taste: Taste) {
+        self.shared_taste = true;
+        let _ = self.cmds.send(Cmd::Taste(Box::new(crate::compare::fit(taste, TASTE_LINE))));
+    }
+
+    /// Takes in what someone shared, or that they left with theirs.
+    pub fn take_taste(&mut self, who: u64, name: String, taste: Option<Arc<Taste>>) {
+        self.tastes.retain(|(w, ..)| *w != who);
+        if let Some(t) = taste {
+            self.tastes.push((who, name, t))
+        }
+    }
+}
+
+/// The longest that what someone heard may be on a line, with room for who it is of.
+const TASTE_LINE: usize = MAX_LINE - 1024;
+
+/// What someone heard, as it comes from the other side: cleaned, and no longer than a line.
+fn taste_in(taste: Taste) -> Option<Taste> {
+    taste.cleaned().filter(|t| serde_json::to_vec(t).is_ok_and(|b| b.len() <= TASTE_LINE))
 }
 
 impl Drop for Jam {
@@ -997,6 +1043,8 @@ struct Room {
     all: broadcast::Sender<Arc<str>>,
     /// The last `Now`, for those who come in.
     last: Mutex<Option<Arc<str>>>,
+    /// What each shared of what they heard, as the line that tells it, for those who come in.
+    tastes: Mutex<Vec<(u64, Arc<str>)>>,
 }
 
 impl Room {
@@ -1061,6 +1109,38 @@ impl Room {
             g.conn.close(VarInt::from_u32(ENDED), b"ended");
         }
     }
+    /// Keeps what `who` heard, named `name`, and tells every other guest. Whether it fit on a line.
+    fn share_taste(&self, who: u64, name: &str, taste: Box<Taste>) -> bool {
+        let l = line(&Msg::Taste { who, name: name.into(), taste });
+        if l.len() > MAX_LINE {
+            return false;
+        }
+        {
+            let mut tastes = self.tastes.lock().unwrap_or_else(|e| e.into_inner());
+            tastes.retain(|(w, _)| *w != who);
+            tastes.push((who, l.clone()));
+        }
+        for g in self.guests.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|g| g.no != who) {
+            let _ = g.direct.send(l.clone());
+        }
+        true
+    }
+    /// What `who` shared goes with them. Whether they had.
+    fn forget_taste(&self, who: u64) -> bool {
+        let mut tastes = self.tastes.lock().unwrap_or_else(|e| e.into_inner());
+        let had = tastes.len();
+        tastes.retain(|(w, _)| *w != who);
+        let gone = tastes.len() < had;
+        drop(tastes);
+        if gone {
+            let _ = self.all.send(line(&Msg::TasteGone { who }));
+        }
+        gone
+    }
+    /// What the others shared, for a guest who comes in.
+    fn tastes_for(&self, who: u64) -> Vec<Arc<str>> {
+        self.tastes.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(w, _)| *w != who).map(|(_, l)| l.clone()).collect()
+    }
 }
 
 async fn host(playing: impl Fn() -> Arc<PlayerState>, name: String, mut cmds: mpsc::UnboundedReceiver<Cmd>, out: Out) {
@@ -1080,7 +1160,14 @@ async fn host(playing: impl Fn() -> Arc<PlayerState>, name: String, mut cmds: mp
         return out.send(Event::Ended(End::Offline));
     }
     out.send(Event::Hosting { code: code(ep.id()) });
-    let room = Arc::new(Room { name, guests: Mutex::new(Vec::new()), next_no: Mutex::new(0), all: broadcast::channel(64).0, last: Mutex::new(None) });
+    let room = Arc::new(Room {
+        name,
+        guests: Mutex::new(Vec::new()),
+        next_no: Mutex::new(0),
+        all: broadcast::channel(64).0,
+        last: Mutex::new(None),
+        tastes: Mutex::new(Vec::new()),
+    });
     // Connections still saying who they are.
     let greeting = Arc::new(Semaphore::new(16));
     let mut tick = tokio::time::interval(TICK);
@@ -1113,6 +1200,9 @@ async fn host(playing: impl Fn() -> Arc<PlayerState>, name: String, mut cmds: mp
                     out.send(Event::Members(room.members()));
                 }
                 Some(Cmd::Quiz(to, msg)) => room.quiz(to, msg),
+                Some(Cmd::Taste(taste)) => {
+                    room.share_taste(0, &room.name, taste);
+                }
                 Some(Cmd::Ask(..) | Cmd::Steer(_)) => {}
                 Some(Cmd::Stop) | None => break false,
             },
@@ -1127,7 +1217,7 @@ async fn host(playing: impl Fn() -> Arc<PlayerState>, name: String, mut cmds: mp
 
 /// Waits for the window to end the Jam.
 async fn stopped(cmds: &mut mpsc::UnboundedReceiver<Cmd>) {
-    while let Some(Cmd::Ask(..) | Cmd::Steer(_) | Cmd::Allow(..) | Cmd::Quiz(..)) = cmds.recv().await {}
+    while let Some(Cmd::Ask(..) | Cmd::Steer(_) | Cmd::Allow(..) | Cmd::Quiz(..) | Cmd::Taste(_)) = cmds.recv().await {}
 }
 
 async fn serve(inc: Incoming, room: Arc<Room>, out: Out, greeting: OwnedSemaphorePermit) {
@@ -1157,13 +1247,17 @@ async fn serve(inc: Incoming, room: Arc<Room>, out: Out, greeting: OwnedSemaphor
     if let Some(l) = last {
         let _ = direct.send(l);
     }
+    for l in room.tastes_for(no) {
+        let _ = direct.send(l);
+    }
     let writer = tokio::spawn(write_lines(send, rx, Some(all)));
     room.tell_members();
     out.send(Event::Arrived(name.clone()));
     out.send(Event::Members(room.members()));
-    // When each last asked for a song, changed one, paused or seeked, and said something of the
-    // song quiz.
+    // When each last asked for a song, changed one, paused or seeked, said something of the song
+    // quiz, and shared what they heard.
     let (mut asked, mut played, mut turned, mut guessed): (Option<Instant>, Option<Instant>, Option<Instant>, Option<Instant>) = (None, None, None, None);
+    let mut tasted: Option<Instant> = None;
     let soon = |last: &mut Option<Instant>, every: Duration| {
         let soon = last.is_some_and(|t| t.elapsed() < every);
         if !soon {
@@ -1181,6 +1275,16 @@ async fn serve(inc: Incoming, room: Arc<Room>, out: Out, greeting: OwnedSemaphor
             // through.
             if let Some(msg) = quiz_in(msg, false, 0.).filter(|m| matches!(m, QuizMsg::QuizLeave { .. }) || !soon(&mut guessed, Duration::from_millis(50))) {
                 out.send(Event::Quiz { from: no, msg })
+            }
+            continue;
+        }
+        // Once in a while each, under the name they have in the Jam.
+        if let Msg::Taste { taste, .. } = msg {
+            if let Some(taste) = taste_in(*taste).filter(|_| !soon(&mut tasted, Duration::from_secs(5))) {
+                let taste = Taste { name: name.clone(), ..taste };
+                if room.share_taste(no, &name, Box::new(taste.clone())) {
+                    out.send(Event::Taste { who: no, name: name.clone(), taste: Some(Arc::new(taste)) })
+                }
             }
             continue;
         }
@@ -1206,6 +1310,9 @@ async fn serve(inc: Incoming, room: Arc<Room>, out: Out, greeting: OwnedSemaphor
     writer.abort();
     room.leave(no);
     room.tell_members();
+    if room.forget_taste(no) {
+        out.send(Event::Taste { who: no, name: name.clone(), taste: None })
+    }
     out.send(Event::Left(name));
     out.send(Event::Members(room.members()));
 }
@@ -1298,6 +1405,13 @@ async fn visit(ep: &Endpoint, id: EndpointId, name: String, cmds: &mut mpsc::Unb
                             out.send(Event::Quiz { from: 0, msg })
                         }
                     }
+                    Msg::Taste { who, name, taste } => {
+                        if let Some(taste) = taste_in(*taste) {
+                            let name = clean_name(&name);
+                            out.send(Event::Taste { who, name: name.clone(), taste: Some(Arc::new(Taste { name, ..taste })) })
+                        }
+                    }
+                    Msg::TasteGone { who } => out.send(Event::Taste { who, name: String::new(), taste: None }),
                     _ => {}
                 }
                 if clock.ready() {
@@ -1319,6 +1433,12 @@ async fn visit(ep: &Endpoint, id: EndpointId, name: String, cmds: &mut mpsc::Unb
                 }
                 Some(Cmd::Quiz(_, msg)) => {
                     let _ = direct.send(line(&Msg::Quiz(msg)));
+                }
+                Some(Cmd::Taste(taste)) => {
+                    let l = line(&Msg::Taste { who: 0, name: String::new(), taste });
+                    if l.len() <= MAX_LINE {
+                        let _ = direct.send(l);
+                    }
                 }
                 Some(Cmd::Allow(..)) => {}
                 Some(Cmd::Stop) | None => {
@@ -1777,6 +1897,51 @@ mod tests {
     }
 
     /// Two Jams on this computer, over iroh and the relays of n0:
+    /// What someone heard this week, to compare.
+    fn taste_of(name: &str) -> Taste {
+        let week = crate::compare::Part { span: crate::stats::Span::Week, from: 20_000, to: 20_007, hours: vec![0; 24], ..Default::default() };
+        Taste { v: 1, name: name.into(), made: 1, parts: vec![week] }
+    }
+
+    #[test]
+    fn stats_to_compare_cross_on_a_line_and_are_cleaned() {
+        let l = line(&Msg::Taste { who: 3, name: "Bo".into(), taste: Box::new(taste_of("Bo")) });
+        assert!(l.ends_with('\n') && l.len() <= MAX_LINE);
+        let Ok(Msg::Taste { who, name, taste }) = serde_json::from_str::<Msg>(&l) else { panic!("{l}") };
+        assert_eq!((who, name.as_str(), *taste), (3, "Bo", taste_of("Bo")));
+        // From a guest, who says nothing of who it is.
+        let Ok(Msg::Taste { who: 0, name, .. }) = serde_json::from_str::<Msg>(r#"{"type":"taste","taste":{"name":"x","parts":[{"span":"week","from":1,"to":8}]}}"#) else { panic!() };
+        assert_eq!(name, "");
+        let Ok(Msg::TasteGone { who: 3 }) = serde_json::from_str::<Msg>(&line(&Msg::TasteGone { who: 3 })) else { panic!() };
+        // Nothing to compare does not come in, and nor does more than a line.
+        assert_eq!(taste_in(Taste::default()), None);
+        let item = crate::compare::Item { uri: "spotify:artist:x".into(), name: "n".repeat(300), by: "b".repeat(400), plays: 1, ..Default::default() };
+        let mut big = taste_of("Bo");
+        big.parts[0].top_artists = vec![item.clone(); 50];
+        big.parts[0].top_songs = vec![item; 50];
+        for span in [crate::stats::Span::Month, crate::stats::Span::Year] {
+            big.parts.push(crate::compare::Part { span, ..big.parts[0].clone() })
+        }
+        assert_eq!(taste_in(big.clone()), None);
+        assert!(taste_in(crate::compare::fit(big, TASTE_LINE)).is_some());
+    }
+
+    #[test]
+    fn the_window_keeps_what_each_shared_once() {
+        let (mut jam, mut cmds, _out) = Jam::new(false, None);
+        jam.take_taste(2, "Bo".into(), Some(Arc::new(taste_of("Bo"))));
+        jam.take_taste(2, "Bo".into(), Some(Arc::new(taste_of("Bo again"))));
+        jam.take_taste(0, "Ada".into(), Some(Arc::new(taste_of("Ada"))));
+        assert_eq!(jam.tastes.iter().map(|(w, _, t)| (*w, t.name.as_str())).collect::<Vec<_>>(), [(2, "Bo again"), (0, "Ada")]);
+        jam.take_taste(2, String::new(), None);
+        assert_eq!(jam.tastes.len(), 1);
+        assert!(!jam.shared_taste);
+        jam.share_taste(taste_of("Cy"));
+        assert!(jam.shared_taste);
+        let Ok(Cmd::Taste(t)) = cmds.try_recv() else { panic!("the stats go to the Jam") };
+        assert_eq!(t.name, "Cy");
+    }
+
     /// `cargo test -p rustify --lib jam -- --ignored --nocapture`
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs the internet"]
@@ -1820,6 +1985,23 @@ mod tests {
         })
         .await;
         assert_eq!(bo.1, May::default());
+        // They compare what they heard: the guest's goes to the host under the name it has in the
+        // Jam, the host's to the guest.
+        let (mut host, mut guest) = (host, guest);
+        guest.share_taste(crate::compare::Taste { name: "Someone else".into(), ..taste_of("Bo") });
+        let (who, name, taste) = wait_for(&host, "the guest's stats", |e| match e {
+            Event::Taste { who, name, taste: Some(t) } => Some((who, name, t)),
+            _ => None,
+        })
+        .await;
+        assert_eq!((who, name.as_str(), taste.name.as_str()), (bo.0, "Bo", "Bo"));
+        host.share_taste(taste_of("Ada"));
+        let (who, name) = wait_for(&guest, "the host's stats", |e| match e {
+            Event::Taste { who, name, taste: Some(_) } => Some((who, name)),
+            _ => None,
+        })
+        .await;
+        assert_eq!((who, name.as_str()), (0, "Ada"));
         guest.ask(song(B, 1000), true);
         let (who, uri, next) = wait_for(&host, "the asked song", |e| match e {
             Event::Asked { name, track, next } => Some((name, track.uri, next)),
@@ -1828,7 +2010,6 @@ mod tests {
         .await;
         assert_eq!((who.as_str(), uri.as_str(), next), ("Bo", B, true));
         // The host lets the guest control the music, and no longer add songs.
-        let mut host = host;
         host.allow(bo.0, May { queue: false, control: true });
         wait_for(&guest, "the permission", |e| matches!(e, Event::Allowed(may) if may.control && !may.queue).then_some(())).await;
         tokio::time::sleep(Duration::from_millis(900)).await;
@@ -1848,15 +2029,28 @@ mod tests {
         eprintln!("pause heard after {:?}", paused_at.elapsed());
         assert!(paused_at.elapsed() < Duration::from_secs(2));
         drop(guest);
+        // What they shared goes with them.
+        let gone = wait_for(&host, "the guest's stats going", |e| match e {
+            Event::Taste { who, taste: None, .. } => Some(who),
+            _ => None,
+        })
+        .await;
+        assert_eq!(gone, bo.0);
         let left = wait_for(&host, "the guest leaving", |e| match e {
             Event::Left(n) => Some(n),
             _ => None,
         })
         .await;
         assert_eq!(left, "Bo");
-        // Another guest, and the host ends the Jam.
+        // Another guest, who finds what the host shared, and the host ends the Jam.
         let other = Jam::join(&invite, "Cy", None).expect("an invite");
         wait_for(&other, "welcome", |e| matches!(e, Event::Joined { .. }).then_some(())).await;
+        let (who, name) = wait_for(&other, "the stats kept for those who come in", |e| match e {
+            Event::Taste { who, name, taste: Some(_) } => Some((who, name)),
+            _ => None,
+        })
+        .await;
+        assert_eq!((who, name.as_str()), (0, "Ada"));
         drop(host);
         let end = wait_for(&other, "the end", |e| match e {
             Event::Ended(end) => Some(end),

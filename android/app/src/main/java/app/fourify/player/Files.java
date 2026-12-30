@@ -26,7 +26,8 @@ import java.util.List;
 /**
  * Files through Android, for crates/rustify/src/android.rs: its chooser, for songs to add and for
  * the cover of a playlist; the Music folder of the phone, for downloaded songs; the Pictures
- * folder, for the cards of share.rs; and the share menu, for a card to send.
+ * folder, for the cards of share.rs; and the share menu, for a card to send and for a link of
+ * compare.rs.
  */
 final class Files {
     // What Rust asks for, numbered as Pick in android.rs.
@@ -211,7 +212,19 @@ final class Files {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         // The menu shows the card from it, and passes the right to read it on.
         send.setClipData(ClipData.newRawUri("", card));
-        Intent menu = Intent.createChooser(send, title);
+        return open(context, Intent.createChooser(send, title));
+    }
+
+    /** Opens the share menu over the window for {@code text}, a link of stats to compare with. */
+    static boolean shareText(Context context, String text, String title) {
+        Intent send = new Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, text);
+        return open(context, Intent.createChooser(send, title));
+    }
+
+    /** Opens {@code menu} over the window, or from the app when there is none. */
+    private static boolean open(Context context, Intent menu) {
         MainActivity activity = MainActivity.current;
         if (activity == null) {
             try {

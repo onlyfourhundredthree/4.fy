@@ -602,7 +602,7 @@ impl Desk {
         saving::flush()
     }
     pub fn reload(&mut self, r: Route) {
-        if matches!(r, Route::Themes | Route::Theme(_) | Route::Stats | Route::Quiz) {
+        if matches!(r, Route::Themes | Route::Theme(_) | Route::Stats | Route::Compare(_) | Route::Quiz) {
             return;
         }
         if r == Route::Settings {

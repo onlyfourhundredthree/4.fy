@@ -10,6 +10,7 @@ mod cleanup;
 mod new_releases;
 #[cfg(windows)]
 mod clipboard;
+mod compare;
 mod connect;
 mod cover_cache;
 mod credits;

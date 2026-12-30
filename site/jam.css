@@ -58,7 +58,8 @@ section {
   margin-bottom: 20px;
 }
 
-section[hidden] {
+section[hidden],
+code[hidden] {
   display: none;
 }
 

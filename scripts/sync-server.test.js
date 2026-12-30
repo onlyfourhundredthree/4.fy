@@ -1,19 +1,23 @@
-// Tests of the stats sync of the site, `site/api/sync.js`, against a Redis kept in memory:
+// Tests of the stats sync of the site, `site/api/sync.js`, and of its comparisons,
+// `site/api/compare.js`, against a Redis kept in memory:
 //
 //     node --test scripts/sync-server.test.js
 //
-// `node scripts/sync-server.test.js --serve 8787` serves it on 127.0.0.1 instead, for the test of
-// the app that is left out unless asked for (`FOURIFY_SYNC_TEST_URL`, see `sync.rs`). There a
+// `node scripts/sync-server.test.js --serve 8787` serves both on 127.0.0.1 instead, for the test
+// of the app that is left out unless asked for (`FOURIFY_SYNC_TEST_URL`, see `sync.rs`). There a
 // Spotify token `account:NAME` is of the account NAME.
 'use strict';
 
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { make, LIMITS } = require('../site/api/sync.js');
+const compare = require('../site/api/compare.js');
 
 /// The commands of Redis that the sync uses, the way Upstash answers them.
 function memory() {
   const db = new Map();
+  // How long a key set with EX is kept, in seconds.
+  const ttl = new Map();
   const hash = (k) => {
     if (!db.has(k)) db.set(k, new Map());
     return db.get(k);
@@ -28,6 +32,7 @@ function memory() {
         return db.has(k) ? db.get(k) : null;
       case 'SET':
         db.set(k, a[0]);
+        if (a[1] === 'EX') ttl.set(k, Number(a[2]));
         return 'OK';
       case 'INCR': {
         const n = Number(db.get(k) || 0) + 1;
@@ -77,7 +82,33 @@ function memory() {
     }
   };
   const redis = async (cmds) => cmds.map((c) => run(c.map(String)));
-  return { db, redis };
+  return { db, ttl, redis };
+}
+
+/// A call of a handler, the way Vercel makes it.
+function caller(handler, ip = '10.0.0.1') {
+  return (body, method = 'POST', headers = {}) =>
+    new Promise((resolve) => {
+      const res = {
+        headers: {},
+        setHeader(k, v) {
+          this.headers[k] = v;
+        },
+        end(text) {
+          resolve({ status: this.statusCode, json: JSON.parse(text) });
+        },
+      };
+      handler({ method, headers: { 'x-forwarded-for': ip, ...headers }, body }, res);
+    });
+}
+
+/// The comparisons, on a clock of their own.
+function comparisons() {
+  const { db, ttl, redis } = memory();
+  let clock = 1_800_000_000_000;
+  let n = 0;
+  const handler = compare.make({ redis, now: () => clock, random: (len) => Buffer.alloc(len, ++n) });
+  return { db, ttl, handler, tick: (ms) => (clock += ms) };
 }
 
 function server(opts = {}) {
@@ -114,7 +145,10 @@ if (process.argv.includes('--serve')) {
   const port = Number(process.argv[process.argv.indexOf('--serve') + 1] || 8787);
   const { redis } = memory();
   const handler = make({ redis, me: async (token) => (token.startsWith('account:') ? token.slice(8) : null) });
-  http.createServer((req, res) => handler(req, res)).listen(port, '127.0.0.1', () => console.log(`sync on http://127.0.0.1:${port}/api/sync`));
+  const compared = compare.make({ redis });
+  http
+    .createServer((req, res) => (req.url.startsWith('/api/compare') ? compared : handler)(req, res))
+    .listen(port, '127.0.0.1', () => console.log(`sync on http://127.0.0.1:${port}/api/sync and /api/compare`));
 } else {
   const { test } = require('node:test');
 
@@ -238,5 +272,59 @@ if (process.argv.includes('--serve')) {
     assert.equal(await me('t'), null, 'no token of Spotify');
     [me] = spotify([429, {}], [503, {}]);
     await assert.rejects(me('t'), /spotify 429 503/, 'Spotify did not answer: the device tries again');
+  });
+
+  test('a comparison comes back as it went, and goes by itself after its days', async () => {
+    const s = comparisons();
+    const call = caller(s.handler);
+    const blob = Buffer.from('sealed somewhere else').toString('base64url');
+    const put = await call({ op: 'put', blob });
+    assert.equal(put.status, 200);
+    assert.match(put.json.id, /^[A-Za-z0-9_-]{16}$/);
+    assert.equal(put.json.days, compare.LIMITS.days);
+    assert.deepEqual(await call({ op: 'get', id: put.json.id }), { status: 200, json: { blob } });
+    // Kept under its id alone, and for its days only.
+    const key = `fy:cmp:${put.json.id}`;
+    assert.equal(s.db.get(key), blob);
+    assert.equal(s.ttl.get(key), compare.LIMITS.days * 86400);
+    // Anyone else's call may not find it without its id.
+    assert.deepEqual(await caller(s.handler, '10.9.9.9')({ op: 'get', id: 'AAAAAAAAAAAAAAAA' }), { status: 404, json: { error: 'gone' } });
+    const other = await call({ op: 'put', blob });
+    assert.notEqual(other.json.id, put.json.id);
+  });
+
+  test('a comparison is base64url of a size, and an id is one', async () => {
+    const call = caller(comparisons().handler);
+    for (const blob of ['', 'not base64!', 'YQ==', 'a/b', 'A'.repeat(compare.LIMITS.blob + 1), 7, null]) {
+      assert.deepEqual(await call({ op: 'put', blob }), { status: 400, json: { error: 'blob' } }, String(blob).slice(0, 20));
+    }
+    assert.equal((await call({ op: 'put', blob: 'A'.repeat(compare.LIMITS.blob) })).status, 200);
+    for (const id of ['', 'short', 'A'.repeat(17), 'AAAAAAAAAAAAAAA/', 'fy:cmp:AAAAAAAAA', 3]) {
+      assert.deepEqual(await call({ op: 'get', id }), { status: 400, json: { error: 'id' } }, String(id));
+    }
+    assert.deepEqual(await call({ op: 'what' }), { status: 400, json: { error: 'op' } });
+    assert.deepEqual(await call('{not json'), { status: 400, json: { error: 'body' } });
+    assert.equal((await call({}, 'PUT')).status, 405);
+  });
+
+  test('one address makes a few comparisons an hour, and opens many', async () => {
+    const s = comparisons();
+    const call = caller(s.handler);
+    let last;
+    for (let i = 0; i <= compare.LIMITS.puts; i++) last = await call({ op: 'put', blob: 'YQ' });
+    assert.deepEqual(last, { status: 429, json: { error: 'later' } });
+    assert.equal((await caller(s.handler, '10.0.0.2')({ op: 'put', blob: 'YQ' })).status, 200, 'another address');
+    s.tick(3_600_000);
+    const made = await call({ op: 'put', blob: 'YQ' });
+    assert.equal(made.status, 200, 'the hour after');
+    for (let i = 0; i < compare.LIMITS.gets; i++) last = await call({ op: 'get', id: made.json.id });
+    assert.equal(last.status, 200);
+    assert.equal((await call({ op: 'get', id: made.json.id })).status, 429);
+  });
+
+  test('comparisons without storage say so, and a look tells', async () => {
+    const call = caller(compare.make({ redis: null }));
+    assert.deepEqual(await call({ op: 'get', id: 'AAAAAAAAAAAAAAAA' }), { status: 503, json: { error: 'unset' } });
+    assert.deepEqual(await call(undefined, 'GET'), { status: 200, json: { ready: false } });
   });
 }
