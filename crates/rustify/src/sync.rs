@@ -9,8 +9,10 @@
 //!
 //! What a device sends is what it keeps in `stats/`: what it played, and what Connect and
 //! Spotify told it of. What comes from the others is added to the files here unless it is there
-//! already ([`stats::same_synced`]), with their id in `via`, and is never sent on. Spotify tells
-//! the site who the listener is once, when a device joins; the site keeps no token.
+//! already ([`stats::same_synced`]), with their id in `via`. It is sent on only in a snapshot of
+//! all a device has: for a device that joined, which may no longer get it from where it came, as
+//! a phone that Fourify was put on anew; and when the chunks are many. Spotify tells the site who
+//! the listener is once, when a device joins; the site keeps no token.
 use crate::history;
 use crate::stats::{self, Play};
 use base64::engine::general_purpose::STANDARD as B64;
@@ -135,6 +137,8 @@ struct State {
     sent: BTreeMap<String, Sent>,
     /// How far what each other device sent was read, by its id.
     read: BTreeMap<String, Pos>,
+    /// Devices given the key of this one, which get what came here from the others too.
+    relay: BTreeSet<String>,
     /// When it last went through, in milliseconds since 1970.
     synced: u64,
 }
@@ -173,17 +177,23 @@ fn month_files(dir: &Path) -> Vec<PathBuf> {
     files.sort();
     files
 }
-/// What a month file has of plays heard here, from `from` up to its last whole line, and where
-/// that line ends. Plays that came from the sync are read past.
-fn own_plays(bytes: &[u8], from: usize) -> (Vec<Play>, Sent) {
+/// The plays of a month file from `from` up to its last whole line, and where that line ends.
+fn plays_from(bytes: &[u8], from: usize) -> (Vec<Play>, Sent) {
     let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
     let from = from.min(end);
-    let plays = bytes[from..end]
-        .split(|&b| b == b'\n')
-        .filter_map(|l| serde_json::from_slice::<Play>(l.trim_ascii()).ok())
-        .filter(|p| p.via.is_empty())
-        .collect();
+    let plays = bytes[from..end].split(|&b| b == b'\n').filter_map(|l| serde_json::from_slice::<Play>(l.trim_ascii()).ok()).collect();
     (plays, Sent { at: end as u64, tail: tail(bytes, end) })
+}
+/// [`plays_from`], of the plays heard here: those that came from the sync are read past.
+fn own_plays(bytes: &[u8], from: usize) -> (Vec<Play>, Sent) {
+    let (mut plays, to) = plays_from(bytes, from);
+    plays.retain(|p| p.via.is_empty());
+    (plays, to)
+}
+/// Whether the month files in `dir` have a play that came from another device than one of `to`:
+/// what that one may not get from where it came.
+fn kept_for(dir: &Path, to: &BTreeSet<String>) -> bool {
+    month_files(dir).iter().filter_map(|f| fs::read(f).ok()).any(|bytes| plays_from(&bytes, 0).0.iter().any(|p| !p.via.is_empty() && to.iter().any(|t| *t != p.via)))
 }
 /// The plays of the month files in `dir` that were not sent yet, file by file. A file written
 /// anew since is sent again whole; the other devices know what they have.
@@ -407,6 +417,8 @@ pub fn cycle(server: &dyn Server, here: &Here, token: &mut dyn FnMut() -> Option
         peers.iter().filter(|p| p.id != st.device && !wrapped.contains(p.id.as_str())).filter_map(|p| Some((p.id.clone(), wrap(&secret, &p.key, &stream)?.into()))).collect();
     if !gives.is_empty() {
         server.call("wrap", &auth, json!({ "keys": gives }))?;
+        st.relay.extend(gives.keys().cloned());
+        save(here.file, &st)?;
     }
 
     // What the others sent since.
@@ -423,15 +435,15 @@ pub fn cycle(server: &dyn Server, here: &Here, token: &mut dyn FnMut() -> Option
             if list.is_empty() {
                 break;
             }
-            let mut plays: Vec<Play> = list.iter().filter_map(|c| open_plays(&theirs, &p.key, c.as_str()?)).flatten().collect();
-            for q in &mut plays {
-                q.via.clone_from(&p.id);
-                q.length = 0;
-                if q.device.is_empty() {
-                    q.device = label(&p.kind)
+            // Chunk by chunk, each against the days it has: a snapshot may have years of them.
+            for mut plays in list.iter().filter_map(|c| open_plays(&theirs, &p.key, c.as_str()?)) {
+                for q in &mut plays {
+                    q.via.clone_from(&p.id);
+                    q.length = 0;
+                    if q.device.is_empty() {
+                        q.device = label(&p.kind)
+                    }
                 }
-            }
-            if !plays.is_empty() {
                 got += history::record_new(here.stats, &plays, stats::same_synced).map_err(|_| Fail::Disk)?;
             }
             at = Pos { gen, next: start + list.len() as u64 };
@@ -440,12 +452,22 @@ pub fn cycle(server: &dyn Server, here: &Here, token: &mut dyn FnMut() -> Option
         }
     }
     st.read.retain(|id, _| peers.iter().any(|p| p.id == *id));
+    st.relay.retain(|id| peers.iter().any(|p| p.id == *id));
 
     // What was heard here since.
     let me = peers.iter().find(|p| p.id == st.device);
     let label = label(here.kind);
     let mut sent = 0;
     let mut compact = me.is_some_and(|p| p.len >= here.compact);
+    // A device given the key gets all that came here too, in one snapshot: the one it came from
+    // may never run Fourify again, as a phone that Fourify was taken off.
+    if !compact && !st.relay.is_empty() {
+        compact = kept_for(here.stats, &st.relay);
+        if !compact {
+            st.relay.clear();
+            save(here.file, &st)?;
+        }
+    }
     if !compact {
         'files: for (name, plays, to) in unsent(here.stats, &st.sent) {
             for c in chunks(&stream, &mine, &as_sent(&plays, &label)) {
@@ -472,21 +494,35 @@ pub fn cycle(server: &dyn Server, here: &Here, token: &mut dyn FnMut() -> Option
     Ok(Done::Synced { got, sent })
 }
 
-/// Sends all heard here, in place of all sent before.
+/// Sends all the stats here have, what came from the others too, in place of all sent before.
+/// When the site keeps less than all, it is what was heard here. Returns how many plays went.
 fn snapshot(server: &dyn Server, auth: &str, here: &Here, st: &mut State, stream: &[u8; 32], mine: &[u8; 32], label: &str) -> Result<usize, Fail> {
     let mut all = Vec::new();
     let mut sent = BTreeMap::new();
     for path in month_files(here.stats) {
         let (Some(name), Ok(bytes)) = (path.file_name().and_then(|n| n.to_str()), fs::read(&path)) else { continue };
-        let (plays, to) = own_plays(&bytes, 0);
+        let (plays, to) = plays_from(&bytes, 0);
         all.extend(plays);
         sent.insert(name.to_owned(), to);
     }
-    for (i, c) in chunks(stream, mine, &as_sent(&all, label)).into_iter().enumerate() {
-        server.call("push", auth, json!({ "chunk": c, "stage": true, "first": i == 0 }))?;
+    let send = |plays: &[Play]| -> Result<(), Fail> {
+        for (i, c) in chunks(stream, mine, &as_sent(plays, label)).into_iter().enumerate() {
+            server.call("push", auth, json!({ "chunk": c, "stage": true, "first": i == 0 }))?;
+        }
+        server.call("commit", auth, json!({})).map(drop)
+    };
+    match send(&all) {
+        Err(Fail::Said(413, _)) if all.iter().any(|p| !p.via.is_empty()) => {
+            all.retain(|p| p.via.is_empty());
+            // With none, what was sent before stays: the half sent goes away by itself.
+            if !all.is_empty() {
+                send(&all)?
+            }
+        }
+        r => r?,
     }
-    server.call("commit", auth, json!({}))?;
     st.sent = sent;
+    st.relay.clear();
     save(here.file, st)?;
     Ok(all.len())
 }
@@ -738,6 +774,8 @@ mod tests {
         wraps: BTreeMap<(String, String, String), String>,
         /// (account, device): (generation, chunks, staged).
         logs: HashMap<(String, String), (u64, Vec<String>, Vec<String>)>,
+        /// The most chunks a snapshot may have, as the site keeps so many bytes; none when 0.
+        staged: usize,
         calls: Vec<String>,
     }
     impl Server for Fake {
@@ -782,10 +820,14 @@ mod tests {
                 "push" => {
                     let c = body["chunk"].as_str().unwrap().to_owned();
                     assert!(c.len() <= 400_000);
+                    let most = db.staged;
                     let l = db.logs.entry((u, d)).or_default();
                     if body["stage"] == true {
                         if body["first"] == true {
                             l.2.clear()
+                        }
+                        if most > 0 && l.2.len() >= most {
+                            return Err(Fail::Said(413, "quota".into()));
                         }
                         l.2.push(c)
                     } else {
@@ -911,6 +953,64 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_that_fourify_was_put_on_anew_gets_what_the_old_one_sent_from_the_others() {
+        let site = Fake::default();
+        let (mut pc, mut old) = (Dev::new("anew-pc", "windows"), Dev::new("anew-old", "android"));
+        append(&pc.stats, &play("spotify:track:pc1", T, 200_000, ""));
+        append(&old.stats, &play("spotify:track:ph1", T + 1_000_000, 200_000, ""));
+        pc.sync(&site);
+        old.sync(&site);
+        // Only what the phone sent itself came: it needs none of it back.
+        assert_eq!(pc.sync(&site), Done::Synced { got: 1, sent: 0 });
+        assert_eq!(old.sync(&site), Done::Synced { got: 1, sent: 0 });
+
+        // Fourify is taken off the phone and put on again: a device that has nothing.
+        let mut new = Dev::new("anew-new", "android");
+        assert_eq!(new.sync(&site), Done::Synced { got: 0, sent: 0 });
+        // The computer gives it its key, and with it all it has, that of the old phone too.
+        assert_eq!(pc.sync(&site), Done::Synced { got: 0, sent: 2 });
+        assert_eq!(new.sync(&site), Done::Synced { got: 2, sent: 0 });
+        assert_eq!(uris(&new.plays()), ["spotify:track:pc1", "spotify:track:ph1"]);
+        let came = new.plays().into_iter().find(|p| p.uri.ends_with("ph1")).unwrap();
+        assert_eq!((came.via, came.device.as_str()), (pc.id(), "Fourify (Android)"));
+        // Once: the next sync sends nothing again.
+        assert_eq!(pc.sync(&site), Done::Synced { got: 0, sent: 0 });
+        // Were the old phone still on, it would do as the computer did, and nothing is kept twice.
+        assert_eq!(old.sync(&site), Done::Synced { got: 0, sent: 2 });
+        assert_eq!(new.sync(&site), Done::Synced { got: 0, sent: 0 });
+        assert_eq!(pc.sync(&site), Done::Synced { got: 0, sent: 0 });
+
+        // The old phone may be taken out: what it heard stays.
+        pc.sync_with(&site, "ada", &[old.id()], COMPACT).unwrap();
+        append(&new.stats, &play("spotify:track:ph2", T + 2_000_000, 200_000, ""));
+        assert_eq!(new.sync(&site), Done::Synced { got: 0, sent: 1 });
+        assert_eq!(pc.sync(&site), Done::Synced { got: 1, sent: 0 });
+        assert_eq!(uris(&pc.plays()), ["spotify:track:pc1", "spotify:track:ph1", "spotify:track:ph2"]);
+        assert_eq!(uris(&new.plays()), ["spotify:track:pc1", "spotify:track:ph1", "spotify:track:ph2"]);
+        let _ = [&pc.stats, &old.stats, &new.stats].map(|d| fs::remove_dir_all(d.parent().unwrap()));
+    }
+
+    #[test]
+    fn a_snapshot_has_only_what_was_heard_here_when_all_is_more_than_the_site_keeps() {
+        let site = Fake::default();
+        site.db.borrow_mut().staged = 2;
+        let (mut pc, mut phone) = (Dev::new("most-pc", "windows"), Dev::new("most-phone", "android"));
+        append(&pc.stats, &play("spotify:track:pc1", T, 200_000, ""));
+        // Of a device that is gone: three chunks.
+        for i in 0..2500 {
+            append(&pc.stats, &Play { via: "0b0b0b0b0b0b0b0b0b".into(), ..play(&format!("spotify:track:{i}"), T + 1_000_000 + i * 1000, 500, "Fourify (Android)") });
+        }
+        assert_eq!(pc.sync(&site), Done::Synced { got: 0, sent: 1 });
+        phone.sync(&site);
+        assert_eq!(pc.sync(&site), Done::Synced { got: 0, sent: 1 });
+        let log = site.db.borrow().logs[&("ada".into(), pc.id())].clone();
+        assert_eq!((log.0, log.1.len()), (1, 1));
+        assert_eq!(phone.sync(&site), Done::Synced { got: 1, sent: 0 });
+        assert_eq!(pc.sync(&site), Done::Synced { got: 0, sent: 0 }, "not tried again");
+        let _ = [&pc.stats, &phone.stats].map(|d| fs::remove_dir_all(d.parent().unwrap()));
+    }
+
+    #[test]
     fn a_device_taken_out_stays_out_until_it_joins_again_and_another_account_begins_anew() {
         let site = Fake::default();
         let (mut pc, mut old) = (Dev::new("rm-pc", "windows"), Dev::new("rm-old", "android"));
@@ -960,7 +1060,7 @@ mod tests {
         append(&pc.stats, &play("spotify:track:pc2", T + 2_000_000, 200_000, ""));
         assert_eq!(sync(&mut pc), Done::Synced { got: 0, sent: 1 });
         assert_eq!(sync(&mut phone), Done::Synced { got: 2, sent: 0 });
-        assert_eq!(phone.sync_with(&site, &account, &[], 1).unwrap(), Done::Synced { got: 0, sent: 1 }, "a snapshot");
+        assert_eq!(phone.sync_with(&site, &account, &[], 1).unwrap(), Done::Synced { got: 0, sent: 3 }, "a snapshot, of what came too");
         assert_eq!(sync(&mut pc), Done::Synced { got: 0, sent: 0 });
         let id = phone.id();
         pc.sync_with(&site, &account, &[id], COMPACT).unwrap();
