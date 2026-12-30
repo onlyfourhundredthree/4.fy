@@ -314,15 +314,14 @@ impl Desk {
                 self.search_box(ui, field, tr("What do you want to play?"));
                 ui.ctx.theme.control_height = usual
             });
-            let all = [(Icon::Palette, "Themes", Route::Themes), (Icon::Flash, "Song quiz", Route::Quiz), (Icon::Chart, "Stats", Route::Stats), (Icon::Folder, "Local files", Route::Files), (Icon::Clock, "Recents", Route::Recents(0))];
-            let mut places: Vec<_> = all.into_iter().filter(|(_, label, _)| self.place_shown(label)).collect();
+            let mut places = self.places_above();
             // The quiz comes only where it leaves the search field room.
             if w - 44. - places.len() as f32 * 40. - 42. < x + 56. + field + 8. {
                 places.retain(|(_, _, r)| *r != Route::Quiz)
             }
             let mut x = w - 44.;
             self.me(ui, sub(a, x, 16., 32., 32.));
-            for (i, label, route) in places {
+            for (i, label, route) in places.into_iter().rev() {
                 x -= 40.;
                 let on = self.route == route || route == Route::Themes && matches!(self.route, Route::Theme(_));
                 if icon(ui, label, sub(a, x, 14., 36., 36.), i, tr(label), on) {
@@ -333,7 +332,6 @@ impl Desk {
         })
     }
     fn spotify_shelf(&mut self, ui: &mut Ui) {
-        self.v.liked_apart = false;
         let a = ui.available();
         let w = a.width() - 32.;
         let shift = self.spotify_download_header(ui, a);
@@ -410,7 +408,6 @@ impl Desk {
         self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 40.), max: a.max }, false)
     }
     fn spotify_rail(&mut self, ui: &mut Ui) {
-        self.v.liked_apart = false;
         let a = ui.available();
         let b = sub(a, a.width() * 0.5 - 20., 12., 40., 40.);
         let (r, h) = hit(ui, "unfold", b, tr("Open library"));

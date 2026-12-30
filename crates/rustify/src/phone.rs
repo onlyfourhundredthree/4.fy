@@ -149,17 +149,6 @@ fn in_front(ctx: &mut Context, id: &str, a: Rect, f: impl FnOnce(&mut Ui)) {
 /// How dark the glass of the dock and of the player is, from the darkest to the lightest behind it.
 pub const DOCK: (f32, f32) = (0.12, 0.26);
 
-/// A place in the line above the page of the glass version. The open one is white.
-fn place_icon(ui: &mut Ui, label: &'static str, a: Rect, glyph: Icon, on: bool) -> bool {
-    let (r, h) = hit(ui, label, a, tr(label));
-    let gel = rust_glass::widgets::press::PressEffect::update(ui.ctx, &r, 1.);
-    let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP).clamp(0., 1.);
-    let mut p = ui.painter();
-    p.fill(gel.rect, Corner::Capsule, Color::white(0.1 * h));
-    p.icon(gel.rect.center(), 21. * gel.scale, glyph, muted_color().lerp(text_color(), h.max(t)));
-    drop(p);
-    r.clicked()
-}
 /// Play or pause as an icon alone.
 fn plain_play(ui: &mut Ui, key: &str, a: Rect, playing: bool, busy: bool) -> bool {
     let (r, h) = hit(ui, key, a, if playing { tr("Pause") } else { tr("Play") });
@@ -341,7 +330,7 @@ impl Desk {
                             if icon(ui, label, place, glyph, tr(label), on) {
                                 d.visit(route)
                             }
-                        } else if place_icon(ui, label, place, if glyph == Icon::Heart { Icon::HeartLine } else { glyph }, on) {
+                        } else if toolbar::plain_icon(ui, label, place, if glyph == Icon::Heart { Icon::HeartLine } else { glyph }, on) {
                             d.visit(route)
                         }
                     }

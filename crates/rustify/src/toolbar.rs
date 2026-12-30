@@ -1,5 +1,5 @@
-//! The line above the page in the glass version: back and forward, Home next to the search, and
-//! the listener. Only the search is on glass, the rest are plain icons.
+//! The line above the page in the glass version: back and forward, Home next to the search, the
+//! places and the listener. Only the search is on glass, the rest are plain icons.
 
 use super::*;
 use rust_glass::{context::Order, widgets::press::PressEffect};
@@ -7,22 +7,32 @@ use rust_glass::{context::Order, widgets::press::PressEffect};
 /// Between the parts of the line, and between Home and the search, which belong together.
 const APART: f32 = 10.;
 const CLOSE: f32 = 6.;
-/// Room of one arrow, and height of the search.
+/// Room of one arrow and of one place, and height of the search.
 const ARROW: f32 = 36.;
+const PLACE: f32 = 40.;
 const FIELD: f32 = 40.;
+/// The search is at least this wide before all places get a button of their own.
+const SEARCH: f32 = 200.;
+/// Below this width only the arrow back is left.
+const NARROW: f32 = 320.;
 
-/// Where the parts are: the arrows, Home, the field and the picture.
-fn parts(a: Rect) -> [Rect; 4] {
-    let h = a.height();
+/// Where the parts are: the arrows, Home, the field, the places and the picture. Of `places` as many
+/// as the number says have a button, and the others share one more.
+fn parts(a: Rect, places: usize) -> ([Rect; 5], usize) {
+    let (w, h) = (a.width(), a.height());
     // Next to a side panel in a small window the search needs the room more than they do.
-    let gap = if a.width() < 430. { 4. } else { APART };
-    let back = sub(a, 0., 0., 2. * ARROW, h);
-    let me = sub(a, a.width() - h, 0., h, h);
-    let (from, to) = (back.right() + gap, me.left() - gap);
+    let gap = if w < 430. { 4. } else { APART };
+    let back = sub(a, 0., 0., if w < NARROW { ARROW } else { 2. * ARROW }, h);
+    let me = sub(a, w - h, 0., h, h);
+    let free = me.left() - back.right() - 2. * gap - h - CLOSE;
+    let fit = ((free - SEARCH) / PLACE).max(0.) as usize;
+    let (own, all) = if places <= fit { (places, places) } else { (fit.saturating_sub(1), fit.max(1)) };
+    let above = rect(me.left() - all as f32 * PLACE, a.top(), all as f32 * PLACE, h);
+    let (from, to) = (back.right() + gap, above.left() - gap);
     let field = (to - from - h - CLOSE).clamp(40., 520.);
     let whole = h + CLOSE + field;
     let x = (a.center().x - whole * 0.5).clamp(from, (to - whole).max(from)).round();
-    [back, rect(x, a.top(), h, h), rect(x + h + CLOSE, a.top() + (h - FIELD) * 0.5, field, FIELD), me]
+    ([back, rect(x, a.top(), h, h), rect(x + h + CLOSE, a.top() + (h - FIELD) * 0.5, field, FIELD), above, me], own)
 }
 
 /// A layer above the page for something without a panel of its own.
@@ -35,15 +45,62 @@ fn afloat<R>(ctx: &mut Context, id: &str, a: Rect, shown: f32, f: impl FnOnce(&m
     f(&mut ui)
 }
 
+/// An icon without a surface, for Home and the places. The open one is white.
+pub fn plain_icon(ui: &mut Ui, label: &'static str, a: Rect, glyph: Icon, on: bool) -> bool {
+    let (r, h) = hit(ui, label, a, tr(label));
+    let gel = PressEffect::update(ui.ctx, &r, 1.);
+    let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP).clamp(0., 1.);
+    let mut p = ui.painter();
+    p.fill(gel.rect, Corner::Capsule, Color::white(0.1 * h));
+    p.icon(gel.rect.center(), 21. * gel.scale, glyph, muted_color().lerp(text_color(), h.max(t)));
+    drop(p);
+    if r.hovered && !phone::on() {
+        tooltip(ui.ctx, r.id, a, tr(label))
+    }
+    r.clicked()
+}
+
 impl Desk {
+    /// The places above the page, from the left. Those taken out of there are left out.
+    pub fn places_above(&self) -> Vec<(Icon, &'static str, Route)> {
+        let all = library::places();
+        ["Recents", "Local files", "Stats", "Song quiz", "Themes"].iter().filter(|p| self.place_shown(p)).filter_map(|p| all.iter().find(|(_, label, _)| label == p).cloned()).collect()
+    }
+    fn place_open(&self, route: &Route) -> bool {
+        sidebar_index(&self.route) == sidebar_index(route)
+    }
+    fn more_places_id() -> Id {
+        Id::new("more-places")
+    }
     pub fn toolbar(&mut self, ctx: &mut Context, a: Rect, shown: f32, lang_alpha: f32) {
         let ppp = ctx.pixels_per_point;
-        let [back, home, field, me] = parts(a).map(|r| r.snap(ppp));
+        let places = self.places_above();
+        let (all, own) = parts(a, places.len());
+        let [back, home, field, above, me] = all.map(|r| r.snap(ppp));
         // The strokes of the first arrow stand where the page below begins, not its button.
         let back = back.translate(vec2(-8., 0.));
-        self.v.floating[1..4].copy_from_slice(&[back, home.union(field), me]);
+        self.v.floating[1..4].copy_from_slice(&[back, home.union(field), above.union(me)]);
         afloat(ctx, "history", back, shown, |ui| self.history_pair(ui, back));
-        afloat(ctx, "home", home, shown, |ui| self.home_button(ui, home));
+        afloat(ctx, "home", home, shown, |ui| {
+            if plain_icon(ui, "Home", home.shrink(2.), Icon::Home, matches!(self.route, Route::Home(_))) {
+                self.visit(Route::home())
+            }
+        });
+        afloat(ctx, "places", above, shown, |ui| {
+            let slot = |n: usize| Rect::from_center_size(sub(above, n as f32 * PLACE, 0., PLACE, above.height()).center(), Vec2::splat(ARROW));
+            let rest = places.len() > own;
+            for (n, (glyph, label, route)) in places.into_iter().take(own).enumerate() {
+                if plain_icon(ui, label, slot(n), glyph, self.place_open(&route)) {
+                    self.visit(route)
+                }
+            }
+            if rest {
+                self.v.more_places = Some((slot(own), own));
+                if plain_icon(ui, "More pages", slot(own), Icon::Ellipsis, ui.ctx.popup_open(Self::more_places_id())) {
+                    ui.ctx.toggle_popup(Self::more_places_id())
+                }
+            }
+        });
         Panel::new("search", field).presence(shown).corner(button_corner(field.height())).padding(0.).show(ctx, |ui| {
             let opacity = ui.opacity;
             ui.opacity = opacity * lang_alpha;
@@ -59,10 +116,32 @@ impl Desk {
             self.me(ui, me.shrink(4.))
         })
     }
+    /// The places that the line above the page has no room for.
+    pub fn places_menu(&mut self, ctx: &mut Context) {
+        let id = Self::more_places_id();
+        let Some((anchor, own)) = self.v.more_places.take() else {
+            if ctx.popup_open(id) {
+                ctx.set_popup(id, false)
+            }
+            return;
+        };
+        let mut to = None;
+        rust_glass::widgets::popup::popup(ctx, id, anchor, 208., |ui| {
+            for (glyph, label, route) in self.places_above().into_iter().skip(own) {
+                if ui.add(MenuItem::new(tr(label)).icon(glyph).checked(self.place_open(&route))).clicked() {
+                    to = Some(route)
+                }
+            }
+        });
+        if let Some(route) = to {
+            ctx.set_popup(id, false);
+            self.visit(route)
+        }
+    }
     /// Back and forward. One that leads nowhere stays in its place, pale.
     fn history_pair(&mut self, ui: &mut Ui, a: Rect) {
         let mut clicked = None;
-        for (n, (label, glyph, on)) in [("Back", Icon::ChevronLeft, !self.v.past.is_empty()), ("Forward", Icon::ChevronRight, !self.v.forward.is_empty())].into_iter().enumerate() {
+        for (n, (label, glyph, on)) in [("Back", Icon::ChevronLeft, !self.v.past.is_empty()), ("Forward", Icon::ChevronRight, !self.v.forward.is_empty())].into_iter().take((a.width() / ARROW).round() as usize).enumerate() {
             let b = Rect::from_center_size(sub(a, n as f32 * ARROW, 0., ARROW, a.height()).center(), Vec2::splat(ARROW));
             let ready = ui.ctx.animate_bool(ui.make_id((label, "ready")), on, Tuning::SNAP).clamp(0., 1.);
             let pale = Color::white(0.24);
@@ -91,23 +170,6 @@ impl Desk {
             None => (),
         }
     }
-    fn home_button(&mut self, ui: &mut Ui, a: Rect) {
-        let b = a.shrink(2.);
-        let (r, h) = hit(ui, "Home", b, tr("Home"));
-        let gel = PressEffect::update(ui.ctx, &r, 1.);
-        let on = matches!(self.route, Route::Home(_));
-        let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP).clamp(0., 1.);
-        let mut p = ui.painter();
-        p.fill(gel.rect, Corner::Capsule, Color::white(0.1 * h));
-        p.icon(gel.rect.center(), 22. * gel.scale, Icon::Home, muted_color().lerp(text_color(), h.max(t)));
-        drop(p);
-        if r.hovered {
-            tooltip(ui.ctx, r.id, b, tr("Home"))
-        }
-        if r.clicked() {
-            self.visit(Route::home())
-        }
-    }
 }
 
 #[cfg(test)]
@@ -116,13 +178,20 @@ mod tests {
 
     #[test]
     fn the_parts_never_touch_and_the_search_keeps_its_room() {
-        for w in 286..1700 {
+        for (w, places) in (286..1700).flat_map(|w| (0..6).map(move |n| (w, n))) {
             let a = rect(20., 10., w as f32, 44.);
-            let [back, home, field, me] = parts(a);
-            assert!(back.right() < home.left() && home.right() < field.left() && field.right() < me.left(), "{w}");
+            let ([back, home, field, above, me], own) = parts(a, places);
+            assert!(back.right() < home.left() && home.right() < field.left() && field.right() < above.left() && above.right() == me.left(), "{w} {places}");
             assert!(back.left() == a.left() && me.right() == a.right());
-            assert!(field.width() >= 100. && field.width() <= 520., "{w}: {field:?}");
-            if w > 1000 {
+            assert!(field.width() >= 100. && field.width() <= 520., "{w} {places}: {field:?}");
+            // All have a button, or those left over share one.
+            let buttons = own + usize::from(own < places);
+            assert!(own <= places && above.width() == buttons as f32 * PLACE, "{w} {places}: {own}");
+            assert!(own == 0 || field.width() >= SEARCH, "{w} {places}: {field:?}");
+            if w >= 630 {
+                assert_eq!(own, places, "the smallest window has room for all")
+            }
+            if w > 1080 {
                 assert!((home.left() + field.right() - 2. * a.center().x).abs() <= 1.01, "in the middle together");
             }
         }

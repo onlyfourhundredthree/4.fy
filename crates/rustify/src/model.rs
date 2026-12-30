@@ -646,7 +646,7 @@ pub struct Extras {
     pub no_release_alerts: bool,
     /// `spotify:` links, from a browser or Discord say, open the Spotify app and not Fourify.
     pub no_spotify_links: bool,
-    /// Places taken out of the menu on the left, by their English names. Settings lead to each.
+    /// Places taken out of the line above the page, by their English names. Settings lead to each.
     #[serde(default)]
     pub hidden_places: Vec<String>,
     /// From before there were modes. [`Desk::new`] turns it into one.
@@ -887,8 +887,8 @@ pub struct View {
     pub library_open: bool,
     /// The window is too narrow for the library to open at all, as in a small tile.
     pub library_stuck: bool,
-    /// The column has Liked Songs above the list, so that leaves them out.
-    pub liked_apart: bool,
+    /// The button above the page for the places without room there, and how many come before them.
+    pub more_places: Option<(Rect, usize)>,
     /// Where the edge of the library was drawn, and how far it is dragged, past limits too.
     pub library_edge: Rect,
     pub library_pull: f32,

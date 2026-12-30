@@ -169,7 +169,7 @@ impl Walk {
         let [_, back, _, me, _] = self.app.0.v.floating;
         Rect { min: back.min, max: me.max }
     }
-    /// Names in the library column, in reading order. Liked Songs are among the places above it.
+    /// Names in the library column, in reading order.
     fn shelf(&mut self) -> Vec<String> {
         let names: HashSet<String> = self.desk().library().iter().map(|i| i.name.clone()).collect();
         let (edge, player) = (self.desk().v.library_edge, self.desk().v.floating[0]);
@@ -1271,7 +1271,7 @@ async fn the_library_resizes() {
     assert!(w.desk().extra.compact, "a nudge is not enough to open it");
     w.pull(160.).await;
     assert!(!w.desk().extra.compact && w.desk().extra.library_width == 280.);
-    // Folded there is nothing but places and covers. A press on the edge opens it as wide as it was.
+    // Folded there is nothing but covers. A press on the edge opens it as wide as it was.
     w.desk().extra.library_width = 360.;
     w.wait().await;
     w.click("Library width");
@@ -1486,8 +1486,8 @@ async fn zoom_by_keys() {
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn keyboard_alone() {
     let mut w = Walk::playing(NORMAL).await;
-    // Past the buttons, the places and the kinds to the list, which is one stop.
-    let names: HashSet<String> = w.desk().library().iter().map(|i| i.name.clone()).filter(|n| n != "Liked Songs").collect();
+    // Past the buttons and the kinds to the list, which is one stop.
+    let names: HashSet<String> = w.desk().library().iter().map(|i| i.name.clone()).collect();
     let mut stops = 0;
     while !names.contains(&w.on()) {
         w.tap(Key::Tab);
@@ -2340,12 +2340,17 @@ async fn glass_layout() {
         assert_eq!(model::sidebar_index(&w.desk().route), Some([0, 8, 2, 3, 4][n]), "{name}");
         w.save(&format!("86-place-{n}"));
     }
-    let p = w.top("Search");
-    let p = w.host.ctx.access_nodes().iter().filter(|n| n.label == "Search" && n.rect.left() < 300.).map(|n| n.rect.center()).next().unwrap_or(p);
-    w.press(p);
-    w.wait().await;
-    assert!(w.desk().v.searching && matches!(w.desk().route, Route::Search(_)));
-    w.save("86-place-search");
+    // Next to a side panel a small window has room for one button, which leads to all of them.
+    let mut w2 = Walk::playing(SMALL).await;
+    w2.desk().v.pane = Pane::Queue;
+    w2.wait().await;
+    assert!(w2.find("Themes").is_none());
+    w2.click("More pages");
+    w2.wait().await;
+    w2.save("86-more-pages");
+    w2.click("Themes");
+    w2.wait().await;
+    assert_eq!(w2.desk().route, Route::Themes);
 
     w.host.ctx.set_focus(None);
     w.go(Route::Settings).await;

@@ -945,10 +945,6 @@ pub fn active_button(theme: &css::CustomTheme) -> (Color, Color, Color) {
         }
     }
 }
-/// What lies behind the chosen one of several lines or places.
-pub fn chosen(t: f32) -> Color {
-    Color::white(0.1 * t)
-}
 /// The surface of a button: a light fill, over the page and on glass alike. It swells under the
 /// finger, stretches after it and lights up where it is touched. `on` is how much of its color it
 /// has. Returns where it is now and the color of its words.

@@ -58,9 +58,18 @@ fn follow_counts(followers: u64, following: u64) -> String {
     format!("{} • {following}", i18n::tn("{count} follower", "{count} followers", followers))
 }
 
-/// The places that can be taken out of the menu on the left: all but Home, the library and the
-/// settings. The Spotify look has only the last five, above the page.
-pub const OPTIONAL_PLACES: [&str; 7] = ["Search", "Liked Songs", "Recents", "Local files", "Themes", "Stats", "Song quiz"];
+/// The pages with a button above every other page, which can be taken out of there. On a phone Liked
+/// Songs are among them, elsewhere they are the first in the library.
+pub fn places() -> [(Icon, &'static str, Route); 6] {
+    [
+        (Icon::HeartLine, "Liked Songs", Route::item(LIKED)),
+        (Icon::Clock, "Recents", Route::Recents(0)),
+        (Icon::Folder, "Local files", Route::Files),
+        (Icon::Palette, "Themes", Route::Themes),
+        (Icon::Chart, "Stats", Route::Stats),
+        (Icon::Flash, "Song quiz", Route::Quiz),
+    ]
+}
 
 /// Library filters. At most four choices; none selected means everything.
 pub const KINDS: [&str; 6] = ["Playlists", "Albums", "Artists", "Podcasts", "Audiobooks", "Folders"];
@@ -71,11 +80,8 @@ const RAIL_ITEM: f32 = 54.;
 /// Widths that covers in the column come close to, with a name below them and without.
 const COVER: f32 = 124.;
 const SMALL_COVER: f32 = 80.;
-/// Height of a place in the column, and how high the column has to be for that.
-const PLACE: f32 = 38.;
-const TALL: f32 = 560.;
-/// Between the places and the library, with the line in the middle.
-const LIBRARY_GAP: f32 = 17.;
+/// Height of the line with the name of the library.
+const HEAD: f32 = 38.;
 
 /// A filtered and sorted library, kept until something it is made of changes.
 pub struct Found {
@@ -85,8 +91,6 @@ pub struct Found {
     kind: Option<usize>,
     sort: LibrarySort,
     q: String,
-    /// Without Liked Songs, which are among the places above the list.
-    apart: bool,
     items: Rc<Vec<LibraryItem>>,
 }
 /// How an entry is drawn: a line of text, a cover next to two lines, or just a cover this large.
@@ -230,8 +234,7 @@ impl Desk {
         let sort = self.extra.library_sort;
         let search = !q.trim().is_empty();
         let pages = if search { self.pages.len() } else { 0 };
-        let apart = slot < 2 && self.v.liked_apart && !search;
-        if let Some(f) = self.v.found[slot].as_ref().filter(|f| Arc::ptr_eq(&f.page, &page) && (f.pages, f.kind, f.sort, f.apart) == (pages, kind, sort, apart) && f.q == q) {
+        if let Some(f) = self.v.found[slot].as_ref().filter(|f| Arc::ptr_eq(&f.page, &page) && (f.pages, f.kind, f.sort) == (pages, kind, sort) && f.q == q) {
             return Some(f.items.clone());
         }
         // A search looks into folders too. Those that are not loaded yet join in when they arrive.
@@ -255,7 +258,7 @@ impl Desk {
             Page::Library(l) => &l.items[..],
             _ => &[],
         });
-        let mut items = if slot == 2 {
+        let items = Rc::new(if slot == 2 {
             let plays = self.v.library_plays.entry(route.clone()).or_default();
             let held: Vec<_> = all
                 .map(|i| {
@@ -266,38 +269,13 @@ impl Desk {
             filter(held.iter(), kind, &q, sort)
         } else {
             filter(all, kind, &q, sort)
-        };
-        if apart {
-            items.retain(|i| i.kind != LibraryKind::LikedSongs)
-        }
-        let items = Rc::new(items);
-        self.v.found[slot] = Some(Found { page, pages, kind, sort, q, apart, items: items.clone() });
+        });
+        self.v.found[slot] = Some(Found { page, pages, kind, sort, q, items: items.clone() });
         Some(items)
     }
-    /// Where [`sidebar_index`] says they are. Home is above the page, next to the search.
-    fn places(&self) -> [(Icon, &'static str, Route); 9] {
-        // Among the outlines of the other places a filled heart would stand out.
-        let heart = if css::spotify() { Icon::Heart } else { Icon::HeartLine };
-        [
-            (Icon::Home, "Home", Route::home()),
-            (Icon::Search, "Search", Route::Search(String::new())),
-            (heart, "Liked Songs", Route::item(LIKED)),
-            (Icon::Clock, "Recents", Route::Recents(0)),
-            (Icon::Folder, "Local files", Route::Files),
-            (Icon::Palette, "Themes", Route::Themes),
-            (Icon::Chart, "Stats", Route::Stats),
-            (Icon::Flash, "Song quiz", Route::Quiz),
-            (Icon::Books, "Library", Route::library()),
-        ]
-    }
-    /// Whether the place called `label`, as in [`Desk::places`], is in the menu. Home, the library
-    /// and the settings always are.
+    /// Whether the place called `label`, as in [`places`], is above the page.
     pub fn place_shown(&self, label: &str) -> bool {
-        !OPTIONAL_PLACES.contains(&label) || !self.extra.hidden_places.iter().any(|h| h == label)
-    }
-    /// The places in the menu, each with where [`sidebar_index`] says it is.
-    fn shown_places(&self) -> Vec<(usize, (Icon, &'static str, Route))> {
-        self.places().into_iter().enumerate().filter(|(_, (_, label, _))| self.place_shown(label)).collect()
+        !self.extra.hidden_places.iter().any(|h| h == label)
     }
     /// The page with the listener's own files, not the downloads it shares a place with.
     pub fn go_local(&mut self) {
@@ -309,7 +287,6 @@ impl Desk {
             self.v.files_tab = 0;
         }
         self.v.focus_search = matches!(&route, Route::Search(_));
-        // Settings are below everything else.
         let index = sidebar_index(&route).unwrap_or(usize::MAX);
         self.navigate_side(route, index)
     }
@@ -324,76 +301,25 @@ impl Desk {
             self.save()
         }
     }
-    /// The library column: the places, everything saved, and the settings.
+    /// The library column: its name, the kinds and everything saved.
     pub fn shelf(&mut self, ui: &mut Ui) {
         let a = ui.available();
-        let w = a.width() - 32.;
-        // A low window needs the room for the library. The rest is in reach from there or above
-        // the page.
-        let tall = a.height() >= TALL;
-        // Liked Songs taken out of the menu are back in the list.
-        self.v.liked_apart = tall && self.place_shown("Liked Songs");
-        let mut y = 10.;
-        if tall {
-            let rows: Vec<_> = self.shown_places().into_iter().filter(|(n, _)| (1..8).contains(n)).collect();
-            let high = PLACE * rows.len() as f32;
-            self.place_rows(ui, sub(a, 8., y, a.width() - 16., high), &rows);
-            y += high + 8.;
-            let b = sub(a, 8., a.height() - PLACE - 8., a.width() - 16., PLACE);
-            let on = self.route == Route::Settings;
-            let t = ui.ctx.animate_bool(ui.make_id("settings-on"), on, Tuning::SNAP).clamp(0., 1.);
-            ui.painter().fill(b, 10., chosen(t));
-            if place(ui, b, Icon::Gear, "Settings", on) {
-                self.visit(Route::Settings)
-            }
-        } else {
-            let places: Vec<_> = self.shown_places().into_iter().filter(|(n, _)| [1, 3, 4, 5, 6, 7].contains(n)).map(|(_, p)| p).collect();
-            let at = sidebar_index(&self.route);
-            // As wide as six would be, and in the middle when fewer are left.
-            let cell = (w - 20.) / 6.;
-            let left = 16. + (w - places.len() as f32 * (cell + 4.) + 4.) * 0.5;
-            for (n, (i, label, route)) in places.iter().cloned().enumerate() {
-                let c = sub(a, left + n as f32 * (cell + 4.), y, cell, 48.);
-                let (r, h) = hit(ui, label, c, tr(label));
-                let t = ui.ctx.animate_bool(r.id.with("on"), at == sidebar_index(&route), Tuning::SNAP);
-                let color = muted_color().lerp(WHITE, h.max(t));
-                ui.painter().fill(c, 10., Color::white(0.1 * t + 0.06 * h * (1. - t)));
-                ui.painter().icon(vec2(c.center().x, c.top() + 17.), 18., i, color);
-                center(ui, sub(c, 1., 27., cell - 2., 16.), tr(label), 11.5, Weight::Medium, color);
-                if r.clicked() {
-                    self.visit(route)
-                }
-            }
-            if !places.is_empty() {
-                y += 56.
-            }
-        }
-        y += LIBRARY_GAP - 8.;
-        // The name of the list is a place too, the whole library on a page.
-        let b = sub(a, 8., y, a.width() - 16., PLACE);
-        let whole = self.route == Route::library();
-        if !tall {
-            let t = ui.ctx.animate_bool(ui.make_id("library-on"), whole, Tuning::SNAP).clamp(0., 1.);
-            ui.painter().fill(b, 10., chosen(t));
-        }
-        self.library_line(ui, b, whole);
-        y += PLACE + 2.;
-        self.kinds_line(ui, sub(a, 0., y, a.width(), 28.), 16.);
-        let bottom = a.bottom() - if tall { PLACE + 12. } else { 0. };
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 38.), max: vec2(a.right(), bottom) }, false)
+        self.library_line(ui, sub(a, 8., 10., a.width() - 16., HEAD));
+        self.kinds_line(ui, sub(a, 0., 12. + HEAD, a.width(), 28.), 16.);
+        self.items(ui, Rect { min: a.min + vec2(0., 50. + HEAD), max: a.max }, false)
     }
     /// The name of the library, its search, order and the plus. The search opens in this line: the
     /// name leaves to the left, the magnifier goes after it and becomes the cross that ends the
     /// search, and the field grows in the room behind it.
-    fn library_line(&mut self, ui: &mut Ui, a: Rect, whole: bool) {
+    fn library_line(&mut self, ui: &mut Ui, a: Rect) {
         let on = self.v.library_search;
         let t = ui.ctx.animate_bool(ui.make_id("search-open"), on, Tuning::new(0.36, 1.)).clamp(0., 1.);
-        let b = sub(a, 8., (PLACE - 28.) * 0.5, a.width() - 16., 28.);
+        let b = sub(a, 8., (HEAD - 28.) * 0.5, a.width() - 16., 28.);
         let w = b.width();
         // Whole pixels, so that all that moves keeps its distance.
         let ppp = ui.ctx.pixels_per_point;
         let gone = ((w - 92.) * t * ppp).round() / ppp;
-        let name = place_moved(ui, a, None, "Library", whole, (!on, gone, 1. - smoothstep(0.1, 0.75, t)));
+        let name = library_name(ui, a, !on, gone, 1. - smoothstep(0.1, 0.75, t));
         // The second click of a double click on the cross is not meant for the name that comes back.
         if name && t < 0.5 {
             self.visit(Route::library())
@@ -407,31 +333,6 @@ impl Desk {
         self.sort_button(ui, sub(b, w - 60., 0., 28., 28.), tr("Sort and view"));
         if icon(ui, "create", sub(b, w - 28., 0., 28., 28.), Icon::Plus, tr("Create playlist or folder"), false) {
             self.popup(ui.ctx, Menu::Create)
-        }
-    }
-    /// The places as lines. The mark of the open one slides from line to line, and to the library
-    /// below them.
-    fn place_rows(&mut self, ui: &mut Ui, a: Rect, rows: &[(usize, (Icon, &'static str, Route))]) {
-        let at = sidebar_index(&self.route);
-        // A folder has a line of its own in the list. A place taken out of the menu has none.
-        let line = match at {
-            Some(8) if self.route == Route::library() => Some(rows.len() as f32 * PLACE + LIBRARY_GAP),
-            Some(n) => rows.iter().position(|(m, _)| *m == n).map(|k| k as f32 * PLACE),
-            None => None,
-        };
-        let last = ui.make_id("place-last");
-        if let Some(y) = line {
-            ui.ctx.set(last, y)
-        }
-        let to: f32 = ui.ctx.get(last);
-        let y = ui.ctx.animate(ui.make_id("place-at"), to, Tuning::SNAP);
-        let shown = ui.ctx.animate_bool(ui.make_id("place-shown"), line.is_some(), Tuning::SNAP).clamp(0., 1.);
-        let mark = sub(a, 0., y, a.width(), PLACE);
-        ui.painter().fill(mark, 10., chosen(shown));
-        for (k, (n, (i, label, route))) in rows.iter().cloned().enumerate() {
-            if place(ui, sub(a, 0., k as f32 * PLACE, a.width(), PLACE), i, label, at == Some(n)) {
-                self.visit(route)
-            }
         }
     }
     /// The search field of the library alone, which is `whole` points wide once `t` is 1.
@@ -745,34 +646,18 @@ impl Desk {
     /// The library folded to covers. A press on its edge opens it again.
     pub fn rail(&mut self, ui: &mut Ui) {
         let a = ui.available();
-        let at = sidebar_index(&self.route);
-        self.v.liked_apart = self.place_shown("Liked Songs");
-        let line = |ui: &mut Ui, y: f32, i: Icon, label: &'static str, on: bool| {
-            let b = sub(a, a.width() * 0.5 - 22., y, 44., 34.);
-            let (r, h) = hit(ui, label, b, tr(label));
-            let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP);
-            ui.painter().fill(b, 10., Color::white(0.06 * h * (1. - t) + 0.1 * t));
-            ui.painter().icon(b.center(), 19., i, place_color(i, h, t));
-            if r.hovered {
-                beside(ui, r.id, b, tr(label))
-            }
-            r.clicked()
-        };
-        let mut y = 12.;
-        for (n, (i, label, route)) in self.shown_places().into_iter().filter(|(n, _)| *n > 0) {
-            if line(ui, y, i, label, at == Some(n)) {
-                self.visit(route)
-            }
-            y += 36.
+        let b = sub(a, a.width() * 0.5 - 22., 12., 44., 34.);
+        let (r, h) = hit(ui, "Library", b, tr("Library"));
+        let t = ui.ctx.animate_bool(r.id.with("on"), self.route == Route::library(), Tuning::SNAP).clamp(0., 1.);
+        ui.painter().fill(b, 10., Color::white(0.06 * h * (1. - t) + 0.1 * t));
+        ui.painter().icon(b.center(), 20., Icon::Books, muted_color().lerp(text_color(), h.max(t).max(0.3)));
+        if r.hovered {
+            beside(ui, r.id, b, tr("Library"))
         }
-        let mut bottom = a.bottom();
-        if a.height() >= TALL {
-            if line(ui, a.height() - 46., Icon::Gear, "Settings", self.route == Route::Settings) {
-                self.visit(Route::Settings)
-            }
-            bottom -= 50.
+        if r.clicked() {
+            self.visit(Route::library())
         }
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 8.), max: vec2(a.right(), bottom) }, true)
+        self.items(ui, Rect { min: a.min + vec2(0., 56.), max: a.max }, true)
     }
     /// The library as covers, for people who search by eye. It follows the filters of the column.
     pub fn library_page(&mut self, ui: &mut Ui, route: &Route) {
@@ -2169,28 +2054,22 @@ impl Desk {
             self.startup = None;
         }
     }
-    /// Which places the menu on the left has. Each one opens from here, in the menu or not.
+    /// Which places are above the page. Each one opens from here, up there or not.
     fn menu_settings(&mut self, ui: &mut Ui, q: &str) {
         let searching = !q.is_empty();
-        // The Spotify look keeps its search field and has Liked Songs in the library. A phone has
-        // Search in its tabs, and the other places in the line on top.
-        let phone = phone::on();
-        let places: Vec<_> = self
-            .places()
-            .into_iter()
-            .filter(|(_, label, _)| OPTIONAL_PLACES.contains(label) && !(css::spotify() && matches!(*label, "Search" | "Liked Songs")) && !(phone && *label == "Search"))
-            .collect();
+        // Liked Songs are in the library, and only the phone has a button for them.
+        let liked = phone::on() && !css::spotify();
         if !searching {
             group(ui, tr("Menu"));
-            let note = if phone {
-                tr("Turned off, a place leaves the line at the top and opens from here.")
-            } else {
+            let note = if css::spotify() && !phone::on() {
                 tr("Turned off, a place leaves the menu on the left and opens from here.")
+            } else {
+                tr("Turned off, a place leaves the line at the top and opens from here.")
             };
             ui.styled_text(note, TextStyle::new(14.).wrap(ui.available_width()), muted_color());
         }
         let open = button_width(ui, tr("Open"), 14., 32., 64.);
-        for (_, label, route) in places {
+        for (_, label, route) in places().into_iter().filter(|(_, label, _)| liked || *label != "Liked Songs") {
             if searching {
                 if !settings_hit_any(q, &[label, "Menu"]) {
                     continue;
@@ -2352,39 +2231,27 @@ impl Desk {
         r.changed()
     }
 }
-/// One line of the places. `label` is not translated yet.
-fn place(ui: &mut Ui, a: Rect, i: Icon, label: &'static str, on: bool) -> bool {
-    place_moved(ui, a, Some(i), label, on, (true, 0., 1.))
-}
-/// [`place`], with whether it can be pressed, how far its name has gone to the left, and how much of
-/// that can still be seen. Without an icon it is a quiet heading.
-fn place_moved(ui: &mut Ui, a: Rect, i: Option<Icon>, label: &'static str, on: bool, (live, gone, shown): (bool, f32, f32)) -> bool {
-    let id = ui.make_id(label);
+/// The name of the library, with whether it can be pressed, how far it has gone to the left, and how
+/// much of it can still be seen. A press on it opens the whole library on a page.
+fn library_name(ui: &mut Ui, a: Rect, live: bool, gone: f32, shown: f32) -> bool {
+    let id = ui.make_id("Library");
     let (clicked, h, down) = if live {
-        let (r, h) = hit(ui, label, a, tr(label));
+        let (r, h) = hit(ui, "Library", a, tr("Library"));
         (r.clicked(), h, press(ui, &r))
     } else {
         // The light of the pointer goes out, it does not vanish.
         let [h, down] = [("hover", Tuning::SNAP), ("down", Tuning::PRESS)].map(|(key, tuning)| ui.ctx.animate_bool(id.with(key), false, tuning));
         (false, h, down)
     };
-    let t = ui.ctx.animate_bool(id.with("on"), on, Tuning::SNAP).clamp(0., 1.);
-    ui.painter().fill(a.shrink(down * 2.), 10., Color::white(0.06 * h * (1. - t)));
+    ui.painter().fill(a.shrink(down * 2.), 10., Color::white(0.06 * h));
     if shown > 0.001 {
         let (opacity, mask) = (ui.opacity, ui.mask);
         if gone > 0. {
             ui.opacity = opacity * shown;
             ui.mask = ui.painter().add_mask(a, 12., false, rust_glass::paint::Feather { left: 12., ..Default::default() })
         }
-        let b = a.translate(vec2(-gone, 0.));
-        let (x, rest) = match i {
-            Some(i) => {
-                ui.painter().icon(vec2(b.left() + 22., b.center().y), 19. - down * 2., i, place_color(i, h, t));
-                (44., muted_color().lerp(text_color(), 0.3))
-            }
-            None => (12., faint_color()),
-        };
-        text(ui, sub(b, x, 0., b.width() - x - 8., b.height()), tr(label), 14.5, Weight::Semibold, rest.lerp(text_color(), h.max(t)));
+        // It begins where the covers below it do.
+        text(ui, sub(a, 8. - gone, 0., a.width() - 16., a.height()), tr("Library"), 17., Weight::Bold, text_color());
         (ui.opacity, ui.mask) = (opacity, mask)
     }
     clicked
@@ -2427,13 +2294,6 @@ pub fn search_cross(ui: &mut Ui, a: Rect, t: f32, on: bool) -> bool {
         tooltip(ui.ctx, r.id, r.rect, label)
     }
     r.clicked()
-}
-fn place_color(i: Icon, hover: f32, on: f32) -> Color {
-    match i {
-        Icon::Heart if css::spotify() => PINK,
-        _ if css::spotify() => muted_color().lerp(WHITE, hover).lerp(accent_color(), on),
-        _ => muted_color().lerp(text_color(), hover.max(on).max(0.3)),
-    }
 }
 /// Width of the control in most settings lines. Three choices next to each other need the lower
 /// limit. The label wraps then.
@@ -2669,7 +2529,7 @@ mod tests {
         assert_eq!(hidden, ["Stats", "Song quiz"]);
         set_shown(&mut hidden, "Stats", true);
         assert_eq!(hidden, ["Song quiz"]);
-        assert!(!OPTIONAL_PLACES.iter().any(|p| ["Home", "Library", "Settings"].contains(p)), "these always stay");
+        assert!(!places().iter().any(|(_, p, _)| ["Home", "Library", "Settings"].contains(p)), "these always stay");
     }
     #[test]
     fn the_account_card_leads_to_the_own_profile_and_counts_its_people() {

@@ -383,6 +383,7 @@ impl Desk {
         }
         self.recent_searches(ctx);
         self.library_menu(ctx);
+        self.places_menu(ctx);
         self.more_menu(ctx, if expand > 0.5 { f32::MAX } else { bar.width() });
         self.leave_mix(ctx)
     }
