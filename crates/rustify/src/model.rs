@@ -8,7 +8,7 @@ pub const LOCAL: &str = "rustify:files";
 pub fn has_lyrics(uri: &str) -> bool {
     uri.starts_with("spotify:track:") || youtube::is_track(uri)
 }
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Route {
     Home(String),
     Search(String),
@@ -45,6 +45,11 @@ impl Route {
     /// Whether it needs nothing from Spotify, so that there is no page to load.
     pub fn is_local(&self) -> bool {
         matches!(self, Self::Settings | Self::Themes | Self::Theme(_) | Self::Stats | Self::Compare(_) | Self::Quiz)
+    }
+    /// Whether the app can open on this page the next time. What came in with a link, a game and the
+    /// cards of a shelf are gone with the app.
+    pub fn comes_back(&self) -> bool {
+        !matches!(self, Self::Compare(_) | Self::Quiz | Self::Profile | Self::Lyrics(_) | Self::Cards(_))
     }
     pub fn uri(&self) -> &str {
         match self {
@@ -287,7 +292,7 @@ pub fn apply_playlist_covers(page: &mut Page, covers: &HashMap<String, String>) 
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Pane {
     #[default]
     None,
@@ -577,11 +582,38 @@ pub fn playlist_sort_order(tracks: &[Track], setting: PlaylistSortSetting) -> Ve
     });
     order
 }
+/// What is open in the window, so that the app opens the way it was closed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Left {
+    /// The page, or the last one before it that is there again after a start.
+    pub page: Option<Route>,
+    /// The panel on the right.
+    pub pane: Pane,
+    pub queue_tab: u8,
+    /// The library was opened by hand where the window folds it.
+    pub library: bool,
+}
+impl Left {
+    /// The page to open again: this one, or the last one before it that is there after a start.
+    pub fn page_of<'a>(now: &'a Route, past: &'a [Route]) -> Option<&'a Route> {
+        std::iter::once(now).chain(past.iter().rev()).find(|r| r.comes_back())
+    }
+}
+/// Something a later version wrote and this one does not know is the usual value, and not a reason to
+/// lose all the settings.
+fn or_usual<'de, D: serde::Deserializer<'de>, T: Default + serde::de::DeserializeOwned>(d: D) -> Result<T, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Extras {
     /// Version of the interface. `None` until the listener has chosen one.
+    #[serde(deserialize_with = "or_usual")]
     pub skin: Option<Skin>,
+    #[serde(deserialize_with = "or_usual")]
+    pub left: Left,
     pub last_volume: Option<f32>,
     pub history: Vec<String>,
     /// Songs played here, the latest first.

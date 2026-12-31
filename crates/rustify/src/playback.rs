@@ -759,6 +759,10 @@ impl Desk {
     /// Opens `pane` in the inspector, or closes it when it is open already.
     pub fn flip(&mut self, pane: Pane) {
         self.v.pane = if self.v.pane == pane { Pane::None } else { pane };
+        self.pane_opened()
+    }
+    /// The panels with devices ask for them when they open.
+    pub fn pane_opened(&mut self) {
         match self.v.pane {
             Pane::Connect => self.connect.refresh(),
             Pane::AudioOutput if self.v.outputs.is_none() => self.jobs.outputs(),

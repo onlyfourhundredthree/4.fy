@@ -417,6 +417,7 @@ impl Desk {
                 d.v.restore = Some(r)
             }
         }
+        d.open_as_left();
         d.v.history_loading = true;
         d.v.transition = Transition::Reveal;
         d.v.transition_at = -1.;
@@ -424,6 +425,30 @@ impl Desk {
         d.jobs.history();
         d.updater.check(false);
         d
+    }
+    /// Opens what was open when the app was closed. Back leads home from there.
+    pub(crate) fn open_as_left(&mut self) {
+        let Left { page, pane, queue_tab, library } = self.extra.left.clone();
+        if let Some(r) = page.filter(|r| r.comes_back() && *r != self.route) {
+            self.v.past.push(self.route.clone());
+            self.switch(r)
+        }
+        self.v.library_open = library;
+        // On a phone a panel covers the page, and the app opens on a page.
+        if !cfg!(target_os = "android") {
+            (self.v.pane, self.v.queue_tab) = (pane, queue_tab.min(1));
+            self.pane_opened()
+        }
+    }
+    /// Notes what is open, for the next start.
+    fn note_open(&mut self) {
+        let page = Left::page_of(&self.route, &self.v.past);
+        let (v, left) = (&self.v, &self.extra.left);
+        if left.page.as_ref() == page && (left.pane, left.queue_tab, left.library) == (v.pane, v.queue_tab, v.library_open) {
+            return;
+        }
+        self.extra.left = Left { page: page.cloned(), pane: v.pane, queue_tab: v.queue_tab, library: v.library_open };
+        self.save()
     }
     pub fn history_items(&self) -> Vec<RecentItem> {
         merge_search_history(
@@ -581,6 +606,11 @@ impl Desk {
     pub fn shutdown(&mut self, ctx: &mut Context) {
         // Signing out stops playback but keeps the listening position for the
         // same account, just like closing and reopening the app.
+        self.note_open();
+        if self.v.logout {
+            // The next one to sign in may be somebody else.
+            self.extra.left.page = None
+        }
         self.save();
         self.connect.close();
         self.quiz_quit();
@@ -1859,6 +1889,7 @@ impl Desk {
         }
     }
     pub fn tick(&mut self, ctx: &mut Context) {
+        self.note_open();
         self.themes_tick(ctx);
         if self.v.loading_since.is_none() && self.loading.contains_key(&self.route) {
             self.v.loading_since = Some(ctx.time);
@@ -2486,8 +2517,30 @@ fn library_stale(age: Duration, back: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::{Extras, Left, Pane, Route, Skin};
     use super::{iso, library_stale, merge_search_history, presence_stale, restore_for_account, same_folder, seek_target, RecentItem};
     use std::time::Duration;
+
+    #[test]
+    fn the_app_opens_the_way_it_was_left() {
+        let list = Route::item("spotify:playlist:road");
+        assert_eq!(Left::page_of(&Route::Settings, &[list.clone()]), Some(&Route::Settings));
+        let past = [Route::home(), list.clone(), Route::Cards("all".into())];
+        assert_eq!(Left::page_of(&Route::Quiz, &past), Some(&list), "a game and the cards of a shelf are gone with the app");
+        assert_eq!(Left::page_of(&Route::Quiz, &[]), None);
+
+        for page in [Route::home(), Route::Search("rain".into()), Route::library(), list, Route::Recents(50), Route::Files, Route::Theme("nord".into()), Route::Stats, Route::User("spotify:user:me".into())] {
+            let left = Left { page: Some(page), pane: Pane::Lyrics, queue_tab: 1, library: true };
+            let all = Extras { left: left.clone(), skin: Some(Skin::Spotify), zoom: 2, ..Default::default() };
+            let json = serde_json::to_string(&all).unwrap();
+            assert_eq!(serde_json::from_str::<Extras>(&json).unwrap().left, left);
+            // A version that knows more may have written it. The other settings stay.
+            let later = json.replace("\"pane\":\"Lyrics\"", "\"pane\":\"Hologram\"").replace("\"skin\":\"Spotify\"", "\"skin\":\"Paper\"");
+            let read: Extras = serde_json::from_str(&later).unwrap();
+            assert_eq!((read.left, read.skin, read.zoom), (Left::default(), None, 2));
+        }
+        assert_eq!(serde_json::from_str::<Extras>("{}").unwrap().left, Left::default());
+    }
 
     #[test]
     fn a_library_is_read_again_after_ten_minutes_or_back_in_the_window_after_one() {
