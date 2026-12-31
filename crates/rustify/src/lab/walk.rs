@@ -594,10 +594,11 @@ async fn spotify_version() {
     }
     let nameless: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.role.clickable() && n.label.is_empty()).map(|n| n.rect).collect();
     assert!(nameless.is_empty(), "controls without a name at {nameless:?}");
-    // Opening a page closes the lyrics that lie over it.
+    // The lyrics are beside the page, so another page leaves them open.
     w.desk().v.pane = Pane::Lyrics;
     w.go(Route::home()).await;
-    assert!(w.desk().v.pane == Pane::None);
+    assert!(w.desk().v.pane == Pane::Lyrics);
+    w.desk().v.pane = Pane::None;
     // And back, with everything that belongs to the glass.
     w.app.0.set_skin(&mut w.host.ctx, Skin::Glass);
     w.wait().await;
@@ -621,7 +622,7 @@ async fn spotify_sidebar() {
     w.at(art);
     w.frames(40);
     w.save("sb-2-song-hover");
-    for name in ["Share", "Song options", "Hide Now Playing view", "Open queue", "Show all"] {
+    for name in ["Share", "Song options", "Close panel", "Open queue", "Show all"] {
         assert!(w.find(name).is_some(), "{name} is missing");
     }
     w.events(&[E::Scroll(vec2(0., -2000.))]);
@@ -654,12 +655,14 @@ async fn spotify_sidebar() {
     assert_eq!(titles[..3], [&*next[0], &*next[1], &*next[0]]);
     w.wait().await;
     w.save("sb-7-played-here");
-    // Lyrics take the place of the page, and the panel closes at once.
-    w.desk().v.pane = Pane::Lyrics;
-    w.frames(2);
-    assert!(w.find("Recently played").is_none() && w.find("Show Now Playing view").is_some());
+    // The tabs lead from there to the lyrics, and back.
+    w.click("Lyrics");
     w.wait().await;
+    assert!(w.desk().v.pane == Pane::Lyrics && w.find("Recently played").is_none());
     w.save("sb-9-lyrics");
+    w.click("Queue");
+    w.wait().await;
+    assert!(w.desk().v.pane == Pane::Queue);
 }
 /// Lyrics with held and quick words, a pause, and lines that not everybody can read.
 fn sung_page() -> Page {
@@ -842,7 +845,7 @@ async fn the_song_closes_to_a_strip() {
     w.save("np-7-narrow-devices");
     w.desk().v.pane = Pane::Details;
     w.wait().await;
-    w.click("Hide Now Playing view");
+    w.click("Close panel");
     w.frames(1);
     assert!(w.desk().v.pane == Pane::None && w.find(show).is_some(), "it is gone at once");
     // Without a song there is nothing to show.

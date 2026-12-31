@@ -1,5 +1,5 @@
-//! The panel on the right of the Spotify version: the song that plays, the queue with what was
-//! played before, and devices.
+//! The panel on the right of the Spotify version: the queue with what was played before, the lyrics,
+//! devices, and the song that plays. A line of tabs above them leads from one to the other.
 use super::*;
 use changes::Change;
 use menus::Menu;
@@ -19,7 +19,11 @@ const OPENS: f64 = 0.2;
 const PAD: f32 = 14.4;
 /// Rows reach this much further out than their covers.
 const ROW_PAD: f32 = 7.2;
-const HEAD: f32 = 57.6;
+/// The line of tabs, and the line below it that some of the views have.
+const TABS: f32 = 54.;
+const HEAD: f32 = 40.;
+/// Every view, by the number its state is kept under.
+const PANES: [Pane; 5] = [Pane::Queue, Pane::Connect, Pane::AudioOutput, Pane::Details, Pane::Lyrics];
 const ROW: f32 = 57.6;
 const COVER: f32 = 43.2;
 const GAP: f32 = 14.4;
@@ -115,7 +119,7 @@ impl Desk {
     /// The closed panel. The song shines through it under the pointer, and a press opens it.
     pub fn side_strip(&mut self, ui: &mut Ui, a: Rect, peek: f32) {
         if peek > 0.005 {
-            let b = rect(a.left(), a.top(), self.side_width(), a.height());
+            let b = rect(a.left(), a.top() + TABS, self.side_width(), a.height() - TABS);
             self.side_views(ui, b, [Some((3, PEEK_SHOWN * peek.min(1.))), None], |d, ui, _| d.side_view(ui, Pane::Details))
         }
         let (r, h) = hit(ui, "show", a, tr("Show Now Playing view"));
@@ -164,9 +168,8 @@ impl Desk {
         }
         ui.focusable(id)
     }
-    /// What is open next to the page: the song that plays, the queue, or devices.
+    /// What is open next to the page: the queue, the lyrics, devices, or the song that plays.
     pub fn side_panel(&mut self, ui: &mut Ui) {
-        const PANES: [Pane; 4] = [Pane::Queue, Pane::Connect, Pane::AudioOutput, Pane::Details];
         let code = |p: Pane| PANES.iter().position(|x| *x == p).unwrap_or(3) as u8;
         let now = ui.ctx.time;
         if self.v.pane_seen != Some(self.v.pane) {
@@ -188,47 +191,106 @@ impl Desk {
         let t = t * t * (3. - 2. * t);
         let old = self.v.pane_prev.map(|p| (code(p), 1. - t));
         let shown = if old.is_some() { t } else { 1. };
-        self.side_views(ui, a, [old, Some((code(self.v.pane), shown))], |d, ui, n| d.side_view(ui, PANES[n as usize]))
+        let views = [old, Some((code(self.v.pane), shown))];
+        self.side_tabs(ui, a);
+        self.side_views(ui, Rect { min: vec2(a.left(), a.top() + TABS), max: a.max }, views, |d, ui, n| d.side_view(ui, PANES[n as usize]))
+    }
+    /// The way from one view to the next, to the full screen, and out. A panel without room for the
+    /// names has icons instead.
+    fn side_tabs(&mut self, ui: &mut Ui, a: Rect) {
+        let place = |x: f32| Rect::from_center_size(vec2(a.right() - x, a.top() + TABS * 0.5), Vec2::splat(28.));
+        let (glyph, label) = if self.v.fullscreen { (Icon::ArrowsIn, tr("Leave full screen")) } else { (Icon::ArrowsOut, tr("Full screen")) };
+        let tabs = [
+            (Pane::Queue, Icon::MusicQueue, tr("Queue|tab")),
+            (Pane::Lyrics, Icon::Lyrics, tr("Lyrics|tab")),
+            (Pane::Connect, Icon::Connect, tr("Devices")),
+            (Pane::Details, Icon::TrackDetails, tr("Details|tab")),
+        ];
+        let words = tabs.map(|t| ui.ctx.measure(t.2, SMALL, Weight::Bold).x);
+        let gap = ((a.width() - PAD - 80. - words.iter().sum::<f32>()) / 3.).min(20.);
+        let mut x = PAD;
+        let mut to = None;
+        for (n, (pane, glyph, label)) in tabs.into_iter().enumerate() {
+            let on = self.v.pane == pane;
+            if gap < 9. {
+                if icon(ui, ("side-tab", n), Rect::from_center_size(vec2(a.left() + PAD + 11. + 36. * n as f32, a.top() + TABS * 0.5), Vec2::splat(32.)), glyph, label, on) {
+                    to = Some(pane)
+                }
+                continue;
+            }
+            let b = sub(a, x, 8., words[n], TABS - 16.);
+            let (r, h) = hit(ui, ("side-tab", n), b.expand2(vec2(gap * 0.4, 0.)), label);
+            if let Some(node) = ui.ctx.access_edit(r.id) {
+                node.role = rust_glass::accessibility::Role::Tab;
+                node.toggled(on);
+            }
+            let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP).clamp(0., 1.);
+            text(ui, b.expand2(vec2(1., 0.)).translate(vec2(1., 0.)), label, SMALL, Weight::Bold, muted_color().lerp(text_color(), h.max(t)));
+            ui.painter().fill(rect(b.left(), a.top() + 41., words[n], 1.8), 0.9, SPOTIFY_GREEN.fade(t));
+            if r.clicked() {
+                to = Some(pane)
+            }
+            x += words[n] + gap
+        }
+        if let Some(pane) = to.filter(|p| *p != self.v.pane) {
+            self.flip(pane)
+        }
+        if icon(ui, "full-screen", place(56.), glyph, label, false) {
+            self.full_screen()
+        }
+        if icon(ui, "close", place(26.), Icon::Close, tr("Close panel"), false) {
+            self.v.pane = Pane::None
+        }
     }
     fn side_view(&mut self, ui: &mut Ui, pane: Pane) {
         let a = ui.available();
         let head = sub(a, PAD, 0., a.width() - 2. * PAD, HEAD);
         let body = Rect { min: vec2(a.left(), a.top() + HEAD), max: a.max };
-        if pane == Pane::Details {
-            self.now_head(ui, a, head);
-            ui.in_rect("now", body, |ui| self.now_playing_view(ui));
+        match pane {
+            Pane::Details => {
+                self.now_head(ui, a, head);
+                ui.in_rect("now", body, |ui| self.now_playing_view(ui))
+            }
+            Pane::Queue => self.queue_view(ui, head, body),
+            Pane::Lyrics => self.lyrics_view(ui, a),
+            Pane::AudioOutput => {
+                text(ui, head, tr("Audio output"), TEXT, Weight::Bold, WHITE);
+                ui.in_rect("body", body.shrink2(vec2(PAD, 0.)), |ui| {
+                    ui.spacing = 12.;
+                    self.devices(ui)
+                });
+            }
+            _ => {
+                ui.in_rect("body", Rect { min: a.min + vec2(PAD, 8.), max: a.max - vec2(PAD, 0.) }, |ui| {
+                    ui.spacing = 12.;
+                    self.connect_pane(ui)
+                });
+            }
+        }
+    }
+    /// The lyrics on the color of the cover, as they are in the Spotify app.
+    fn lyrics_view(&mut self, ui: &mut Ui, a: Rect) {
+        let Some(song) = self.audio.now_playing.clone() else {
+            state(ui, Icon::Lyrics, tr("No lyrics yet"), tr("They appear when a song plays"), None);
             return;
-        }
-        if icon(ui, "close", Rect::from_center_size(vec2(a.right() - 26., head.center().y), Vec2::splat(28.)), Icon::Close, tr("Close panel"), false) {
-            self.v.pane = Pane::None
-        }
-        if pane == Pane::Queue {
-            return self.queue_view(ui, head, body);
-        }
-        let title = if pane == Pane::Connect { tr("Devices") } else { tr("Audio output") };
-        text(ui, sub(head, 0., 0., head.width() - 36., HEAD), title, TEXT, Weight::Bold, WHITE);
-        ui.in_rect("body", body.shrink2(vec2(PAD, 0.)), |ui| {
-            ui.spacing = 12.;
-            if pane == Pane::Connect { self.connect_pane(ui) } else { self.devices(ui) }
-        });
+        };
+        let b = Rect { min: a.min + vec2(8., 0.), max: a.max - vec2(8., 8.) };
+        let color = self.cover_color(Some((&song.art, song.color)));
+        ui.painter().fill(b, 7.2, color);
+        self.verse(ui, b.shrink2(vec2(14., 8.)), &song, self.audio.position_ms, false)
     }
 
     // ----- queue -----
 
     fn queue_view(&mut self, ui: &mut Ui, head: Rect, body: Rect) {
-        let mut x = head.left();
-        for (i, label) in [tr("Queue"), tr("Recently played")].into_iter().enumerate() {
-            let w = ui.ctx.measure(label, SMALL, Weight::Bold).x;
-            let a = rect(x, head.top() + 8., w, HEAD - 16.);
-            let (r, h) = hit(ui, ("queue-tab", i), a, label);
-            let on = ui.ctx.animate_bool(r.id.with("on"), self.v.queue_tab == i as u8, Tuning::SNAP).clamp(0., 1.);
-            text(ui, a.expand2(vec2(1., 0.)).translate(vec2(1., 0.)), label, SMALL, Weight::Bold, muted_color().lerp(text_color(), h.max(on)));
-            ui.painter().fill(rect(x, head.top() + 43., w, 1.8), 0.9, SPOTIFY_GREEN.fade(on));
-            if r.clicked() && self.v.queue_tab != i as u8 {
+        let mut x = 0.;
+        for (i, label) in [tr("Up next"), tr("Recently played")].into_iter().enumerate() {
+            let w = ui.ctx.measure(label, 12.5, Weight::Semibold).x + 24.;
+            if chip(ui, ("queue-tab", i), sub(head, x, 4., w, 28.), label, 12.5, self.v.queue_tab == i as u8) && self.v.queue_tab != i as u8 {
                 self.v.queue_tab = i as u8;
                 self.v.queue_tab_at = ui.ctx.time
             }
-            x += w + 22.
+            x += w + 6.
         }
         let t = if self.extra.reduce { 1. } else { ((ui.ctx.time - self.v.queue_tab_at) / 0.16).clamp(0., 1.) as f32 };
         let tab = self.v.queue_tab;
@@ -353,11 +415,10 @@ impl Desk {
         let y = head.center().y;
         let place = |x: f32| Rect::from_center_size(vec2(x, y), Vec2::splat(28.));
         let label = if self.audio.context_label.is_empty() { tr("Now playing").to_string() } else { self.audio.context_label.clone() };
-        let x = lerp(0., 25.2, h);
-        let w = head.width() - x - lerp(0., 66., h);
+        let w = head.width() - lerp(0., 36., h);
         let link = Route::link(&self.audio.context_uri);
         let size = ui.ctx.measure(&label, TEXT, Weight::Bold).x.min(w);
-        let line = sub(head, x, 0., w, HEAD);
+        let line = sub(head, 0., 0., w, HEAD);
         if link.is_some() {
             let (r, on) = hit(ui, "context", rect(line.left(), y - 11., size, 22.), &label);
             ui.painter().fill(rect(line.left(), y + 8.5, size, 1.), 0., text_color().fade(on));
@@ -372,15 +433,9 @@ impl Desk {
         }
         let before = ui.opacity;
         ui.opacity *= h;
-        if icon(ui, "hide", place(a.left() + 21.), Icon::Sidebar, tr("Hide Now Playing view"), false) {
-            self.v.pane = Pane::None
-        }
         if self.audio.now_playing.is_some() {
-            if icon(ui, "song", place(a.right() - 59.), Icon::Ellipsis, tr("Song options"), false) {
+            if icon(ui, "song", place(a.right() - 26.), Icon::Ellipsis, tr("Song options"), false) {
                 self.song_menu(ui.ctx)
-            }
-            if icon(ui, "expand", place(a.right() - 30.), Icon::ArrowsOut, tr("Expand player"), false) {
-                self.expand_player()
             }
         }
         ui.opacity = before

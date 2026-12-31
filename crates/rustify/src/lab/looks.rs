@@ -70,7 +70,7 @@ async fn looks() {
         for (size, w, h, ppp) in [("desk", 1440, 900, 1.), ("small", 760, 560, 1.), ("wide", 1904, 1026, 1.), ("phone", 720, 1600, 2.)] {
             let name = |s: &str| format!("{tag}-{size}-{s}");
             let screens = [
-                "first", "home", "list", "listdown", "album", "artist", "search", "browse", "library", "stage", "lyrics", "stagelist", "queue", "details", "themes", "themesdown", "thememenu", "themename", "theme",
+                "first", "home", "list", "listdown", "album", "artist", "search", "browse", "library", "stage", "lyrics", "stagelist", "queue", "played", "sidelyrics", "narrowpanel", "devices", "output", "details", "reopened", "themes", "themesdown", "thememenu", "themename", "theme",
                 "settings", "settingsdown", "menu",
             ];
             if !screens.iter().any(|s| wanted(&name(s))) {
@@ -120,8 +120,9 @@ async fn looks() {
                 app.0.use_theme_named(&mut host.ctx, id);
             }
             for s in screens.into_iter().skip(1).filter(|s| wanted(&name(s))) {
+                app.0.extra.side_width = 0.;
                 let v = &mut app.0.v;
-                (v.expanded, v.pane, v.menu, v.stage.mode) = (false, Pane::None, None, 0);
+                (v.expanded, v.pane, v.queue_tab, v.menu, v.stage.mode) = (false, Pane::None, 0, None, 0);
                 let mut scroll = 0.;
                 let route = match s {
                     "list" => Route::item("spotify:playlist:m_road"),
@@ -154,7 +155,18 @@ async fn looks() {
                         app.0.v.stage.mode = ["stage", "lyrics", "stagelist"].iter().position(|n| *n == s).unwrap()
                     }
                     "queue" => app.0.v.pane = Pane::Queue,
+                    "played" => (app.0.v.pane, app.0.v.queue_tab) = (Pane::Queue, 1),
+                    "sidelyrics" => app.0.v.pane = Pane::Lyrics,
+                    "narrowpanel" => (app.0.v.pane, app.0.extra.side_width) = (Pane::Queue, 1.),
+                    "devices" => app.0.v.pane = Pane::Connect,
+                    "output" => app.0.v.pane = Pane::AudioOutput,
                     "details" => app.0.v.pane = Pane::Details,
+                    // As after a start, when this is what was open the last time.
+                    "reopened" => {
+                        app.0.v.past.clear();
+                        app.0.extra.left = Left { page: Some(Route::item("spotify:playlist:m_road")), pane: Pane::Lyrics, ..Default::default() };
+                        app.0.open_as_left()
+                    }
                     _ => (),
                 }
                 settle(&mut host, &mut app);

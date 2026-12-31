@@ -138,10 +138,6 @@ impl Desk {
         // Only one of the two keeps blurred covers.
         self.art.clear(ctx);
         ctx.close_popups();
-        // The page this was chosen on would vanish under them.
-        if self.v.pane == Pane::Lyrics {
-            self.v.pane = Pane::None
-        }
         ctx.request_repaint()
     }
 }

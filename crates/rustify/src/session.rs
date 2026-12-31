@@ -681,14 +681,7 @@ impl Desk {
             self.v.forward.clear();
             self.switch(r)
         } else {
-            self.v.expanded = false;
-            self.uncover()
-        }
-    }
-    /// Closes the lyrics where they lie over the page.
-    fn uncover(&mut self) {
-        if css::spotify() && self.v.pane == Pane::Lyrics {
-            self.v.pane = Pane::None
+            self.v.expanded = false
         }
     }
     pub fn switch(&mut self, r: Route) {
@@ -706,7 +699,6 @@ impl Desk {
         self.v.search_history_open = false;
         self.v.editing = false;
         self.v.expanded = false;
-        self.uncover();
         // The field may be gone from the next page, and only it could clear this.
         self.v.searching = false;
         self.v.search_at = None;

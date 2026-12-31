@@ -243,16 +243,14 @@ impl Desk {
         if sheet > 0.001 && (open || !spotify) {
             let a = self.sheet_place(s, sheet);
             self.v.floating[2] = a;
-            match song.as_ref().filter(|_| spotify && self.v.pane == Pane::Lyrics) {
-                Some(song) => self.lyrics_page(ctx, a, song, 1.),
-                None if spotify => {
-                    // It comes up from below, so it does not come in from the side as well.
-                    if self.v.pane_seen.is_none() {
-                        self.v.pane_seen = Some(self.v.pane)
-                    }
-                    self.sheet(ctx, "inspector", a, 1., |d, ui| d.side_panel(ui))
+            if spotify {
+                // It comes up from below, so it does not come in from the side as well.
+                if self.v.pane_seen.is_none() {
+                    self.v.pane_seen = Some(self.v.pane)
                 }
-                None => self.sheet(ctx, "inspector", a, 1., |d, ui| d.inspector(ui)),
+                self.sheet(ctx, "inspector", a, 1., |d, ui| d.side_panel(ui))
+            } else {
+                self.sheet(ctx, "inspector", a, 1., |d, ui| d.inspector(ui))
             }
         }
         self.recent_searches(ctx);

@@ -356,10 +356,10 @@ impl Desk {
         let playing = self.audio.is_playing();
         let width = a.width().min(1380.);
         // Left aligned on the color of the cover, and what is sung stays white.
-        let flat = big && css::spotify();
+        let flat = css::spotify() && (big || !self.v.expanded);
         // Black text needs a cover that is bright enough, and the big player is dark at the bottom.
         let dark = self.v.expanded || self.cover_color(Some((&song.art, song.color))).luma() < 0.36;
-        let size = if flat {
+        let size = if flat && big {
             (width * 0.034).clamp(24., 48.)
         } else if big {
             (width * 0.042).clamp(25., 44.)

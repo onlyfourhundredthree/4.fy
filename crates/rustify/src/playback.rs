@@ -736,13 +736,6 @@ impl Desk {
             }
         }
     }
-    /// Plays on in a small window of its own.
-    pub fn mini_button(&mut self, ui: &mut Ui, a: Rect) {
-        let can = self.can_mini_player();
-        if ui.add_enabled(can, |ui| icon(ui, "mini", a, Icon::ArrowsIn, tr("Mini player"), false)) {
-            self.v.mini_requested = true
-        }
-    }
     fn steps(&mut self, ui: &mut Ui, mid: Vec2) {
         let busy = self.audio.audio_loading || self.v.pending_play.is_some();
         let (back, forward) = step_icons();

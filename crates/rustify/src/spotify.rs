@@ -60,9 +60,7 @@ impl Desk {
         let song = self.audio.now_playing.clone();
         let mix_editor = self.mixer.editor.is_some();
         let (mix_t, mix_full) = if mix_editor { self.mix_panel_motion(ctx) } else { (0., 0.) };
-        // Lyrics take the place of the page, everything else opens next to it.
-        let pane_mode = !mix_editor && !matches!(self.v.pane, Pane::None | Pane::Lyrics);
-        let lyrics_mode = !mix_editor && self.v.pane == Pane::Lyrics;
+        let pane_mode = !mix_editor && self.v.pane != Pane::None;
         if pane_mode {
             self.v.last_pane = self.v.pane;
         }
@@ -124,10 +122,7 @@ impl Desk {
             } else {
                 main.shrink2(vec2(if css::spotify() { SIDE + 24. } else { SIDE }, 0.))
             };
-            match song.as_ref().filter(|_| lyrics_mode) {
-                Some(song) => self.lyrics_page(ctx, main, song, 1. - expand),
-                None => self.content(ctx, body, (1. - expand * 2.).max(0.), (SIDE, 32.), (SIDE, 32.), (0., 0.), 1., 0.),
-            }
+            self.content(ctx, body, (1. - expand * 2.).max(0.), (SIDE, 32.), (SIDE, 32.), (0., 0.), 1., 0.);
             // After the page, whose scroll position it follows. It lies in the background all the same.
             self.page_panel(ctx, main, 1. - expand);
             self.profile_sticky(ctx, main, 1. - expand);
@@ -448,21 +443,6 @@ impl Desk {
         }
         r
     }
-    pub(crate) fn lyrics_page(&mut self, ctx: &mut Context, a: Rect, song: &Track, shown: f32) {
-        let color = self.cover_color(Some((&song.art, song.color)));
-        region(ctx, "lyrics-page", a, |ui| {
-            ui.opacity = shown;
-            ui.painter().fill(a, corner(), color);
-            let pad = if a.width() < 700. { 24. } else { 64. };
-            self.verse(ui, a.shrink2(vec2(pad, 16.)), song, self.audio.position_ms, true);
-            if icon(ui, "full-lyrics", sub(a, a.width() - 88., 12., 36., 36.), Icon::ArrowsOut, tr("Full screen"), false) {
-                self.full_screen()
-            }
-            if icon(ui, "close-lyrics", sub(a, a.width() - 48., 12., 36., 36.), Icon::Close, tr("Close panel"), false) {
-                self.v.pane = Pane::None
-            }
-        })
-    }
     fn spotify_bar(&mut self, ui: &mut Ui, a: Rect) {
         let w = a.width();
         let speaking = self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_some());
@@ -495,16 +475,10 @@ impl Desk {
             self.progress(ui, sub(a, (w - mid) * 0.5, 45., mid, 32.));
         }
         // What the other tools leave next to the timeline. The slider gets shorter before it goes.
-        let room = (w - 214. - (w + mid) * 0.5 - 8.).min(134.);
+        let room = (w - 146. - (w + mid) * 0.5 - 8.).min(134.);
         let loud = room >= 90.;
         let mut x = w - 44.;
         self.more_button(ui, sub(a, x, 23., 34., 34.), loud);
-        x -= 34.;
-        if icon(ui, "full-screen", sub(a, x, 23., 34., 34.), Icon::ArrowsOut, tr("Full screen"), false) {
-            self.full_screen()
-        }
-        x -= 34.;
-        self.mini_button(ui, sub(a, x, 23., 34., 34.));
         if loud {
             x -= room;
             self.volume(ui, sub(a, x, 23., room - 6., 34.))
