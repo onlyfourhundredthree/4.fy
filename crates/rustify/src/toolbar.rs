@@ -36,7 +36,7 @@ fn parts(a: Rect, places: usize) -> ([Rect; 5], usize) {
 }
 
 /// A layer above the page for something without a panel of its own.
-fn afloat<R>(ctx: &mut Context, id: &str, a: Rect, shown: f32, f: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn afloat<R>(ctx: &mut Context, id: &str, a: Rect, shown: f32, f: impl FnOnce(&mut Ui) -> R) -> R {
     let id = Id::new(id);
     let layer = ctx.layer(id, Order::Bar);
     ctx.interact(id.with("block"), a, Rect::EVERYTHING, layer, Sense::Hover);
@@ -69,7 +69,7 @@ impl Desk {
     fn place_open(&self, route: &Route) -> bool {
         sidebar_index(&self.route) == sidebar_index(route)
     }
-    fn more_places_id() -> Id {
+    pub fn more_places_id() -> Id {
         Id::new("more-places")
     }
     pub fn toolbar(&mut self, ctx: &mut Context, a: Rect, shown: f32, lang_alpha: f32) {
@@ -127,7 +127,8 @@ impl Desk {
         };
         let mut to = None;
         rust_glass::widgets::popup::popup(ctx, id, anchor, 208., |ui| {
-            for (glyph, label, route) in self.places_above().into_iter().skip(own) {
+            let all = if css::island() { self.island_places() } else { self.places_above() };
+            for (glyph, label, route) in all.into_iter().skip(own) {
                 if ui.add(MenuItem::new(tr(label)).icon(glyph).checked(self.place_open(&route))).clicked() {
                     to = Some(route)
                 }
@@ -139,7 +140,7 @@ impl Desk {
         }
     }
     /// Back and forward. One that leads nowhere stays in its place, pale.
-    fn history_pair(&mut self, ui: &mut Ui, a: Rect) {
+    pub fn history_pair(&mut self, ui: &mut Ui, a: Rect) {
         let mut clicked = None;
         for (n, (label, glyph, on)) in [("Back", Icon::ChevronLeft, !self.v.past.is_empty()), ("Forward", Icon::ChevronRight, !self.v.forward.is_empty())].into_iter().take((a.width() / ARROW).round() as usize).enumerate() {
             let b = Rect::from_center_size(sub(a, n as f32 * ARROW, 0., ARROW, a.height()).center(), Vec2::splat(ARROW));

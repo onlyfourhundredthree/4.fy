@@ -33,8 +33,9 @@ pub const SHAPE: f32 = 0.625;
 
 /// The versions of the interface are themes too. They come with the app, and their files say in numbers
 /// what [`Look::usual`] is.
-const OFFICIAL: [(&str, Skin, &str); 2] = [
+const OFFICIAL: [(&str, Skin, &str); 3] = [
     ("liquid-glass", Skin::Glass, include_str!("../../../themes/liquid-glass.css")),
+    ("floating-island", Skin::Island, include_str!("../../../themes/floating-island.css")),
     ("spotify", Skin::Spotify, include_str!("../../../themes/spotify.css")),
 ];
 pub fn official(skin: Skin) -> &'static str {
@@ -116,6 +117,7 @@ impl Theme {
             needs: say("needs", 16),
             base: match say("base", 16).to_lowercase().as_str() {
                 "glass" => Some(Skin::Glass),
+                "island" => Some(Skin::Island),
                 "spotify" => Some(Skin::Spotify),
                 _ => None,
             },
@@ -124,6 +126,10 @@ impl Theme {
             colors: css::parse_css_with_stats(css).0,
             facts: Facts::default(),
         }
+    }
+    /// Its name as it is shown. Those of the app are in the language of the listener.
+    fn title(&self) -> &str {
+        if is_official(&self.id) { tr(&self.name) } else { &self.name }
     }
     /// A new theme says "me" until its author puts a name there.
     fn is_unsigned(&self) -> bool {
@@ -143,7 +149,7 @@ impl Theme {
             let top = t.bg_top.unwrap_or(GLASS_GROUND.0);
             let panel = t.panel.map_or(top, |c| on(top, c));
             let mut grounds = vec![top, panel, on(panel, t.surface_bg.unwrap_or(Color::white(0.1)))];
-            if skin == Skin::Glass {
+            if skin != Skin::Spotify {
                 grounds.push(t.bg_bottom.unwrap_or(top))
             }
             let least = |c: Color| grounds.iter().map(|g| contrast(on(*g, c), *g)).fold(f32::MAX, f32::min);
@@ -556,6 +562,9 @@ pub fn window(ui: &mut Ui, a: Rect, own: CustomTheme, skin: Skin, scene: Scene) 
     let accent = t.accent.unwrap_or_else(|| accent_of(scene.color.to_hex()));
     let round = |usual: f32, most: f32| t.radius.map_or(usual, |r| (r * 0.5).min(most)) * k;
     let small = |w: f32| t.cover_radius.map_or(w * 0.1, |r| (r * w / 155.).min(w * 0.5) * 1.6).max(1.5) * k;
+    if skin == Skin::Island {
+        return island_window(ui, a, &t, scene);
+    }
     let mut p = ui.painter();
     if flat {
         let ground = t.bg_top.unwrap_or(Color::BLACK);
@@ -614,6 +623,67 @@ pub fn window(ui: &mut Ui, a: Rect, own: CustomTheme, skin: Skin, scene: Scene) 
     }
     (scene.art)(ui, at(100., 20., 54., 54.), small(54.), 0);
     (scene.art)(ui, at(16., tall - 34., 20., 20.), small(20.), 0);
+    ui.painter().stroke(a, corner, 1., Color::white(0.11))
+}
+/// The same for the version with the floating island, which has everything somewhere else.
+fn island_window(ui: &mut Ui, a: Rect, t: &CustomTheme, scene: Scene) {
+    let k = a.width() / 340.;
+    let tall = a.height() / k;
+    let at = |x: f32, y: f32, w: f32, h: f32| sub(a, x * k, y * k, w * k, h * k);
+    let corner = window_corner(a.width());
+    let (text, muted) = (t.text.unwrap_or(GLASS_TEXT), t.muted.unwrap_or(GLASS_MUTED));
+    let (top, bottom) = (t.bg_top.unwrap_or(GLASS_GROUND.0), t.bg_bottom.unwrap_or(GLASS_GROUND.1));
+    let accent = t.accent.unwrap_or_else(|| accent_of(scene.color.to_hex()));
+    let light = island::light_of(accent);
+    let panel = t.panel.or(t.surface_bg).unwrap_or(Color::white(0.09));
+    let round = |w: f32, h: f32| (t.cover_radius.unwrap_or(18.) * w / 155. * 1.3).min(h * 0.5) * k;
+    let island = at(98., tall - 43., 144., 29.);
+    let mut p = ui.painter();
+    p.gradient(a, corner, top, bottom, vec2(0.25, 1.));
+    let inside = p.add_mask(a, corner, false, Default::default());
+    p.with_mask(inside, |p| p.shadow(island.expand2(vec2(8. * k, 0.)), Corner::Capsule, 58. * k, t.bg_glow.filter(|c| c.a > 0.).unwrap_or(light.fade(0.5))));
+    let rail = at(10., 32., 28., tall - 62.);
+    p.fill(rail, Corner::Capsule, panel);
+    p.stroke(rail, Corner::Capsule, 1., Color::white(0.08));
+    let line = |p: &mut rust_glass::paint::Painter, x: f32, y: f32, w: f32, h: f32, c: Color| p.fill(at(x, y, w, h), Corner::Capsule, c);
+    for (x, w, c) in [(54., 26., text), (88., 24., muted.fade(0.7)), (120., 22., muted.fade(0.7))] {
+        line(&mut p, x, 13., w, 4.5, c)
+    }
+    line(&mut p, 244., 9.5, 62., 11.5, panel);
+    line(&mut p, 314., 9.5, 11.5, 11.5, text.fade(0.5));
+    line(&mut p, 54., 34., 104., 9., text);
+    drop(p);
+    let covers = (((tall - 62. - 8.) / 23.) as usize).min(4);
+    for n in 0..covers {
+        let y = 32. + (tall - 62. - covers as f32 * 23.) * 0.5 + 3. + n as f32 * 23.;
+        (scene.art)(ui, at(15.5, y, 17., 17.), round(17., 17.).max(4. * k), n + 1)
+    }
+    for (n, art) in [0, 2, 3].into_iter().enumerate() {
+        (scene.art)(ui, at(54. + n as f32 * 92.5, 52., 86.5, 46.), round(86.5, 46.), art)
+    }
+    for (n, art) in [4, 1, 0, 3, 2].into_iter().enumerate() {
+        let y = 110.;
+        let h = (tall - y - 6.).min(48.);
+        if h > 20. {
+            (scene.art)(ui, at(54. + n as f32 * 55.5, y, 49., 49f32.min(h)), round(49., 49.), art)
+        }
+    }
+    let mut p = ui.painter();
+    // The page dissolves there.
+    p.with_mask(inside, |p| p.gradient(at(0., tall - 100., 340., 100.), 0., bottom.fade(0.), bottom.fade(0.9), vec2(0., 1.)));
+    p.with_mask(inside, |p| p.shadow(island.expand2(vec2(8. * k, 0.)), Corner::Capsule, 44. * k, light.fade(0.42)));
+    island::ring(&mut p, island.expand(3.2 * k), (29. * 0.5 + 3.2) * k, island::Ring { line: 1.7 * k, done: 0.42, from: light, to: accent, shine: 3. * k });
+    p.fill(island, Corner::Capsule, bottom.lerp(Color::WHITE, 0.13));
+    p.stroke(island, Corner::Capsule, 1., Color::white(0.12));
+    line(&mut p, 128., tall - 34., 36., 4.5, text);
+    line(&mut p, 128., tall - 26., 24., 3.5, muted.fade(0.7));
+    let play = at(177., tall - 36.5, 16., 16.);
+    p.gradient(play, Corner::Capsule, t.play_bg.unwrap_or(text), t.play_bg_bottom.or(t.play_bg).unwrap_or(text), vec2(0., 1.));
+    for x in [205., 215., 225.] {
+        line(&mut p, x, tall - 31., 5., 5., muted.fade(0.8))
+    }
+    drop(p);
+    (scene.art)(ui, at(103., tall - 38., 19., 19.), 9.5 * k, 0);
     ui.painter().stroke(a, corner, 1., Color::white(0.11))
 }
 /// The line around a chosen window, and around the one below the pointer.
@@ -684,6 +754,7 @@ fn tidy(name: &str) -> String {
 fn copy_of(theme: Option<&Theme>, name: &str, colors: css::ThemeColors) -> String {
     let base = match theme.and_then(|t| t.base) {
         Some(Skin::Glass) => " * @base glass\n",
+        Some(Skin::Island) => " * @base island\n",
         Some(Skin::Spotify) => " * @base spotify\n",
         None => "",
     };
@@ -892,7 +963,7 @@ impl Desk {
     }
     /// The same theme once more, to change it.
     fn copy_theme(&mut self, ctx: &mut Context, theme: &Theme) {
-        let name = tf("{name} copy", &[("name", &theme.name.chars().take(26).collect::<String>())]);
+        let name = tf("{name} copy", &[("name", &theme.title().chars().take(26).collect::<String>())]);
         let copy = Theme::read(&free(&slug(&name)), &renamed(&theme.css, &name));
         self.keep_theme(ctx, &copy);
     }
@@ -1040,7 +1111,7 @@ impl Desk {
     }
     /// The same as a line of the settings.
     pub fn theme_backdrop(&mut self, ui: &mut Ui) {
-        if css::spotify() {
+        if css::skin() != Skin::Glass {
             return;
         }
         if let Some(b) = self.setting(ui, tr("Background of the window")) {
@@ -1162,7 +1233,7 @@ impl Desk {
         let (state, facts) = (self.themes.state(theme, self.wears(theme)), self.themes.facts(theme));
         let skin = theme.base.unwrap_or(self.extra.skin.unwrap_or_default());
         let mine = state.here && !state.fixed;
-        let (r, h) = hit_line(ui, ("theme", &theme.id), a, &theme.name);
+        let (r, h) = hit_line(ui, ("theme", &theme.id), a, theme.title());
         if let Some(node) = ui.ctx.access_edit(r.id) {
             node.role = rust_glass::accessibility::Role::RadioButton;
             node.toggled(state.on);
@@ -1203,7 +1274,7 @@ impl Desk {
         let dots = sub(line, line.width() - 32., 5., 32., 32.);
         let words = if mine {
             // Its menu is always in sight.
-            more |= icon(ui, ("more", &theme.id), dots, Icon::Ellipsis, &format!("{}: {}", tr("More options"), theme.name), false);
+            more |= icon(ui, ("more", &theme.id), dots, Icon::Ellipsis, &format!("{}: {}", tr("More options"), theme.title()), false);
             line.width() - 40.
         } else {
             tick(ui, vec2(line.right() - 11., line.center().y), t);
@@ -1224,7 +1295,7 @@ impl Desk {
         } else if more {
             act = Some(Act::Open)
         }
-        text(ui, sub(line, 0., 0., words, 21.), &theme.name, 15.5, Weight::Bold, WHITE);
+        text(ui, sub(line, 0., 0., words, 21.), theme.title(), 15.5, Weight::Bold, WHITE);
         let below = sub(line, 0., 21., words, 20.);
         let wrong = if mine { fault(theme) } else { None };
         if let Some(what) = wrong {
@@ -1236,7 +1307,7 @@ impl Desk {
             let s = match theme.base {
                 _ if state.on => tr("In use").to_owned(),
                 _ if state.old => tr("There is a newer version").to_owned(),
-                Some(base) => tf("For {look}", &[("look", Skin::ALL.iter().find(|s| s.0 == base).map_or("", |s| s.1))]),
+                Some(base) => tf("For {look}", &[("look", Skin::ALL.iter().find(|s| s.0 == base).map_or("", |s| tr(s.1)))]),
                 None => tr("Goes with every look").to_owned(),
             };
             text(ui, below, &s, 13., if state.on { Weight::Semibold } else { Weight::Regular }, muted_color().lerp(accent_color(), t))
@@ -1319,10 +1390,10 @@ impl Desk {
     /// The name of a theme, and its author with a way to their page on GitHub.
     fn theme_name(&mut self, ui: &mut Ui, theme: &Theme, state: State, facts: &Facts) {
         let w = ui.available_width();
-        let size = fit_title(ui, &theme.name, w, &[34., 29., 24.]);
+        let size = fit_title(ui, theme.title(), w, &[34., 29., 24.]);
         let a = row(ui, (size * 1.26).round());
-        mark_heading(ui, a, &theme.name);
-        text(ui, a, &theme.name, size, Weight::Bold, WHITE);
+        mark_heading(ui, a, theme.title());
+        text(ui, a, theme.title(), size, Weight::Bold, WHITE);
         ui.space(8.);
         let a = row(ui, 30.);
         if theme.is_unsigned() {
@@ -1390,7 +1461,7 @@ impl Desk {
             ui.space(12.)
         }
         // A background of the theme is only seen when it is wanted.
-        if state.on && theme.colors.has_custom_bg() && !css::spotify() {
+        if state.on && theme.colors.has_custom_bg() && css::skin() == Skin::Glass {
             let query = std::mem::take(&mut self.v.settings_query);
             self.theme_backdrop(ui);
             self.v.settings_query = query;
@@ -1582,7 +1653,7 @@ mod tests {
                 say(format!("has no effect: {line}"))
             }
             if t.css.contains("@base") != t.base.is_some() {
-                say("@base is glass or spotify".into())
+                say("@base is glass, island or spotify".into())
             }
 
             if [colors.bg_top, colors.bg_bottom].into_iter().flatten().any(|c| luminance(c) > 0.12 || c.a < 1.) {

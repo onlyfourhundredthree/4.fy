@@ -389,15 +389,16 @@ impl ArtworkQuality {
         }
     }
 }
-/// The two versions of the interface.
+/// The versions of the interface.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Skin {
     #[default]
     Glass,
+    Island,
     Spotify,
 }
 impl Skin {
-    pub const ALL: [(Self, &'static str); 2] = [(Self::Spotify, "Spotify"), (Self::Glass, "Liquid Glass")];
+    pub const ALL: [(Self, &'static str); 3] = [(Self::Spotify, "Spotify"), (Self::Island, "Floating island"), (Self::Glass, "Liquid Glass")];
 }
 /// How the line that is being sung lights up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -921,6 +922,8 @@ pub struct View {
     pub library_stuck: bool,
     /// The button above the page for the places without room there, and how many come before them.
     pub more_places: Option<(Rect, usize)>,
+    /// How the player of the island version is.
+    pub island: island::Island,
     /// Where the edge of the library was drawn, and how far it is dragged, past limits too.
     pub library_edge: Rect,
     pub library_pull: f32,

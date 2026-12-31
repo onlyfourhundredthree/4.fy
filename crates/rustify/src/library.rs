@@ -497,9 +497,10 @@ impl Desk {
             return;
         }
         let (sort, view) = (self.extra.library_sort, self.extra.library_view);
-        let (item, rail_item) = if css::spotify() { (64., 64.) } else { (ITEM, RAIL_ITEM) };
+        let (item, rail_item) = if css::spotify() { (64., 64.) } else { (ITEM, if css::island() { island::RAIL_ITEM } else { RAIL_ITEM }) };
+        let around = if css::spotify() { 16. } else if css::island() { 11. } else { 8. };
         let (shape, h, cols) = match view {
-            _ if rail => (Shape::Cover(rail_item - if css::spotify() { 16. } else { 8. }), rail_item, 1),
+            _ if rail => (Shape::Cover(rail_item - around), rail_item, 1),
             LibraryView::CompactList => (Shape::Line, LINE, 1),
             LibraryView::CompactGrid => {
                 let w = a.width() - 24.;
@@ -565,14 +566,18 @@ impl Desk {
         let plays = self.audio.is_context_active(route.as_ref().map_or(&i.uri, |r| r.uri()));
         let flat = css::spotify();
         let lit = if flat { 0.14 * t + 0.07 * h * (1. - t) } else { 0.1 * t + 0.06 * h * (1. - t) };
-        ui.painter().fill(c, if flat { 6. } else { 10. }, Color::white(lit));
+        ui.painter().fill(c, if flat { 6. } else if css::island() { 18. } else { 10. }, Color::white(lit));
         let color = if plays { accent_color() } else { WHITE };
         let line = item_line(i);
         match shape {
             Shape::Cover(z) => {
                 let art = Rect::from_center_size(c.center(), Vec2::splat(z));
                 self.item_art(ui, art, i);
-                if plays {
+                if plays && css::island() && cols == 1 {
+                    // A line around it, as the light is around the player.
+                    let corner = if i.kind == LibraryKind::Artist { Corner::Capsule } else { Corner::Radius(cover_radius(z) + 3.) };
+                    ui.painter().stroke(art.expand(3.), corner, 2., accent_color())
+                } else if plays {
                     let m = Rect::from_center_size(art.max - vec2(9., 9.), vec2(20., 20.));
                     ui.painter().fill(m, 6., ink_color().fade(0.9));
                     bars(ui, m.center(), 11., self.audio.is_playing())
@@ -673,7 +678,7 @@ impl Desk {
         ui.space(12.);
         if root && self.v.rail {
             let a = Rect::from_min_size(ui.next_pos(), vec2(ui.available_width(), 32.));
-            let kinds = self.kinds(ui, sub(a, 0., 0., (a.width() - 80.).min(480.), 28.));
+            let kinds = self.kinds(ui, sub(a, 0., 0., (a.width() - 80.).min(if css::island() { 720. } else { 480. }), 28.));
             row(ui, kinds);
             self.sort_button(ui, sub(a, a.width() - 68., -2., 32., 32.), tr("Sort"));
             if icon(ui, "create", sub(a, a.width() - 32., -2., 32., 32.), Icon::Plus, tr("Create playlist or folder"), false) {
@@ -1612,7 +1617,7 @@ impl Desk {
             }
         }
         if !searching { group(ui, tr("Appearance")); }
-        if settings_hit_any(&q, &["Appearance", "Themes", "skin", "Spotify", "Liquid Glass", "interface", "Color themes"]) {
+        if settings_hit_any(&q, &["Appearance", "Themes", "skin", "Spotify", "Floating island", "Liquid Glass", "interface", "Color themes"]) {
             if searching {
                 settings_mark();
             }
@@ -1637,7 +1642,7 @@ impl Desk {
             }
             self.zoom_level(ui);
         }
-        if !css::spotify() && self.setting_switch(ui, tr("Blurred artwork"), !self.extra.plain) {
+        if css::skin() == Skin::Glass && self.setting_switch(ui, tr("Blurred artwork"), !self.extra.plain) {
             self.extra.plain ^= true;
             self.save()
         }
@@ -1686,7 +1691,7 @@ impl Desk {
             self.extra.reduce ^= true;
             self.save()
         }
-        if self.setting_switch(ui, tr("Library as covers only"), self.extra.compact) {
+        if !css::island() && self.setting_switch(ui, tr("Library as covers only"), self.extra.compact) {
             let next = !self.extra.compact;
             self.fold_library(next)
         }

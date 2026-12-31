@@ -257,10 +257,11 @@ impl Desk {
             if phone { self.phone_layout(ctx) } else { self.spotify_layout(ctx) }
         } else if phone {
             self.backdrop(ctx, g);
+            self.phone_glow(ctx, g);
             self.phone_layout(ctx)
         } else {
             self.backdrop(ctx, g);
-            self.layout(ctx)
+            if css::island() { self.island_layout(ctx, g) } else { self.layout(ctx) }
         }
         self.overlays(ctx, show_news);
         #[cfg(feature = "lab")]

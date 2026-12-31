@@ -88,13 +88,14 @@ impl Look {
     pub fn usual(skin: Skin) -> Self {
         match skin {
             Skin::Glass => Self::default(),
+            Skin::Island => Self { radius: 28., gap: 18., side: 340., row: 56., card: 180., space: 20., ..Self::default() },
             Skin::Spotify => Self { radius: 8., gap: 8., side: 320., row: 50., space: 20., ..Self::default() },
         }
     }
     /// With the sizes of the theme, and what the listener changed about the glass over them.
     pub fn of(skin: Skin, glass: &glass::GlassStyle) -> Self {
         let (t, usual) = (css::active(), Self::usual(skin));
-        let round = glass.radius().filter(|_| skin == Skin::Glass);
+        let round = glass.radius().filter(|_| skin != Skin::Spotify);
         Self {
             radius: round.or(t.radius).unwrap_or(usual.radius),
             gap: t.gap.unwrap_or(usual.gap),
@@ -140,7 +141,8 @@ pub fn background_bleed(ctx: &mut Context, g: ImageId, c: Color, bleed: f32) {
     let glow_col = theme.bg_glow.unwrap_or_else(|| c.fade(0.3));
     let mut p = ctx.background();
     p.gradient(s.expand(bleed), 0., top, bottom, vec2(0.25, 1.));
-    if glow_col.a > 0.001 {
+    // The island version has its light around the player.
+    if glow_col.a > 0.001 && !css::island() {
         p.image(
             Rect::from_center_size(vec2(w * 0.68, h * 0.04), vec2(w * 1.7, h * 1.6)),
             0.,
@@ -1187,7 +1189,7 @@ pub fn fit_title(ui: &mut Ui, s: &str, w: f32, sizes: &[f32]) -> f32 {
 
 /// Text size of a section title.
 pub fn section_size() -> f32 {
-    if css::spotify() { 21.5 } else { 21. }
+    if css::spotify() { 21.5 } else if css::island() { 22. } else { 21. }
 }
 pub fn section_title(ui: &mut Ui, s: &str) {
     let a = row(ui, 32.);

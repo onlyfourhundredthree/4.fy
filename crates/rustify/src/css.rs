@@ -242,6 +242,17 @@ impl CustomTheme {
             ..Default::default()
         }
     }
+    /// The ground of the island version is dark and plain, also behind the glass.
+    fn island() -> Self {
+        Self {
+            bg_top: Some(Color::hex(0x121318)),
+            bg_bottom: Some(Color::hex(0x0c0d10)),
+            bg_glow: Some(Color::TRANSPARENT),
+            wallpaper_opacity: Some(0.),
+            cover_radius: Some(18.),
+            ..Default::default()
+        }
+    }
     /// On the way to another theme. What neither of them names stays as the usual glass has it.
     fn toward(self, to: Self, t: f32) -> Self {
         let usual = Self {
@@ -316,10 +327,10 @@ pub fn resolve(own: CustomTheme) -> CustomTheme {
 
 pub fn resolve_in(own: CustomTheme, skin: Skin) -> CustomTheme {
     let flat = skin == Skin::Spotify;
-    let base = if flat {
-        CustomTheme::spotify()
-    } else {
-        CustomTheme::default()
+    let base = match skin {
+        Skin::Glass => CustomTheme::default(),
+        Skin::Island => CustomTheme::island(),
+        Skin::Spotify => CustomTheme::spotify(),
     };
     let mut theme = own.over(base);
     if let Some(color) = own.surface_bg.filter(|_| flat) {
@@ -343,7 +354,7 @@ pub fn resolve_in(own: CustomTheme, skin: Skin) -> CustomTheme {
 /// cover of the song lies over it. A background of the listener's own stays in any case.
 fn over_theme(own: CustomTheme) -> CustomTheme {
     let theme = THEME.get();
-    if BACKDROP.get() || spotify() || own.has_custom_bg() {
+    if BACKDROP.get() || skin() != Skin::Glass || own.has_custom_bg() {
         return own.over(theme);
     }
     let cover = theme.has_custom_bg().then_some(1.);
@@ -408,6 +419,11 @@ pub fn skin() -> Skin {
 /// Whether the Spotify version of the interface is drawn.
 pub fn spotify() -> bool {
     SKIN.get() == Skin::Spotify
+}
+/// Whether the one with the floating island is. It is of glass, so what is only for the Spotify
+/// version is not for this one either.
+pub fn island() -> bool {
+    SKIN.get() == Skin::Island
 }
 
 pub fn set_skin(skin: Skin) {

@@ -1,0 +1,17 @@
+/**
+ * @name Floating island
+ * @author onlyfourhundredthree
+ * @description The player is a piece of glass that floats at the bottom, and the song runs around it as light. It grows under the pointer. The rest is dark and calm.
+ * @version 1.0.0
+ * @base island
+ */
+:root {
+  --radius: 28px;
+  --button-radius: 24px;
+  --cover-radius: 18px;
+  --gap: 18px;
+  --library-width: 340px;
+  --row-height: 56px;
+  --cover-size: 180px;
+  --cover-space: 20px;
+}

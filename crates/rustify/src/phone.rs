@@ -18,9 +18,9 @@ const HEAD: f32 = 52.;
 /// Where toasts start: below that line, whose buttons they would cover.
 pub const TOAST_TOP: f32 = HEAD + 6.;
 /// Height of the tabs at the bottom.
-const TABS: f32 = 58.;
+pub const TABS: f32 = 58.;
 /// Height of the song that plays, above the tabs.
-const MINI: f32 = 60.;
+pub const MINI: f32 = 60.;
 /// Between the page and the edge of the screen in the glass version.
 const EDGE: f32 = 12.;
 /// The places in the line above the page, in the order they give way when there is no room.
@@ -195,7 +195,13 @@ impl Desk {
         // Under the big player and a panel that has come up there is nothing to see.
         let bare = (1. - expand * 2.).max(0.) * (1. - sheet).max(0.);
         let tabs = rect(0., s.bottom() - TABS, s.width(), TABS);
-        let mini = song.as_ref().map(|_| if spotify { rect(8., tabs.top() - MINI, s.width() - 16., MINI - 4.) } else { rect(EDGE, tabs.top() - MINI, s.width() - 2. * EDGE, MINI) });
+        let mini = song.as_ref().map(|_| if spotify {
+            rect(8., tabs.top() - MINI, s.width() - 16., MINI - 4.)
+        } else if css::island() {
+            Self::phone_island(s, tabs.top(), MINI)
+        } else {
+            rect(EDGE, tabs.top() - MINI, s.width() - 2. * EDGE, MINI)
+        });
         let dock = Rect { min: vec2(0., mini.map_or(tabs.top(), |m| m.top())), max: s.max };
         let head = rect(0., 0., s.width(), HEAD);
         self.v.floating = [dock, head, Rect::default(), Rect::default(), Rect::default()];
@@ -212,7 +218,8 @@ impl Desk {
             self.profile_sticky(ctx, main, bare);
         } else {
             let body = main.shrink2(vec2(EDGE, 0.));
-            self.content(ctx, body, bare, insets, insets, (28., 72.), 1., 0.);
+            let below = if css::island() { 184. } else { 72. };
+            self.content(ctx, body, bare, insets, insets, (28., below), 1., 0.);
         }
         self.v.page_targets = self.v.right_targets.len();
         if bare > 0.001 {
@@ -367,6 +374,9 @@ impl Desk {
             });
             return;
         }
+        if css::island() {
+            return self.island_dock(ctx, mini, tabs, shown);
+        }
         let tabs = Rect { min: vec2(EDGE, tabs.top()), max: tabs.max - vec2(EDGE, 8.) };
         let a = Rect { min: vec2(tabs.left(), mini.map_or(tabs.top(), |m| m.top())), max: tabs.max };
         // Denser than other glass: whatever the page shows runs right below the small names.
@@ -380,7 +390,7 @@ impl Desk {
         });
     }
     /// The cover, title and play button of the song. A press anywhere else opens the big player.
-    fn mini_player(&mut self, ui: &mut Ui, m: Rect) {
+    pub fn mini_player(&mut self, ui: &mut Ui, m: Rect) {
         let (r, _) = hit(ui, "phone-mini", m, tr("Expand player"));
         if r.clicked() {
             self.expand_player()
@@ -389,7 +399,7 @@ impl Desk {
         }
         let side = 44f32.min(m.height() - 12.);
         let art = sub(m, 8., ((m.height() - side) * 0.5).round(), side, side);
-        self.now_cover(ui, art);
+        if css::island() { self.now_cover_round(ui, art) } else { self.now_cover(ui, art) }
         let button = sub(m, m.width() - 50., (m.height() * 0.5 - 20.).round(), 40., 40.);
         let x = art.right() + 10. - m.left();
         self.track_line(ui, sub(m, x, (m.height() * 0.5 - 20.).round(), button.left() - m.left() - x - 4., 40.), 14.);
@@ -404,18 +414,21 @@ impl Desk {
         }
         let (at, long) = (self.audio.position_ms as f32, self.audio.duration_ms as f32);
         if long > 0. {
-            let line = rect(m.left() + 10., m.bottom() - 3., m.width() - 20., 2.);
-            let done = (at / long).clamp(0., 1.);
-            let mut p = ui.painter();
-            p.fill(line, Corner::Capsule, Color::white(0.18));
-            p.fill(Rect { max: vec2(lerp(line.left(), line.right(), done), line.bottom()), ..line }, Corner::Capsule, text_color());
+            // The island has it around itself.
+            if !css::island() {
+                let line = rect(m.left() + 10., m.bottom() - 3., m.width() - 20., 2.);
+                let done = (at / long).clamp(0., 1.);
+                let mut p = ui.painter();
+                p.fill(line, Corner::Capsule, Color::white(0.18));
+                p.fill(Rect { max: vec2(lerp(line.left(), line.right(), done), line.bottom()), ..line }, Corner::Capsule, text_color())
+            }
             if playing {
                 ui.ctx.request_repaint_after(Duration::from_millis(250))
             }
         }
     }
     /// Home, Search and the library, side by side.
-    fn tab_row(&mut self, ui: &mut Ui, a: Rect) {
+    pub fn tab_row(&mut self, ui: &mut Ui, a: Rect) {
         let w = a.width() / 3.;
         for (i, (glyph, label, route)) in tabs().into_iter().enumerate() {
             let b = sub(a, i as f32 * w, 0., w, a.height());

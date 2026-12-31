@@ -68,7 +68,7 @@ pub fn stream_name(format_label: &str) -> Option<&'static str> {
         None
     }
 }
-fn displayed_progress(position_ms: u64, duration_ms: u64, seek: Option<f32>) -> f32 {
+pub fn displayed_progress(position_ms: u64, duration_ms: u64, seek: Option<f32>) -> f32 {
     if let Some(seek) = seek {
         return seek.clamp(0., 1.);
     }
@@ -429,19 +429,35 @@ impl Desk {
     }
     /// Cover of the current track. The next one turns up from behind the old one.
     pub fn now_cover(&mut self, ui: &mut Ui, a: Rect) {
+        self.now_cover_as(ui, a, false)
+    }
+    /// The same as a circle.
+    pub fn now_cover_round(&mut self, ui: &mut Ui, a: Rect) {
+        self.now_cover_as(ui, a, true)
+    }
+    fn now_cover_as(&mut self, ui: &mut Ui, a: Rect, round: bool) {
         let Some(t) = self.audio.now_playing.clone() else {
-            return self.cover(ui, a, &ImageSet::default(), false, Icon::Heart);
+            return self.cover(ui, a, &ImageSet::default(), round, Icon::Heart);
         };
         let x = self.track_change(ui);
         let old = self.v.bar_old.clone().filter(|_| x < 0.5);
         if x >= 1. {
-            return if t.narration.is_some() { dj::artwork(ui, a, &self.audio) } else { self.cover(ui, a, &t.art, false, Icon::Music) };
+            if t.narration.is_none() {
+                return self.cover(ui, a, &t.art, round, Icon::Music);
+            }
+            let whole = ui.mask;
+            if round {
+                ui.mask = ui.painter().add_mask(a, Corner::Capsule, false, Default::default())
+            }
+            dj::artwork(ui, a, &self.audio);
+            ui.mask = whole;
+            return;
         }
         let angle = std::f32::consts::PI * if old.is_some() { x } else { 1. - x };
         let side = if old.is_some() { -self.v.bar_sign } else { self.v.bar_sign };
         let mid = a.center() + vec2(side * a.width() * 0.10 * angle.sin(), 0.);
         let b = Rect::from_center_size(mid, vec2(a.width() * angle.cos().max(0.03), a.height() * (1. - 0.05 * angle.sin())));
-        self.cover_squashed(ui, b, &old.unwrap_or(t).art, false, Icon::Music, 1., angle.sin() * 0.4)
+        self.cover_squashed(ui, b, &old.unwrap_or(t).art, round, Icon::Music, 1., angle.sin() * 0.4)
     }
     /// Title over artists for the current track. Without one it offers Liked Songs.
     pub fn track_line(&mut self, ui: &mut Ui, a: Rect, size: f32) {

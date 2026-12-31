@@ -19,7 +19,7 @@ const TIGHT_TITLES: [f32; 3] = [26., 23., 20.];
 /// Height of a compact card.
 const ENTRY: f32 = 58.;
 /// The same on a phone of the glass version, where a card says the name alone.
-fn entry_height() -> f32 {
+pub fn entry_height() -> f32 {
     if phone::on() && !css::spotify() { 54. } else { ENTRY }
 }
 /// Below this width a page gives its covers up to keep names readable.
@@ -187,7 +187,7 @@ pub fn day(stamp: &str, year: bool) -> String {
     if year { format!("{month} {d}, {y}") } else { format!("{month} {d}") }
 }
 /// Compact cards next to each other.
-fn columns(ui: &Ui) -> usize {
+pub fn columns(ui: &Ui) -> usize {
     (ui.available_width() / 310.).floor().clamp(2., 4.) as usize
 }
 fn is_liked(uri: &str) -> bool {
@@ -202,7 +202,7 @@ fn head_says(ui: &mut Ui, w: f32, s: &str) -> bool {
     !s.is_empty() && !s.contains('\n') && ui.ctx.measure(s, 14., Weight::Regular).x <= w
 }
 /// Choices of the glass version in one line, which runs up to the edges of the screen on a phone.
-fn choice_line(ui: &mut Ui, key: &'static str, labels: &[&str], on: usize) -> Option<usize> {
+pub fn choice_line(ui: &mut Ui, key: &'static str, labels: &[&str], on: usize) -> Option<usize> {
     let a = row(ui, 32.);
     let margin = if phone::on() { (a.left() - ui.ctx.screen.left()).clamp(0., 16.) } else { 0. };
     let clip = ui.clip;
@@ -213,7 +213,7 @@ fn choice_line(ui: &mut Ui, key: &'static str, labels: &[&str], on: usize) -> Op
     ui.clip = clip;
     picked
 }
-fn fallback(c: &Card) -> Icon {
+pub fn fallback(c: &Card) -> Icon {
     if is_liked(&c.uri) { Icon::Heart } else { Icon::Music }
 }
 /// The one entry that is playing now: the last play of the song, or else of the list it comes
@@ -1037,7 +1037,8 @@ impl Desk {
         }
         let labels: Vec<_> = chips.iter().map(|c| c.1.as_str()).collect();
         let active = chips.iter().position(|c| c.0 == id).unwrap_or(0);
-        if let Some(n) = self.choices(ui, "facets", &labels, active) {
+        let picked = if css::island() { self.island_welcome(ui, &labels, active) } else { self.choices(ui, "facets", &labels, active) };
+        if let Some(n) = picked {
             let target = Route::Home(chips[n].0.clone());
             if let Some(h) = h {
                 self.v.home_prev = Some(h.clone());
@@ -1102,11 +1103,15 @@ impl Desk {
         let Some(first) = h.sections.first() else {
             return;
         };
-        let cols = columns(ui);
-        let gap = vec2(12., if css::spotify() { 8. } else { 10. });
-        for (i, b) in cells(ui, first.cards.len(), cols, gap, entry_height()) {
-            let c = &first.cards[i];
-            self.entry(ui, i, b, c, self.audio.is_context_active(&c.uri))
+        if css::island() {
+            self.island_first(ui, &first.cards)
+        } else {
+            let cols = columns(ui);
+            let gap = vec2(12., if css::spotify() { 8. } else { 10. });
+            for (i, b) in cells(ui, first.cards.len(), cols, gap, entry_height()) {
+                let c = &first.cards[i];
+                self.entry(ui, i, b, c, self.audio.is_context_active(&c.uri))
+            }
         }
         for s in &h.sections[1..] {
             self.shelf_strip(ui, &s.title, &s.cards);
@@ -1385,7 +1390,7 @@ impl Desk {
 
     fn browse(&mut self, ui: &mut Ui, cards: &[BrowseCard]) {
         ui.spacing = 0.;
-        page_title(ui, tr("Browse"));
+        page_title(ui, tr(if css::island() { "Discover" } else { "Browse" }));
         ui.space(12.);
         let cols = (ui.available_width() / 236.).floor().max(2.) as usize;
         for (i, b) in cells(ui, cards.len(), cols, vec2(12., 12.), 96.) {
@@ -1697,7 +1702,7 @@ impl Desk {
 
     /// What every card does: opens, plays, shows its menu. `draw` paints it and returns whether
     /// its play button was pressed. `art` is where the cover starts when the page opens.
-    fn card(&mut self, ui: &mut Ui, key: impl Hash, b: Rect, c: &Card, menu: Menu, art: (Rect, bool), draw: impl FnOnce(&mut Self, &mut Ui, &Response, f32) -> bool) {
+    pub fn card(&mut self, ui: &mut Ui, key: impl Hash, b: Rect, c: &Card, menu: Menu, art: (Rect, bool), draw: impl FnOnce(&mut Self, &mut Ui, &Response, f32) -> bool) {
         self.v.right_targets.push((b, menu.clone()));
         let (r, _) = hit(ui, key, b, item_title(&c.uri, &c.title));
         let inside = r.held || r.hovered || self.over(ui, b);
@@ -1735,7 +1740,7 @@ impl Desk {
     }
     /// A compact card: cover, name, one grey line. It is the `n`-th on its page, where the same
     /// one may come again, and `on` marks what is playing.
-    fn entry(&mut self, ui: &mut Ui, n: usize, b: Rect, c: &Card, on: bool) {
+    pub fn entry(&mut self, ui: &mut Ui, n: usize, b: Rect, c: &Card, on: bool) {
         let flat = css::spotify();
         if !flat {
             return self.glass_entry(ui, n, b, c, on);
@@ -2385,11 +2390,11 @@ impl Desk {
         }
     }
     /// 1 while the card plays, 0 otherwise.
-    fn plays(&self, c: &Card) -> f32 {
+    pub fn plays(&self, c: &Card) -> f32 {
         self.playing(if is_liked(&c.uri) { LIKED } else { &c.uri }) as u8 as f32
     }
     /// The play button of a card, as visible as `shown` says.
-    fn card_play(&self, ui: &mut Ui, id: Id, b: Rect, c: &Card, shown: f32) -> bool {
+    pub fn card_play(&self, ui: &mut Ui, id: Id, b: Rect, c: &Card, shown: f32) -> bool {
         // Register the same target on every frame, even when the overlay is transparent.
         let u = if is_liked(&c.uri) { LIKED } else { &c.uri };
         let busy = self.v.pending_play.as_ref().is_some_and(|r| r.uri() == u);

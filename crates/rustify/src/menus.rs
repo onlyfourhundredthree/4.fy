@@ -2241,7 +2241,7 @@ mod invite_frames {
             subtitle: "A Blend can have up to 10 people.".into(),
             ..Default::default()
         };
-        for (tag, skin) in [("glass", Skin::Glass), ("spotify", Skin::Spotify)] {
+        for (tag, skin) in [("glass", Skin::Glass), ("island", Skin::Island), ("spotify", Skin::Spotify)] {
             css::set_skin(skin);
             let (w, h) = (900u32, 640u32);
             let mut host = Headless::new(w, h, 1.).unwrap();

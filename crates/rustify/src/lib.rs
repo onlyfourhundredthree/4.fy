@@ -24,6 +24,7 @@ mod hotkeys;
 mod i18n;
 mod insights;
 mod instance;
+mod island;
 mod jam;
 mod jam_quiz;
 mod jam_ui;

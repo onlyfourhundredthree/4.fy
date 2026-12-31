@@ -1256,5 +1256,12 @@
  "{count} line without effect": "{count} satır etkisiz",
  "{count} lines without effect": "{count} satır etkisiz",
  "Hard to read: {what}": "Okunması zor: {what}",
- "For small changes of your own. While it is on, this file lies over every theme, so a theme can look different from how it was made.": "Kendi küçük değişiklikleriniz için. Açıkken bu dosya her temanın üzerinde durur; bu yüzden bir tema olduğundan farklı görünebilir."
+ "For small changes of your own. While it is on, this file lies over every theme, so a theme can look different from how it was made.": "Kendi küçük değişiklikleriniz için. Açıkken bu dosya her temanın üzerinde durur; bu yüzden bir tema olduğundan farklı görünebilir.",
+ "Floating island": "Yüzen ada",
+ "Discover": "Keşfet",
+ "Good morning": "Günaydın",
+ "Good afternoon": "İyi günler",
+ "Good evening": "İyi akşamlar",
+ "Good night": "İyi geceler",
+ "A glowing island on a dark ground": "Koyu zeminde ışıklı bir ada"
 }

@@ -4,7 +4,8 @@ Every `.css` file in this folder is in the gallery of the app, on its **Themes**
 corners, gaps, sizes and glass of the interface, or its colors, or both. With a line `@base` it is made for
 one version of the interface, and without one it goes with all of them. The page shows it with pictures,
 its author and the dates. The versions themselves are themes as well, marked as official:
-[`liquid-glass.css`](liquid-glass.css) and [`spotify.css`](spotify.css).
+[`liquid-glass.css`](liquid-glass.css), [`floating-island.css`](floating-island.css) and
+[`spotify.css`](spotify.css).
 ## Suggest one
 
 **With an AI assistant.** Open **Themes** in Fourify, press **Copy guide for an AI** under **My

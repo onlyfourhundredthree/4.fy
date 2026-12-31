@@ -1,4 +1,4 @@
-//! The choice between the two versions of the interface on the first start, and what puts one on.
+//! The choice between the versions of the interface on the first start, and what puts one on.
 use super::*;
 use rust_glass::{accessibility::Role, text::TextAlign};
 
@@ -14,7 +14,7 @@ fn dusk(ui: &mut Ui, a: Rect, corner: f32) {
         p.gradient(Rect { min: vec2(a.left(), sea), max: a.max }, 0., Color::hex(0xc4603f), Color::hex(0x1d2448), vec2(0., 1.))
     })
 }
-/// The pictures that both versions are shown with there.
+/// The pictures that all versions are shown with there.
 fn sample(ui: &mut Ui, a: Rect, corner: f32, n: usize) {
     const COLORS: [(u32, u32); 4] = [(0x1f5f66, 0xe7a35c), (0x2b4f86, 0x9db7d6), (0x2f8a78, 0xf0e3cf), (0xd9542f, 0xf6c445)];
     match n.checked_sub(1).and_then(|n| COLORS.get(n)) {
@@ -26,10 +26,11 @@ fn sample(ui: &mut Ui, a: Rect, corner: f32, n: usize) {
 pub fn note(skin: Skin) -> &'static str {
     match skin {
         Skin::Glass => tr("The color of the cover, plain glass"),
+        Skin::Island => tr("A glowing island on a dark ground"),
         Skin::Spotify => tr("Like the desktop app, the lightest one"),
     }
 }
-/// The first thing a new listener sees. Both versions are there as small windows, and nothing happens
+/// The first thing a new listener sees. All versions are there as small windows, and nothing happens
 /// before the button below them is pressed.
 pub fn choose(ctx: &mut Context) -> Option<Skin> {
     let s = ctx.screen;
@@ -51,14 +52,16 @@ pub fn choose(ctx: &mut Context) -> Option<Skin> {
         let rest = line + 6. + words.size.y + gap + button_h + gap;
         let free = s.height() - 24. - rest;
         let shape = themes::SHAPE;
+        // On a phone the words are next to the window, otherwise below it.
+        let (count, apart) = (Skin::ALL.len() as f32, if tall { 18. } else if room < 900. { 20. } else { 32. });
         let w = if tall {
-            ((free - 2. * below - 16.) * 0.5 / shape).min(room - 24.).min(340.)
+            ((free - (count - 1.) * apart) / count / shape).min(room * 0.54).min(260.)
         } else {
-            ((free - below) / shape).min((room - 36.) * 0.5).min(420.)
+            ((free - below) / shape).min((room - (count - 1.) * apart) / count).min(400.)
         };
         let w = w.max(120.).round();
         let h = (w * shape).round();
-        let all = rest + if tall { 2. * (h + below) + 16. } else { h + below };
+        let all = rest + if tall { count * h + (count - 1.) * apart } else { h + below };
         let mut y = s.top() + ((s.height() - all) * 0.5).max(12.);
         let a = rect(s.left() + side, y, room, line);
         mark_heading(ui, a, title);
@@ -70,9 +73,10 @@ pub fn choose(ctx: &mut Context) -> Option<Skin> {
         }
         ui.painter().text(b.min, &words, muted_color());
         y += words.size.y + gap;
-        let left = s.center().x - if tall { w * 0.5 } else { w + 18. };
+        let left = if tall { s.left() + side } else { (s.center().x - (count * w + (count - 1.) * apart) * 0.5).round() };
         for (n, (skin, name)) in Skin::ALL.into_iter().rev().enumerate() {
-            let a = if tall { rect(left, y + n as f32 * (h + below + 16.), w, h + below) } else { rect(left + n as f32 * (w + 36.), y, w, h + below) };
+            let name = tr(name);
+            let a = if tall { rect(left, y + n as f32 * (h + apart), room, h) } else { rect(left + n as f32 * (w + apart), y, w, h + below) };
             let pic = sub(a, 0., 0., w, h);
             let (r, over) = hit_line(ui, ("skin", n), a, name);
             if let Some(node) = ui.ctx.access_edit(r.id) {
@@ -84,14 +88,15 @@ pub fn choose(ctx: &mut Context) -> Option<Skin> {
             let scene = themes::Scene { wall: None, color: Color::hex(DUSK), art: &mut sample };
             themes::window(ui, pic, Default::default(), skin, scene);
             themes::ring(ui, pic, t, over);
-            let at = pic.bottom() + 13.;
             if tall {
-                let b = rect(pic.left(), at, w - 34., 20.);
-                text(ui, b, name, 15.5, Weight::Bold, WHITE);
-                text(ui, b.translate(vec2(0., 21.)), note(skin), 13., Weight::Regular, MUTED);
-                themes::tick(ui, vec2(pic.right() - 11., at + 20.), t)
+                let (x, wide) = (pic.right() + 18., a.right() - pic.right() - 18.);
+                let words = clamp(ui, note(skin), 13., Weight::Regular, wide, 3);
+                let top = (pic.center().y - (words.size.y + 24.) * 0.5).round();
+                text(ui, rect(x, top, wide - 28., 21.), name, 15.5, Weight::Bold, WHITE);
+                ui.painter().text(vec2(x, top + 24.), &words, muted_color());
+                themes::tick(ui, vec2(a.right() - 11., top + 10.5), t)
             } else {
-                let b = rect(pic.left(), at + 4., w, 22.);
+                let b = rect(pic.left(), pic.bottom() + 17., w, 22.);
                 center(ui, b, name, 17., Weight::Bold, WHITE);
                 center(ui, b.translate(vec2(0., 24.)), note(skin), 13.5, Weight::Regular, MUTED)
             }
@@ -100,7 +105,7 @@ pub fn choose(ctx: &mut Context) -> Option<Skin> {
             }
         }
         y += all - rest + gap;
-        let wide = if tall { w } else { button_width(ui, tr("Continue"), 15., 56., 148.) };
+        let wide = if tall { room } else { button_width(ui, tr("Continue"), 15., 56., 148.) };
         let b = Rect::from_center_size(vec2(s.center().x, y + button_h * 0.5), vec2(wide, button_h));
         done = button(ui, "continue", b, tr("Continue"), None, 15., Tone::Main, true)
     });

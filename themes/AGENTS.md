@@ -7,8 +7,8 @@ the computer of its author, and the **Themes** page of the app lists it under **
 one can be proposed as a pull request, and once that is merged, all listeners find it on that page with
 the name of its author.
 
-A theme is made for one version of the interface, Liquid Glass or Spotify, or it goes with all of them.
-One that only changes colors usually goes with all.
+A theme is made for one version of the interface, Liquid Glass, Floating island or Spotify, or it goes with
+all of them. One that only changes colors usually goes with all.
 This text comes with the app, and a test compares it with what the app reads, so it always fits the
 version it was copied from. Whatever is not named here has no effect.
 
@@ -21,8 +21,9 @@ Do not start with ideas of your own. Ask this in one message, and leave out what
 - **What is it about?** A mood, a place, a season, a film, a picture, an app they like, or a palette that
   exists.
 - **Only colors, or the shape too?** With the shape: **which version does it start from**, Liquid Glass
-  (panels of glass over the cover of the song) or Spotify (flat panels)? **What should be different?**
-  Sharp or round, tight or airy, large or small covers, clear or milky glass.
+  (panels of glass over the cover of the song), Floating island (a player of glass that floats on a dark
+  ground, with the song as light around it) or Spotify (flat panels)? **What should be different?** Sharp
+  or round, tight or airy, large or small covers, clear or milky glass.
 - **Which colors must be in it**, and which must not? One main color is enough. A theme can also leave the
   colors as they are.
 - **What should it be called?**
@@ -115,15 +116,15 @@ One without that line goes with every version. Here is one that only changes col
 - `@author` is a user name on GitHub, without `@`.
 - `@description` says what it is about, in one or two sentences and up to 300 letters.
 - `@version` starts at `1.0.0` and grows with every change that is proposed.
-- `@base` is `glass` for Liquid Glass or `spotify` for Spotify. The theme is only shown on this version.
-  Leave the line out for one that goes with all of them.
+- `@base` is `glass` for Liquid Glass, `island` for Floating island or `spotify` for Spotify. The theme
+  is only shown on this version. Leave the line out for one that goes with all of them.
 
 **The colors.** A theme may leave them out, and then the version keeps its usual ones. Colors that a
 listener chose for single elements lie over those of a theme.
 **The background.** In Liquid Glass the blurred cover of the song lies over the background of a theme by
-default. **Background of the window > From the theme** on the Themes page shows that of the theme. In
-the Spotify version the gaps between the panels have the color of `--bg-top`, and the panels that of
-`--surface-bg` over it.
+default. **Background of the window > From the theme** on the Themes page shows that of the theme.
+Floating island always shows it. In the Spotify version the gaps between the panels have the color of
+`--bg-top`, and the panels that of `--surface-bg` over it.
 
 Save the file in the themes folder. It appears under **My themes** at once, and a press puts it on. From
 then on the app changes with every save. Its card says when a line has no effect or a color is hard to
@@ -154,20 +155,19 @@ Every variable may be left out, and then that part stays as the version has it.
 
 Sizes are in `px`. A value beyond the two ends is cut.
 
-| Variable | Value | What it changes | Liquid Glass | Spotify |
-| --- | --- | --- | --- | --- |
-| `--radius` | 0 to 42 | Corners of the panels. Spotify goes up to 24. | 20 | 8 |
-| `--button-radius` | 0 to 24 | Corners of buttons and chips. 24 is fully round. The play button is always a circle. | 24 | 24 |
-| `--cover-radius` | 0 to 40 | Corners of a cover in a row of covers. Others follow by their size. | 8 | 6 |
-| `--gap` | 4 to 28 | Space around and between the panels. | 12 | 8 |
-| `--library-width` | 240 to 420 | Width of the library until the listener drags its edge. | 304 | 320 |
-| `--row-height` | 38 to 72 | Height of a song in a list. | 52 | 50 |
-| `--cover-size` | 110 to 260 | Width of a cover in a row of covers. | 155 | 155 |
-| `--cover-space` | 8 to 40 | Space between those covers. | 18 | 20 |
-| `--blur` | pixels | Blur behind the glass. | 28 | none |
-| `--refraction` | 0 to 2, without `px` | How much the edges of the glass bend what is behind them. | 1 | none |
-| `--edge-light` | 0 to 2, without `px` | How bright the edges of the glass shine. | 1 | none |
-
+| Variable | Value | What it changes | Liquid Glass | Floating island | Spotify |
+| --- | --- | --- | --- | --- | --- |
+| `--radius` | 0 to 42 | Corners of the panels. Spotify goes up to 24. The island itself is always round. | 20 | 28 | 8 |
+| `--button-radius` | 0 to 24 | Corners of buttons and chips. 24 is fully round. The play button is always a circle. | 24 | 24 | 24 |
+| `--cover-radius` | 0 to 40 | Corners of a cover in a row of covers. Others follow by their size. | 8 | 18 | 6 |
+| `--gap` | 4 to 28 | Space around and between the panels. | 12 | 18 | 8 |
+| `--library-width` | 240 to 420 | Width of the library until the listener drags its edge, and of the panel on the right. | 304 | 340 | 320 |
+| `--row-height` | 38 to 72 | Height of a song in a list. | 52 | 56 | 50 |
+| `--cover-size` | 110 to 260 | Width of a cover in a row of covers. | 155 | 180 | 155 |
+| `--cover-space` | 8 to 40 | Space between those covers. | 18 | 20 | 20 |
+| `--blur` | pixels | Blur behind the glass. | 28 | 28 | none |
+| `--refraction` | 0 to 2, without `px` | How much the edges of the glass bend what is behind them. | 1 | 1 | none |
+| `--edge-light` | 0 to 2, without `px` | How bright the edges of the glass shine. | 1 | 1 | none |
 ### Colors
 
 Colors are `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()` or `hsla()`.
@@ -175,12 +175,12 @@ Colors are `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()` or `hsla()
 | Variable | Value | What it colors |
 | --- | --- | --- |
 | `--bg-top` | color | Top of the window. The gaps between panels in the Spotify version. |
-| `--bg-bottom` | color | Bottom of the window, Liquid Glass. |
+| `--bg-bottom` | color | Bottom of the window, not in the Spotify version. |
 | `--bg-color` | color or `linear-gradient(a, b)` | Both of them at once. |
-| `--bg-glow` | color | A soft light at the top right, Liquid Glass. |
-| `--wallpaper-opacity` | 0 to 1 | How much of the blurred cover is seen over the background of the theme, Liquid Glass. Nothing of it without this. |
+| `--bg-glow` | color | A soft light: at the top right in Liquid Glass, below the player in Floating island. |
+| `--wallpaper-opacity` | 0 to 1 | How much of the blurred cover is seen over the background of the theme, not in the Spotify version. Nothing of it without this. |
 | `--bg-overlay-opacity` | 0 to 1 | How much that cover is darkened, 1 is usual. |
-| `--accent` | color | The current song and whatever is on. Liquid Glass takes a color from the cover without it. |
+| `--accent` | color | The current song and whatever is on, and the light around the player of Floating island. Without it both glass versions take a color from the cover. |
 | `--text` | color | Titles and names. |
 | `--muted` | color | Second lines: artists, notes. |
 | `--faint` | color | The least important text. |
@@ -188,7 +188,7 @@ Colors are `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()` or `hsla()
 | `--surface-bg` | color or `linear-gradient(a, b)` | Cards and lines on the glass. The panels of the Spotify version. Best half transparent. |
 | `--surface-border` | color | The edge of cards. |
 | `--surface-opacity` | 0 to 1 | Opacity of both. |
-| `--button-bg` | color or `linear-gradient(a, b)` | Buttons. Without it the buttons of Liquid Glass are a light veil that fits every background, which looks best. |
+| `--button-bg` | color or `linear-gradient(a, b)` | Buttons. Without it the buttons of the glass versions are a light veil that fits every background, which looks best. |
 | `--button-bg-bottom` | color | The lower end of that. |
 | `--button-hover-bg` | color | A button under the pointer, together with `--button-bg`. |
 | `--button-color` | color | Words on buttons. |

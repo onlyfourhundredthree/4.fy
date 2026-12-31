@@ -66,12 +66,12 @@ async fn looks() {
     let wanted = |name: &str| only.is_empty() || only.split(',').any(|o| o.split('+').all(|o| name.contains(o)));
     let (plain, theme) = (std::env::var_os("LOOKS_PLAIN").is_some(), std::env::var("LOOKS_THEME").ok());
     i18n::set(i18n::Language::Turkish);
-    for (tag, skin) in [("glass", Skin::Glass), ("spotify", Skin::Spotify)] {
+    for (tag, skin) in [("glass", Skin::Glass), ("island", Skin::Island), ("spotify", Skin::Spotify)] {
         for (size, w, h, ppp) in [("desk", 1440, 900, 1.), ("small", 760, 560, 1.), ("wide", 1904, 1026, 1.), ("phone", 720, 1600, 2.)] {
             let name = |s: &str| format!("{tag}-{size}-{s}");
             let screens = [
                 "first", "home", "list", "listdown", "album", "artist", "search", "browse", "library", "stage", "lyrics", "stagelist", "queue", "played", "sidelyrics", "narrowpanel", "devices", "output", "details", "reopened", "themes", "themesdown", "thememenu", "themename", "theme",
-                "settings", "settingsdown", "menu",
+                "settings", "settingsdown", "menu", "under",
             ];
             if !screens.iter().any(|s| wanted(&name(s))) {
                 continue;
@@ -185,7 +185,9 @@ async fn looks() {
                     "themename" => app.0.popup(&mut host.ctx, menus::Menu::ThemeName(themes::Naming::Colors, tr("My colors").into())),
                     _ => (),
                 }
-                host.step(&mut app, 1. / 60., &[E::PointerLeft]);
+                // The pointer rests on the player, where the island grows.
+                let away = if s == "under" { E::PointerMoved(vec2(w as f32 / ppp * 0.5 - 90., h as f32 / ppp - 40.)) } else { E::PointerLeft };
+                host.step(&mut app, 1. / 60., &[away]);
                 settle(&mut host, &mut app);
                 save(&host, &name(s))
             }
