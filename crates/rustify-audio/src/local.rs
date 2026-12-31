@@ -1,13 +1,15 @@
 //! Local audio file decoding/probing (MP3, AAC/M4A, FLAC, Ogg Vorbis, WAV)
 //! using Symphonia. Used for local-files playback and scanning.
 
-use crate::growing::{GrowingAudio, GrowingReader};
+use crate::growing::{FileReader, GrowingAudio, GrowingReader};
+use crate::level::Level;
 use crate::ogg::DecodedAudio;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions};
 use symphonia::core::errors::{decode_error, Error as SymError, SeekErrorKind};
@@ -112,8 +114,12 @@ fn mp4_tables_fit(
     Ok(true)
 }
 
+fn open_file(path: &Path) -> Result<File, String> {
+    File::open(path).map_err(|e| format!("open {}: {e}", path.display()))
+}
+
 pub fn decode_file(path: &Path) -> Result<DecodedAudio, String> {
-    StreamDecoder::file(path)?.decode_all()
+    StreamDecoder::open(Box::new(open_file(path)?), &extension_of(path))?.decode_all()
 }
 
 /// Decodes an in-memory audio file. `ext` is a format hint such as `mp3`,
@@ -146,21 +152,53 @@ pub struct StreamDecoder {
     pub(crate) duration_ms: u64,
     /// The download being played, and whether the open reader can seek in it.
     growing: Option<(Arc<GrowingAudio>, bool)>,
+    /// What makes the song as loud as others. Not for what is only decoded.
+    pub(crate) level: Option<Arc<Level>>,
 }
 
 impl StreamDecoder {
     pub fn file(path: &Path) -> Result<Self, String> {
-        let file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
-        Self::open(Box::new(file), &extension_of(path))
+        let ext = extension_of(path);
+        Self::whole(open_file(path)?, move |source| Self::open(source, &ext))
     }
 
     pub fn cached(file: File) -> Result<Self, String> {
-        Self::container(Box::new(file))
+        Self::whole(file, Self::container)
+    }
+
+    /// Opens a file that is all there, and once more to find out how loud it is.
+    fn whole(file: File, open: impl Fn(Box<dyn MediaSource>) -> Result<Self, String> + Send + 'static) -> Result<Self, String> {
+        let source = FileReader::new(file).map_err(|e| e.to_string())?;
+        let mut stream = open(Box::new(source.clone()))?;
+        let head = Self::head(source.clone());
+        stream.level = Some(Level::find(&head, true, move |_| open(Box::new(source)).ok()));
+        Ok(stream)
+    }
+
+    /// How a file begins, as far as [`Level`] looks at it.
+    fn head(source: impl Read) -> Vec<u8> {
+        let mut head = Vec::new();
+        let _ = source.take(152).read_to_end(&mut head);
+        head
     }
 
     /// Plays a download from its start while the rest is still arriving.
     /// Blocks until the first packet can be decoded.
     pub fn growing(audio: Arc<GrowingAudio>) -> Result<Self, String> {
+        let mut stream = Self::follow(audio.clone())?;
+        let head = Self::head(GrowingReader::new(&audio));
+        stream.level = Some(Level::find(&head, audio.is_complete(), move |wanted| {
+            while !audio.wait_over(Duration::from_secs(1)) {
+                if !wanted() {
+                    return None;
+                }
+            }
+            Self::follow(audio).ok()
+        }));
+        Ok(stream)
+    }
+
+    fn follow(audio: Arc<GrowingAudio>) -> Result<Self, String> {
         let source = GrowingReader::new(&audio);
         let seekable = source.is_seekable();
         let mut stream = Self::container(Box::new(source))?;
@@ -264,6 +302,7 @@ impl StreamDecoder {
             channels: 0,
             duration_ms: 0,
             growing: None,
+            level: None,
         };
         if !stream.advance()? {
             return Err("decoded zero audio samples".into());
@@ -296,11 +335,11 @@ impl StreamDecoder {
         // ahead from the start as the bytes come in.
         if let Some((audio, false)) = &self.growing {
             let (rate, channels, duration_ms) = (self.rate, self.channels, self.duration_ms);
-            let next = Self::growing(audio.clone())?;
+            let next = Self::follow(audio.clone())?;
             if (next.rate, next.channels) != (rate, channels) {
                 return Err("invalid or changing audio format".into());
             }
-            *self = next;
+            *self = Self { level: self.level.take(), ..next };
             self.duration_ms = self.duration_ms.max(duration_ms);
             // The first packet is already decoded and out of the reader's
             // reach, so positions close to it are found by decoding on.
@@ -432,7 +471,7 @@ pub struct AudioInfo {
 
 /// Whether the player can open the file and decode its beginning.
 pub fn playable(path: &Path) -> bool {
-    StreamDecoder::file(path).is_ok()
+    open_file(path).and_then(|file| StreamDecoder::open(Box::new(file), &extension_of(path))).is_ok()
 }
 
 /// Cheaply probes a local audio file for its text tags and duration, which is 0 when unknown.

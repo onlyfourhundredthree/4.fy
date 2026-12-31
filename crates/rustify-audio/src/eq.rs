@@ -1,6 +1,6 @@
 //! Gain staging and the filter bank shared by buffered and streaming output.
 use crate::spectrum::Tap;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const EQ_BANDS: usize = 6;
@@ -154,6 +154,8 @@ pub struct EqShared {
     settings: Mutex<(EqConfig, f32)>,
     rate: AtomicU32,
     version: AtomicU64,
+    /// Every song plays equally loud. It is here because every output has this at hand.
+    even: AtomicBool,
     pub(crate) tap: Tap,
 }
 impl Default for EqShared {
@@ -167,6 +169,7 @@ impl EqShared {
             settings: Mutex::new((EqConfig::default(), 0.)),
             rate: AtomicU32::new(48000),
             version: AtomicU64::new(1),
+            even: AtomicBool::new(false),
             tap: Tap::default(),
         }
     }
@@ -178,6 +181,13 @@ impl EqShared {
         let cfg = cfg.sanitized();
         *guard = (cfg, cfg.preamp_db(self.rate.load(Ordering::Relaxed) as f32));
         self.version.fetch_add(1, Ordering::Release);
+    }
+    /// Whether songs are brought to the same loudness, also the one that plays.
+    pub fn set_even(&self, on: bool) {
+        self.even.store(on, Ordering::Relaxed)
+    }
+    pub(crate) fn is_even(&self) -> bool {
+        self.even.load(Ordering::Relaxed)
     }
     pub fn preamp_db(&self) -> f32 {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).1
@@ -196,6 +206,10 @@ pub(crate) struct Biquad {
     a2: f64,
 }
 impl Biquad {
+    /// From the numbers above and below the line, where the first one below is 1.
+    pub(crate) fn new([b0, b1, b2]: [f64; 3], [a1, a2]: [f64; 2]) -> Self {
+        Self { b0, b1, b2, a1, a2 }
+    }
     fn peaking(fs: f32, freq: f32, db: f32) -> Self {
         let w = std::f64::consts::TAU * (freq as f64 / fs as f64).min(0.45);
         let a = 10f64.powf(db as f64 / 40.);

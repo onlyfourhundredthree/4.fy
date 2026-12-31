@@ -57,6 +57,10 @@
   - Podcast'ler ve DJ'in konuşması her zaman kendi hızındadır. Jam'de herkes aynı anı duysun diye hız 1'de tutulur, reverb kalır (`settle_pace`). Başka bir cihazda çalan müziğe etkisi yoktur.
   - İlerleme çubuğu ve sözler şarkının kendi zamanıyla gider. Discord kartı, medya tuşlarının ekranı ve Connect hızı bilir (`PlayerState::gets_on`, `takes`), böylece süreleri kaymaz.
   - Testler: `cargo test -p rustify-audio --lib speeds`, `cargo test -p rustify --lib pace`.
+- **Eşit ses düzeyi (`rustify-audio/src/level.rs`):** Her şarkının ne kadar yüksek olduğu ölçülür (ITU-R BS.1770, Spotify gibi -14 LUFS) ve hepsi aynı düzeyde çalar. Ayarlar'da "Tüm şarkılar aynı ses düzeyinde" ile kapatılır (`no_even`).
+  - Ölçüm bütün şarkıyı çözmez: 15 saniyede bir 3 saniyelik parça alınır, en çok 20 parça. İnen bir şarkı, inmesi bitince ölçülür. O ana kadar Spotify'ın dosyaya yazdığı değer, o da yoksa ortalama bir değer kullanılır. Sessiz bir şarkı yalnızca en yüksek yeri bozulmayacak kadar açılır.
+  - Şarkı ortasında düzey değişirse 0,6 saniyede yavaşça kayar. Yerel dosyalar ve YouTube Music de ölçülür.
+  - Testler: `cargo test -p rustify-audio --lib level`.
 - **Haftalık Keşif'in eski haftaları (`rustify-core/src/weekly.rs`):** Spotify bu listeyi her pazartesi yeniler, önceki 30 şarkı kaybolur. Fourify her haftayı `%LOCALAPPDATA%\fourify\weekly\<liste>\<gün>.json` dosyasında saklar. Eski hafta varsa listenin üstünde "Bu hafta" ve önceki haftaların günleri görünür; basınca o haftanın listesi açılır, çalınır ve şarkıları beğenilir.
   - **Ne zaman saklanır:** Liste her açıldığında (`keep`). Açılmasa da Fourify çalışırken üç saatte bir bakılır (`Jobs::keep_weeks`): bu haftanın şarkıları daha saklanmadıysa liste arka planda okunur. Hiç hafta yoksa liste önce ana sayfada, orada da yoksa aramada bir kez aranır. Bilgisayar bütün hafta kapalı kalırsa o hafta kaçar; Spotify eskisini geri vermez.
   - **Hangi liste:** Sahibi Spotify olan ve türü `discover-weekly` olan, ya da kimliği veya adı öyle görünen liste (`is_weekly`). Başkasının aynı adla yaptığı liste sayılmaz.

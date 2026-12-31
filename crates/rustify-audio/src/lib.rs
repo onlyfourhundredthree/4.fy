@@ -3,6 +3,7 @@
 pub mod eq;
 pub mod flac;
 pub mod growing;
+mod level;
 pub mod local;
 mod mix;
 pub mod ogg;

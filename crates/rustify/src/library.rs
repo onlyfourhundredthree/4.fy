@@ -1544,6 +1544,12 @@ impl Desk {
                 ui.ctx.request_repaint_after(Duration::from_millis(33));
             }
         }
+        if self.setting_switch(ui, tr("Same volume for every song"), !self.extra.no_even) {
+            self.extra.no_even ^= true;
+            self.player.equalizer().set_even(!self.extra.no_even);
+            self.save()
+        }
+        note(ui, tr("Loud songs come down and quiet ones come up. Turned off, songs sound as they were made."));
         if !searching || settings_hit_any(&q, &["Equalizer", "Bass", "Treble", "Preset", "EQ"]) {
             if searching {
                 settings_mark();

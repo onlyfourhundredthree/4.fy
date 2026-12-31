@@ -136,6 +136,15 @@ impl GrowingAudio {
         ready(&state)
     }
 
+    /// Waits up to `wait` for the end of the download, however it ends. Returns whether it came.
+    pub(crate) fn wait_over(&self, wait: Duration) -> bool {
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(self.state(), wait, |s| s.status == Status::Running)
+            .unwrap_or_else(|e| e.into_inner());
+        state.status != Status::Running
+    }
+
     /// Everything that has arrived so far.
     pub fn to_vec(&self) -> io::Result<Vec<u8>> {
         let len = self.len();
@@ -220,6 +229,50 @@ fn write_all_at(file: &File, mut data: &[u8], mut at: u64) -> io::Result<()> {
         at += n as u64;
     }
     Ok(())
+}
+
+/// A file that is all there. Copies of it read the same file, each at a place of its own.
+#[derive(Clone)]
+pub(crate) struct FileReader {
+    file: Arc<File>,
+    pos: u64,
+    len: u64,
+}
+
+impl FileReader {
+    pub(crate) fn new(file: File) -> io::Result<Self> {
+        Ok(Self { len: file.metadata()?.len(), file: Arc::new(file), pos: 0 })
+    }
+}
+
+impl Read for FileReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = read_at(&self.file, buf, self.pos)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for FileReader {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let pos = match to {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(n) => self.pos.checked_add_signed(n),
+            SeekFrom::End(n) => self.len.checked_add_signed(n),
+        };
+        self.pos = pos.ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.pos)
+    }
+}
+
+impl MediaSource for FileReader {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
 }
 
 /// Follows a [`GrowingAudio`]. Whether it can seek is settled when

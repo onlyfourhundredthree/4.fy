@@ -1,4 +1,5 @@
 use crate::eq::{EqRuntime, EqShared, EQ_BANDS};
+use crate::level::Level;
 use crate::mix::{Blend, Blender, Phrase, Tempo};
 #[cfg(target_os = "linux")]
 use crate::pulse;
@@ -13,6 +14,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const FADE_SECS: f32 = 0.12;
+/// How long a song takes to become as loud as the others where that is found out, or wanted, while
+/// it plays already.
+const EVEN_SECS: f32 = 0.6;
+/// How long the start of a song may wait to be as loud as the rest of it.
+const EVEN_WAIT: Duration = Duration::from_millis(300);
 
 /// On Windows cpal starts the output thread at normal priority unless its `realtime` feature is
 /// on. Register it with MMCSS so heavy CPU or disk load cannot starve the callback.
@@ -213,6 +219,8 @@ struct StreamQueue {
     tempo: Tempo,
     /// Frames since `tempo` began.
     played: u64,
+    /// What the song is multiplied with now. `None` before its first frame.
+    even: Option<f32>,
     /// While a seek for a live timing edit is decoding, keep the old audio audible.
     retiming: bool,
     joined: bool,
@@ -239,6 +247,20 @@ impl StreamQueue {
     fn is_late(&self) -> bool {
         self.samples.is_empty() && !self.eof
     }
+    /// Brings `out` to `gain`, which is reached only slowly when it is a new one.
+    fn even_out(&mut self, out: &mut [f32], channels: usize, gain: f32, glide: f32) {
+        let now = self.even.get_or_insert(gain);
+        if *now == 1. && gain == 1. {
+            return;
+        }
+        for frame in out.chunks_exact_mut(channels) {
+            *now += (gain - *now) * glide;
+            if (gain - *now).abs() < 1e-4 {
+                *now = gain
+            }
+            frame.iter_mut().for_each(|x| *x *= *now)
+        }
+    }
     /// Enough is there to start a blend.
     fn is_ready(&self) -> bool {
         self.error.is_none()
@@ -252,6 +274,8 @@ struct Song {
     queue: Mutex<StreamQueue>,
     wake: Condvar,
     duration_ms: u64,
+    /// What makes it as loud as other songs, where that can be known.
+    level: Option<Arc<Level>>,
 }
 impl Song {
     /// Two seconds of room.
@@ -265,6 +289,7 @@ impl Song {
                 clock: rate.max(1),
                 tempo: Tempo::normal(0),
                 played: 0,
+                even: None,
                 retiming: false,
                 joined: false,
                 phrase: None,
@@ -273,7 +298,12 @@ impl Song {
             }),
             wake: Condvar::new(),
             duration_ms,
+            level: None,
         }
+    }
+    /// What the song is to be multiplied with, if all are to be equally loud.
+    fn gain(&self, even: bool) -> f32 {
+        self.level.as_ref().filter(|_| even).map_or(1., |level| level.gain())
     }
     fn take(&self, q: &mut StreamQueue, out: &mut [f32], channels: usize) -> usize {
         let low = q.samples.data.len() * 3 / 4;
@@ -321,11 +351,14 @@ struct Mix {
     /// Changes to the sounding transition, distinct from a transport seek.
     edits: u64,
     reset_filters: bool,
+    /// Every song plays equally loud, and what part of the way there one goes with each frame.
+    even: bool,
+    glide: f32,
 }
 impl Mix {
     fn new(song: Arc<Song>, channels: usize) -> Self {
         let clock = song.queue.lock().map_or(1, |q| q.clock);
-        Self { channels, clock, song, next: None, handovers: 0, cuts: 0, edits: 0, reset_filters: false }
+        Self { channels, clock, song, next: None, handovers: 0, cuts: 0, edits: 0, reset_filters: false, even: false, glide: 1. }
     }
     fn is_mixing(&self) -> bool {
         self.next.as_ref().is_some_and(|next| next.at > 0)
@@ -361,7 +394,7 @@ impl Mix {
         if std::mem::take(&mut self.reset_filters) {
             blender.reset_filters();
         }
-        let channels = self.channels;
+        let (channels, glide) = (self.channels, self.glide);
         let mut done = 0;
         while done < out.len() {
             let out = &mut out[done..];
@@ -385,6 +418,7 @@ impl Mix {
                         blender.begin();
                     }
                     let before = next.at;
+                    let gains = [&self.song, &next.song].map(|song| song.gain(self.even));
                     for frame in out.chunks_exact_mut(channels).take((next.length - before) as usize) {
                         // One that waits alone would lose the beat of the other.
                         if q.is_late() || n.is_late() {
@@ -399,6 +433,8 @@ impl Mix {
                         if let Some(phrase) = &mut q.phrase {
                             phrase.apply(&next.blend, next.at, next.length, &mut blender.from);
                         }
+                        q.even_out(&mut blender.from, channels, gains[0], glide);
+                        n.even_out(&mut blender.to, channels, gains[1], glide);
                         blender.mix(&next.blend, next.at, next.length, frame);
                         if next.bypassed {
                             frame.copy_from_slice(&blender.to);
@@ -427,6 +463,7 @@ impl Mix {
             if got == 0 {
                 break;
             }
+            q.even_out(&mut out[..got], channels, self.song.gain(self.even), glide);
             done += got;
         }
         done
@@ -1147,7 +1184,7 @@ impl Player {
         let output = Output::find(id)?;
         let (out_rate, out_channels) = output.format(reader.rate);
         let out_ch = out_channels.max(1) as usize;
-        let song = Arc::new(Song::new(out_rate, out_ch, duration_ms));
+        let song = Arc::new(Song { level: reader.level.clone(), ..Song::new(out_rate, out_ch, duration_ms) });
         if let Ok(mut q) = song.queue.lock() {
             q.clock = sound.clock(out_rate);
         }
@@ -1173,6 +1210,10 @@ impl Player {
         let mut hall = Hall::new(out_rate);
         let mut cuts = 0;
         let mut edits = 0;
+        let glide = 1. / (EVEN_SECS * out_rate.max(1) as f32);
+        if let Some(level) = song.level.as_ref().filter(|_| shared.eq.is_even()) {
+            level.wait(EVEN_WAIT)
+        }
         let lost = Arc::new(AtomicBool::new(false));
         let stream = output.play(out_rate, title, lost.clone(), move |output: &mut [f32]| {
             fx.begin_buffer();
@@ -1200,6 +1241,7 @@ impl Player {
                 splice.cut();
                 fade = 0.;
             }
+            (mix.even, mix.glide) = (sh.eq.is_even(), glide);
             let count = mix.fill(&mut output[..wanted * out_ch], &mut blender);
             let mut join = std::mem::replace(&mut edits, mix.edits) != mix.edits;
             // A handover publishes the incoming position and overlap together.
@@ -1260,7 +1302,7 @@ impl Player {
         drop(mix);
         let frames = |ms: u64| ms * u64::from(clock) / 1000;
         let length = frames(blend.length_ms);
-        let song = Arc::new(Song::new(s.out_rate, channels, duration_ms));
+        let song = Arc::new(Song { level: reader.level.clone(), ..Song::new(s.out_rate, channels, duration_ms) });
         if let Ok(mut q) = song.queue.lock() {
             q.clock = clock;
             q.tempo = Tempo::matched(frames(blend.enter_ms), blend.speed, length, clock);
@@ -1624,7 +1666,7 @@ impl Player {
 }
 
 #[cfg(test)]
-mod clicks {
+pub(crate) mod clicks {
     use super::*;
     use std::collections::HashMap;
     use std::sync::mpsc;
@@ -2005,7 +2047,7 @@ mod blends {
     }
 
     fn start(reader: StreamDecoder, tempo: Option<Tempo>) -> Arc<Song> {
-        let song = Arc::new(Song::new(RATE, 1, reader.duration_ms));
+        let song = Arc::new(Song { level: reader.level.clone(), ..Song::new(RATE, 1, reader.duration_ms) });
         if let Some(tempo) = tempo {
             let mut q = song.queue.lock().unwrap();
             (q.tempo, q.generation) = (tempo, 1);
@@ -2033,6 +2075,40 @@ mod blends {
         Next { song, blend, leave: 44_100, length: 22_050, at: 0, wait_for_input: false, bypassed: false }
     }
 
+    #[test]
+    fn a_song_made_loud_and_one_made_quiet_are_heard_alike() {
+        let tone = |amp: f32| wav(RATE, 1, (0..RATE * 4).map(move |i| (i as f32 * 997. * std::f32::consts::TAU / RATE as f32).sin() * amp));
+        let song = |amp: f32| {
+            let mut reader = tone(amp);
+            let level = Level::find(b"", true, move |_| Some(tone(amp)));
+            level.wait(Duration::from_secs(10));
+            reader.level = Some(level);
+            start(reader, Some(Tempo::normal(0)))
+        };
+        let peak = |x: &[f32]| x.iter().fold(0f32, |a, x| a.max(x.abs()));
+        let near = |x: &[f32], wanted: f32, what: &str| assert!((peak(x) - wanted).abs() < 0.02 * wanted, "{what}: {} is not {wanted}", peak(x));
+        let mut blender = Blender::new(RATE, 1);
+        for (amp, even, heard) in [(0.8, true, 0.2), (0.1, true, 0.2), (0.8, false, 0.8), (0.1, false, 0.1)] {
+            let mut mix = Mix::new(song(amp), 1);
+            mix.even = even;
+            near(&play(&mut mix, &mut blender, 22_050), heard, "from its first frame");
+            // Asked for the other way in the middle, it goes there without a step.
+            (mix.even, mix.glide) = (!even, 1. / (EVEN_SECS * RATE as f32));
+            let turn = play(&mut mix, &mut blender, 100);
+            assert!((peak(&turn) / heard - 1.).abs() < 0.03, "{} after {heard}", peak(&turn));
+            play(&mut mix, &mut blender, 44_100 * 3);
+            near(&play(&mut mix, &mut blender, 4_410), if even { amp } else { 0.2 }, "a while later")
+        }
+        // Mixed into each other, both sides are as loud as they would be alone.
+        let mut mix = Mix::new(song(0.8), 1);
+        mix.even = true;
+        mix.next = Some(next(song(0.1), blend(VolumeBlend::Overlap)));
+        play(&mut mix, &mut blender, 44_100);
+        near(&play(&mut mix, &mut blender, 11_025), 0.4, "both");
+        assert!(mix.is_mixing());
+        play(&mut mix, &mut blender, 11_025);
+        near(&play(&mut mix, &mut blender, 4_410), 0.2, "the second alone")
+    }
     #[test]
     fn the_position_in_the_song_is_right_at_another_speed_and_the_old_song_is_freed() {
         // The sound itself tells where it is from.

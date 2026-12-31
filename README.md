@@ -30,6 +30,7 @@ Fourify yalnızca kurulduğu yerden çalışır; kurulumsuz (portable) kullanım
 - 6/12 bantlı ekolayzer, hazır ayarlar, limiter, spektrum ve efektler
 - Slowed, sped up ve reverb: çalan her şarkı için, oynatıcının üç nokta menüsünde
 - Haftalık Keşif'in eski haftaları: Spotify listeyi yenilese de önceki şarkılar saklanır
+- Tüm şarkılar aynı ses düzeyinde: biri bağırıp öbürü fısıldamaz (Ayarlar'dan kapatılır)
 - Liquid Glass, Yüzen ada ve Spotify görünümleri, tema galerisi ve kendi temanı canlı düzenleme
 - Kelime ya da satır vurgulu şarkı sözleri (Spotify ve LRCLIB)
 - Discord'da "Fourify dinliyor" kartı ya da her zamanki Spotify kartı
