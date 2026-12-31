@@ -789,7 +789,8 @@ impl QueueModel {
         let context = if self.context_uri.is_empty() {
             playing.uri.clone()
         } else {
-            self.context_uri.clone()
+            // After a kept week of Discover Weekly comes what comes after that playlist.
+            rustify_core::weekly::list(&self.context_uri).unwrap_or_else(|| self.context_uri.clone())
         };
         if !context.starts_with("spotify:") || rustify_core::local_files::is_local_uri(&context) {
             return None;
@@ -3411,6 +3412,9 @@ mod tests {
         assert_eq!(q.autoplay_seed(&t), Some((catalog::LIKED_SONGS_URI.into(), t.uri.clone())));
         q.set_context("ctx".into(), "ytm:playlist:VLx".into(), vec![t.clone()], 0);
         assert_eq!(q.autoplay_seed(&t), None);
+        // A kept week of Discover Weekly goes on like that playlist.
+        q.set_context("ctx".into(), "fourify:weekly:p:2026-12-21".into(), vec![t.clone()], 0);
+        assert_eq!(q.autoplay_seed(&t), Some(("spotify:playlist:p".into(), t.uri.clone())));
         let local = Track { uri: "spotify:local:a:b:c:3".into(), ..t.clone() };
         assert_eq!(q.autoplay_seed(&local), None);
         q.set_context("DJ".into(), rustify_core::dj::URI.into(), vec![t.clone()], 0);

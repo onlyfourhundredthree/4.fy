@@ -176,6 +176,53 @@ impl Jobs {
             }
         });
     }
+    /// Looks every three hours while Fourify runs, the first time a little after it starts, for
+    /// the new songs of Discover Weekly, so that each week is kept also when nobody opens it. The
+    /// look of a new sign-in takes the place of the one before.
+    pub fn keep_weeks(&self) {
+        static KEEPER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        #[cfg(feature = "lab")]
+        if lab::fixture::active() {
+            return;
+        }
+        let me = KEEPER.fetch_add(1, Ordering::Relaxed) + 1;
+        let j = self.clone();
+        tokio::spawn(async move {
+            const PATIENCE: Duration = Duration::from_secs(40);
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            // Looked for once: who has no Discover Weekly is not asked for it all day.
+            let mut looked = false;
+            while KEEPER.load(Ordering::Relaxed) == me {
+                let lists = match weekly::behind() {
+                    Some(lists) => lists,
+                    None if looked => Vec::new(),
+                    None => match tokio::time::timeout(PATIENCE, j.find_weekly()).await {
+                        Ok(Ok(found)) => {
+                            looked = true;
+                            found.into_iter().collect()
+                        }
+                        // Out of reach for now.
+                        _ => Vec::new(),
+                    },
+                };
+                for list in lists {
+                    // Loading the page keeps its songs.
+                    let _ = tokio::time::timeout(PATIENCE, j.fetch_online(&Route::item(&list))).await;
+                }
+                tokio::time::sleep(Duration::from_secs(3 * 60 * 60)).await;
+            }
+        });
+    }
+    /// The listener's Discover Weekly, from Home or else from a search.
+    async fn find_weekly(&self) -> Result<Option<String>, SpotifyError> {
+        let pf = Pathfinder::new(self.api.clone());
+        let weekly = |cards: &[Card]| cards.iter().find(|c| weekly::may_be(&c.uri, &c.title)).map(|c| c.uri.clone());
+        let home = load_home(&pf, "").await?;
+        if let Some(uri) = home.sections.iter().find_map(|s| weekly(&s.cards)) {
+            return Ok(Some(uri));
+        }
+        Ok(weekly(&load_search(&pf, "Discover Weekly").await?.playlists))
+    }
     /// Asks Spotify, without signing out, to tell Fourify of what the other devices play: a new
     /// sign-in of the same account, whose tokens take the place of those before. Ends when what
     /// it gives back is dropped.
@@ -437,6 +484,10 @@ impl Jobs {
                     return Err(SpotifyError::Status { status: 404, body: format!("Fourify cannot show {u} yet") });
                 }
             },
+            Route::Item(u, _) if weekly::is_week(u) => match weekly::load(u) {
+                Some(week) => Page::List(week),
+                None => return Err(SpotifyError::Status { status: 404, body: format!("{u} is not kept here") }),
+            },
             Route::Lyrics(u) if youtube::is_track(u) => Page::Lyrics(lyrics::load_youtube_lyrics(api, u).await?),
             Route::Library(f) => Page::Library(if f.is_empty() {
                 load_library_v3(&pf, user).await?
@@ -459,7 +510,11 @@ impl Jobs {
                 Some("collection") if u == LIKED => {
                     Page::List(load_liked_songs_for(&sp, api, user).await?)
                 }
-                _ => Page::List(load_playlist_for(&sp, api, u, user).await?),
+                _ => {
+                    let mut list = load_playlist_for(&sp, api, u, user).await?;
+                    weekly::keep(&mut list);
+                    Page::List(list)
+                }
             },
             Route::User(u) => {
                 let (profile, follow) = tokio::join!(

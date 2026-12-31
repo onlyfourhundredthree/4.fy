@@ -623,7 +623,7 @@ fn playlist_page(uri: &str, answer: &Value) -> Option<(PlaylistPage, Option<Stri
         total_ms: tracks.iter().map(|t| t.duration_ms).sum(),
         tracks,
         uids: Vec::new(),
-        blend: None,
+        ..Default::default()
     };
     Some((page, next))
 }

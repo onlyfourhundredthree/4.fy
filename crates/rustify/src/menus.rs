@@ -872,7 +872,10 @@ impl Desk {
                         }
                     }
                 }
-                list.push(Entry::new(Icon::Link, tr("Copy link"), Do::Copy(u)));
+                // A kept week is on this computer only, so there is no link to it.
+                if !rustify_core::weekly::is_week(&u) {
+                    list.push(Entry::new(Icon::Link, tr("Copy link"), Do::Copy(u)))
+                }
             }
             Move(u) => {
                 list.push(Entry::new(

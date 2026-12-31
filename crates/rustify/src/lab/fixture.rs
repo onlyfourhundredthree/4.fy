@@ -195,7 +195,7 @@ fn list(uri: &str, title: &str, owner: &str, description: &str, cover: Option<&s
         total_tracks: tracks.len() as u64,
         total_ms: tracks.iter().map(|t| t.duration_ms).sum(),
         tracks,
-        blend: None,
+        ..Default::default()
     })
 }
 fn album(id: &str) -> Option<Page> {
@@ -328,6 +328,16 @@ fn build(r: &Route) -> Option<Page> {
                 return Some(Page::Album(AlbumPage { uri: u.into(), tracks: vec![blank.clone(), Track { title: LONG.into(), ..blank }], ..Default::default() }));
             }
             _ => (),
+        }
+        // Discover Weekly, and two weeks of it that were kept.
+        const WEEKLY: &str = "spotify:playlist:37i9dQZEVXcFixture";
+        if u == WEEKLY || weekly::list(u).as_deref() == Some(WEEKLY) {
+            let old = weekly::is_week(u);
+            let mut page = list(u, "Discover Weekly", "Spotify", if old { "" } else { "Your weekly mixtape of fresh music. Updates every Monday." }, Some("mint"), mix(if old { 23 } else { 19 }, 30));
+            if let Page::List(l) = &mut page {
+                l.weeks = vec!["2026-12-21".into(), "2026-12-14".into()]
+            }
+            return Some(page);
         }
         match u.split(':').nth(1)? {
             "album" => album(id),

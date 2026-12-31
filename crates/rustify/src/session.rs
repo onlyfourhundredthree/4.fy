@@ -382,6 +382,7 @@ impl Desk {
             stats::watch(d.player.clone(), Some(d.connect.watcher()), d.jobs.song_facts());
             d.jobs.recent_plays();
             d.jobs.mend_plays();
+            d.jobs.keep_weeks();
             crate::sync::start(d.jobs.api.clone(), d.jobs.user.clone());
             crate::lastfm::start();
             d.jobs.dj_access();
@@ -2004,7 +2005,7 @@ impl Desk {
                                 self.check_saved(r.uri())
                             }
                             if let Page::List(l) = p.as_ref() {
-                                if l.owner != "You" && l.uri != LIKED {
+                                if l.owner != "You" && l.uri != LIKED && !weekly::is_week(&l.uri) {
                                     self.check_saved(&l.uri)
                                 }
                             }

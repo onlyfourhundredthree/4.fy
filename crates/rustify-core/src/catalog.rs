@@ -300,6 +300,10 @@ pub struct PlaylistPage {
     pub total_ms: u64,
     /// For a Blend, whose listening brought its songs.
     pub blend: Option<BlendTaste>,
+    /// What kind of playlist Spotify says it is, like `discover-weekly`. Most are of none.
+    pub format: String,
+    /// For Discover Weekly, the days its earlier weeks began on that Fourify kept, the newest first.
+    pub weeks: Vec<String>,
 }
 
 /// Whose listening brought the songs of a Blend. Spotify tells it for each song
@@ -1692,6 +1696,8 @@ pub fn parse_playlist_page(v: &Value, uri: &str) -> PlaylistPage {
         total_tracks,
         total_ms: 0,
         blend: None,
+        format: v.pointer("/attributes/format").and_then(Value::as_str).unwrap_or_default().to_string(),
+        weeks: Vec::new(),
     }
 }
 
@@ -2579,7 +2585,8 @@ fn graphql_playlist_meta(pl: &Value, uri: &str) -> PlaylistPage {
         .and_then(|x| x.as_u64())
         .or_else(|| pl.get("length").and_then(|x| x.as_u64()))
         .unwrap_or(0);
-    let blend = (pl.get("format").and_then(Value::as_str) == Some("blend")).then(BlendTaste::default);
+    let format = pl.get("format").and_then(Value::as_str).unwrap_or_default().to_string();
+    let blend = (format == "blend").then(BlendTaste::default);
     PlaylistPage {
         uri: uri.to_string(),
         title,
@@ -2593,6 +2600,8 @@ fn graphql_playlist_meta(pl: &Value, uri: &str) -> PlaylistPage {
         total_tracks,
         total_ms: 0,
         blend,
+        format,
+        weeks: Vec::new(),
     }
 }
 

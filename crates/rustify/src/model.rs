@@ -67,6 +67,10 @@ impl Route {
                 .filter(|(kind, _)| *kind != rustify_core::youtube::Kind::Artist)
                 .map(|_| Self::item(&uri));
         }
+        // A week of Discover Weekly that Fourify kept.
+        if rustify_core::weekly::is_week(raw) {
+            return Some(Self::item(raw));
+        }
         // A Blend's own link to its playlist.
         if let Some(uri) = rustify_core::blend::playlist(raw) {
             return Some(Self::item(&uri));
@@ -1280,27 +1284,7 @@ fn parse_iso_seconds(s: &str) -> Option<i64> {
     Some(days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60 + ss)
 }
 
-pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = y - i64::from(m <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-pub(crate) fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    (y + i64::from(m <= 2), m, d)
-}
+pub(crate) use rustify_core::time_zone::{civil_from_days, days_from_civil};
 
 fn ago_key(lang: Language, n: i64, unit: &str) -> String {
     match i18n::plural(lang, n.unsigned_abs()) {
@@ -1561,6 +1545,10 @@ mod tests {
         assert_eq!(Route::link("https://open.spotify.com/intl-tr/blend/ci/37i9dQZF1EJxyz?si=a"), blend);
         assert_eq!(Route::outside("spotify:blend:taste-match:AbC12"), None);
         assert_eq!(Route::link("https://open.spotify.com/blend/taste-match/AbC12"), None);
+        // What played last can be a kept week of Discover Weekly.
+        let week = "fourify:weekly:37i9dQZEVXcA:2026-12-21";
+        assert_eq!(Route::link(week), Some(Route::item(week)));
+        assert_eq!(Route::link("fourify:weekly:../x:2026-12-21"), None);
     }
     #[test]
     fn frame_rate_limit_defaults_to_adaptive() {

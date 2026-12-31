@@ -153,6 +153,11 @@ impl<'a> Head<'a> {
         if youtube::is_uri(uri) {
             (h.saves, h.download, h.owner) = (None, None, "");
         }
+        // A week that Fourify kept is on this computer only.
+        if let Some(day) = weekly::day(uri) {
+            (h.saves, h.download) = (None, None);
+            h.text = tf("The songs from the week of {day}, kept by Fourify", &[("day", &self::day(day, true))]);
+        }
         h.facts.retain(|f| !f.is_empty());
         if h.title.is_empty() {
             h.title = tr("Untitled");
@@ -429,6 +434,9 @@ impl Desk {
             self.blurb(ui, h.rows.uri, &h.text, 2);
             ui.space(12.);
         }
+        if let Page::List(l) = p {
+            self.weeks(ui, l)
+        }
         let own = h.own;
         match p {
             Page::Show(s, tracks) => {
@@ -500,6 +508,20 @@ impl Desk {
                 }
             }
         }
+    }
+    /// The songs Discover Weekly has now, and those of its earlier weeks that Fourify kept.
+    fn weeks(&mut self, ui: &mut Ui, l: &PlaylistPage) {
+        if l.weeks.is_empty() {
+            return;
+        }
+        let days: Vec<String> = l.weeks.iter().map(|d| day(d, false)).collect();
+        let labels: Vec<&str> = std::iter::once(tr("This week")).chain(days.iter().map(String::as_str)).collect();
+        let on = weekly::day(&l.uri).and_then(|d| l.weeks.iter().position(|w| w == d)).map_or(0, |n| n + 1);
+        if let Some(n) = self.choices(ui, "weeks", &labels, on) {
+            let list = weekly::list(&l.uri).unwrap_or_else(|| l.uri.clone());
+            self.go(Route::item(&if n == 0 { list } else { weekly::uri(&list, &l.weeks[n - 1]) }))
+        }
+        ui.space(12.);
     }
     fn playlist_sort_control(&mut self, ui: &mut Ui, uri: &str, liked: bool) -> PlaylistSortSetting {
         let current = self.playlist_sort_for(uri, liked);
@@ -2479,6 +2501,11 @@ fn a_page_with_missing_fields_shows_only_what_is_known() {
     assert_eq!(Head::of(&owned("Loop Collective")).unwrap().owner, "Loop Collective");
     assert_eq!(Head::of(&owned("31abcdefghijklmnopqrstuvw0xy")).unwrap().owner, "");
     assert!(Head::of(&owned("You")).unwrap().own);
+    // A kept week of Discover Weekly is nothing Spotify could save, and no list to load again.
+    let week = |uri: &str| Page::List(PlaylistPage { title: "Discover Weekly".into(), uri: uri.into(), owner: "Spotify".into(), ..Default::default() });
+    let (now, old) = (week("spotify:playlist:37i9dQZEVXcA"), week("fourify:weekly:37i9dQZEVXcA:2026-12-21"));
+    assert!(Head::of(&now).is_some_and(|h| h.saves.is_some() && h.download.is_some() && h.text.is_empty()));
+    assert!(Head::of(&old).is_some_and(|h| h.saves.is_none() && h.download.is_none() && !h.text.is_empty() && h.owner == "Spotify"));
 }
 #[test]
 fn a_blend_says_how_much_is_in_common_and_whose_songs_are_whose() {

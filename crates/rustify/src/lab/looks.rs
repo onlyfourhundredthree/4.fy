@@ -71,7 +71,7 @@ async fn looks() {
             let name = |s: &str| format!("{tag}-{size}-{s}");
             let screens = [
                 "first", "home", "list", "listdown", "album", "artist", "search", "browse", "library", "stage", "lyrics", "stagelist", "queue", "played", "sidelyrics", "narrowpanel", "devices", "output", "details", "reopened", "themes", "themesdown", "thememenu", "themename", "theme",
-                "settings", "settingsdown", "menu", "under", "more", "pace",
+                "settings", "settingsdown", "menu", "under", "weekly", "week", "more", "pace",
             ];
             if !screens.iter().any(|s| wanted(&name(s))) {
                 continue;
@@ -131,6 +131,8 @@ async fn looks() {
                         Route::item("spotify:playlist:m_road")
                     }
                     "album" => Route::item("spotify:album:arcade"),
+                    "weekly" => Route::item("spotify:playlist:37i9dQZEVXcFixture"),
+                    "week" => Route::item("fourify:weekly:37i9dQZEVXcFixture:2026-12-21"),
                     "artist" => Route::item("spotify:artist:vera"),
                     "search" => Route::Search("vera".into()),
                     "browse" => Route::Search(String::new()),

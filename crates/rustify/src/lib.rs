@@ -86,7 +86,7 @@ use rustify_core::{
     podcast::{self, ShowPage},
     releases, translation,
     user_data::{self, Preferences},
-    youtube, ApiClient, AudioCache, AuthSession, Pathfinder, SpClient, SpotifyError,
+    weekly, youtube, ApiClient, AudioCache, AuthSession, Pathfinder, SpClient, SpotifyError,
 };
 use rustify_player::{Player, PlayerCommand, PlayerState, RepeatMode, SongSource, EQ_BANDS, EQ_MAX_DB};
 use std::{

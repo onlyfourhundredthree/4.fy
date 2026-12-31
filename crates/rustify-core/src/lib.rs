@@ -27,6 +27,7 @@ pub mod spclient;
 pub mod time_zone;
 pub mod translation;
 pub mod user_data;
+pub mod weekly;
 pub mod youtube;
 mod proto;
 
