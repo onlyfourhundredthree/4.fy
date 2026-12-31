@@ -59,6 +59,7 @@ mod proxy;
 mod quiz;
 mod saving;
 mod session;
+mod settings;
 #[cfg(windows)]
 mod setup;
 mod share;

@@ -148,6 +148,13 @@ pub fn text(ctx: &Context, window: Option<&Window>, frame: &FrameInfo, frames: &
     out
 }
 
+/// The system, the processor and the memory for Settings. Reads the system, so ask once.
+pub fn machine() -> Vec<(&'static str, String)> {
+    let s = system();
+    let ram = s.ram.map(|b| format!("{:.1} GB", b as f64 / (1u64 << 30) as f64));
+    [("System", s.os), ("Processor", s.cpu), ("Memory", ram)].into_iter().filter_map(|(name, fact)| Some((name, fact?))).collect()
+}
+
 impl Desk {
     /// Copies the text when Settings asked for it, with the facts of this moment.
     /// Takes the timings of the frame too, every frame.

@@ -7,6 +7,7 @@ use crate::menus::Menu;
 use rustify_player::{EqBlend, FilterBlend, VolumeBlend};
 use fixture::{BAD_EMPTY, BAD_ENDLESS, BAD_FIELDS, BAD_HUGE, BAD_OFFLINE};
 use rust_glass::{accessibility::{Node, Role}, headless::Headless, input::{Event as E, Modifiers}};
+use settings::Tab;
 
 const NORMAL: (u32, u32) = (1340, 844);
 const SMALL: (u32, u32) = (760, 540);
@@ -205,6 +206,19 @@ impl Walk {
         self.events(&[E::Scroll(vec2(0., 50_000.))]);
         self.wait().await;
         self.at(Vec2::ZERO);
+        self.wait().await;
+    }
+    /// Opens a tab of the settings.
+    async fn settings(&mut self, tab: Tab) {
+        self.desk().v.settings_tab = tab;
+        self.go(Route::Settings).await;
+        self.wait().await;
+    }
+    /// Takes another choice from a list that shows the one it has now.
+    async fn choose(&mut self, now: &str, next: &str) {
+        self.click(now);
+        self.wait().await;
+        self.click(next);
         self.wait().await;
     }
     /// Name of what the keyboard is on.
@@ -1886,14 +1900,16 @@ async fn equalizer() {
     let band = |w: &Walk, hz: u32| w.node(&format!("{hz} Hz equalizer")).expect("a band").rect;
     let mut w = Walk::new(NORMAL).await;
     play_sound(&mut w, "water").await;
-    w.go(Route::Settings).await;
-    w.scroll_to("Equalizer", 110.).await;
+    w.settings(Tab::Sound).await;
     let rest = vec2(330., 40.);
+    w.save("90-equalizer-off");
+    assert!(w.node("1000 Hz equalizer").is_none(), "only the switch is there");
+    w.click("Equalizer");
+    w.wait().await;
+    w.scroll_to("Equalizer", 110.).await;
     w.at(rest);
     w.wait().await;
-    w.save("90-equalizer-off");
     assert!(w.desk().v.eq.levels.iter().any(|v| *v > 0.3), "the bars move at volume 0");
-    w.click("Equalizer");
     w.click("Flat");
     w.wait().await;
     w.click("Bass Booster");
@@ -1955,6 +1971,7 @@ async fn equalizer() {
     w.wait().await;
     w.save("94-equalizer-pro-off");
     w.click("Equalizer");
+    w.wait().await;
     w.click("Save as preset");
     w.wait().await;
     w.click("Preset name");
@@ -1976,6 +1993,7 @@ async fn equalizer() {
     w.save("96-equalizer-response-off");
     w.click("Equalizer");
     w.at(rest);
+    w.wait().await;
     w.click("Edit bands");
     w.frames(2);
     w.click("Response");
@@ -2013,7 +2031,7 @@ async fn equalizer_in_small_windows() {
     let extra = &mut w.desk().extra;
     (extra.eq_enabled, extra.eq_preamp, extra.eq_gains) = (true, Some(-3.5), [4.5, -2.5, 0., 1.5, -6., 6.]);
     (extra.eq_preset, extra.eq_effect) = (EQ_CUSTOM, 2);
-    w.go(Route::Settings).await;
+    w.settings(Tab::Sound).await;
     w.scroll_to("Equalizer", 60.).await;
     w.save("9a-equalizer-small");
     for (width, tag) in [(856, "narrow"), (760, "narrowest")] {
@@ -2023,7 +2041,7 @@ async fn equalizer_in_small_windows() {
         (extra.eq_enabled, extra.eq_pro, extra.eq_preamp, extra.eq_gains) = (true, true, Some(-3.5), [4.5, -2.5, 0., 1.5, -5.5, 6.]);
         (extra.eq_detail, extra.eq_preset, extra.eq_effect) = ([-1.5, 3.5, -4.5, 2.5, -3.5, 5.5], EQ_CUSTOM, 2);
         w.desk().v.pane = Pane::Queue;
-        w.go(Route::Settings).await;
+        w.settings(Tab::Sound).await;
         w.scroll_to("Equalizer", 60.).await;
         w.click("Save as preset");
         w.frames(2);
@@ -2054,59 +2072,35 @@ async fn equalizer_in_small_windows() {
 async fn zoom_in_settings() {
     let scale = |w: &Walk| w.host.ctx.pixels_per_point;
     let mut w = Walk::playing(NORMAL).await;
-    w.go(Route::Settings).await;
-    w.scroll_to("100%", 420.).await;
-    for (label, expected) in [("120%", 1.2), ("70%", 0.7), ("Spacious zoom", 1.3), ("Dense zoom", 0.7), ("Default zoom", 1.), ("90%", 0.9)] {
-        w.scroll_to("100%", 300.).await;
-        w.click(label);
-        w.wait().await;
-        assert_eq!(scale(&w), expected, "{label}");
+    w.settings(Tab::Appearance).await;
+    let mut now = "100%";
+    for (next, expected) in [("120%", 1.2), ("70%", 0.7), ("130%", 1.3), ("100%", 1.), ("90%", 0.9)] {
+        w.choose(now, next).await;
+        assert_eq!(scale(&w), expected, "{next}");
+        now = next
     }
-    w.click("Reset zoom level");
-    w.wait().await;
-    assert_eq!((scale(&w), w.desk().extra.zoom), (1., 0));
-    // One Tab stop, and the arrows move on from there. The focus follows the choice.
-    let stop = |w: &Walk, label: &str| w.host.ctx.access_nodes().iter().find(|n| n.label == label).expect("a stop").id;
-    let id = stop(&w, "100%");
-    w.host.ctx.set_focus(Some(id));
-    for (key, expected) in [(Key::Right, 1.1), (Key::Right, 1.2), (Key::Left, 1.1), (Key::Left, 1.), (Key::Left, 0.9)] {
-        w.tap(key);
-        w.frames(3);
-        assert_eq!(scale(&w), expected, "{key:?}");
-    }
-    w.tap(Key::Tab);
-    w.key(Key::Tab, false, true);
-    w.wait().await;
-    let id = stop(&w, "90%");
-    assert!(w.host.ctx.shows_focus(id), "Tab returns to the chosen stop");
-    w.save("78-zoom-focus");
+    w.save("78-zoom");
     // A step the window has no room for changes nothing and says why.
     let mut w = Walk::playing(SMALL).await;
-    w.go(Route::Settings).await;
-    w.scroll_to("100%", 300.).await;
-    w.click("130%");
-    w.frames(20);
+    w.settings(Tab::Appearance).await;
+    w.choose("100%", "130%").await;
     assert_eq!((scale(&w), w.desk().extra.zoom), (1., 0));
     w.save("79-zoom-no-room");
     // The same when the window became too small after the choice.
     let mut w = Walk::playing(SMALL).await;
     w.app.2 = 1.;
     w.desk().extra.zoom = 3;
-    w.go(Route::Settings).await;
-    w.scroll_to("100%", 300.).await;
-    w.click("120%");
-    w.frames(20);
+    w.settings(Tab::Appearance).await;
+    w.choose("130%", "120%").await;
     assert_eq!((scale(&w), w.desk().extra.zoom), (1., 2));
     w.save("79-zoom-shrunk-window");
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn settings_at_every_size() {
-    const CLOSE: &str = "Close button should minimize the Fourify window";
+    const CLOSE: &str = "Keep playing when the window is closed";
     for (size, tag) in [(SMALL, "small"), (NORMAL, "normal"), (WIDE, "wide"), ((2560, 1400), "huge")] {
         let mut w = Walk::playing(size).await;
-        w.go(Route::Settings).await;
-        w.save(&format!("90-{tag}-settings"));
         for (pane, zoom, also) in [(Pane::None, 0, ""), (Pane::Queue, 0, "-queue"), (Pane::None, 3, "-130")] {
             // The smallest window has no room to zoom in.
             if size == SMALL && zoom > 0 {
@@ -2114,28 +2108,22 @@ async fn settings_at_every_size() {
             }
             w.desk().v.pane = pane;
             w.desk().extra.zoom = zoom;
-            w.wait().await;
-            w.scroll_to("100%", 260.).await;
-            let (a, page) = (w.node("100%").expect("the usual size").rect, w.page());
-            assert!((a.center().x - page.center().x).abs() <= 1., "{tag}{also}: the settings are not in the middle of the page");
-            assert!(a.width() >= 30. && a.height() >= 30.);
-            let first = w.node("Dense zoom").expect("a picture").rect;
-            assert!(first.left() >= page.left(), "{tag}{also}: the pictures leave the page");
-            w.save(&format!("91-{tag}{also}-zoom"));
-            w.scroll_to(CLOSE, 200.).await;
-            w.save(&format!("92-{tag}{also}-window"));
+            for (tab, name) in Tab::here() {
+                w.settings(tab).await;
+                w.save(&format!("90-{tag}{also}-{}", name.to_lowercase()));
+                let page = w.page();
+                let out: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.focusable && n.rect.left() < page.left() - 1. && n.rect.right() > page.left() + 1.).map(|n| n.label.clone()).collect();
+                assert!(out.is_empty(), "{tag}{also}, {name}: {out:?} leave the page");
+            }
         }
     }
     let mut w = Walk::playing(NORMAL).await;
-    w.go(Route::Settings).await;
-    w.scroll_to(CLOSE, 300.).await;
+    w.settings(Tab::General).await;
     let before = w.desk().extra.close_behavior;
     w.click(CLOSE);
     w.wait().await;
     assert_ne!(w.desk().extra.close_behavior, before);
     w.save("93-window-switched");
-    w.scroll_to("Check for updates", 500.).await;
-    w.save("94-shortcuts");
 }
 /// Never applies what it enters: that would write to the profile.
 #[tokio::test(flavor = "multi_thread")]
@@ -2144,8 +2132,9 @@ async fn proxy_in_settings() {
     const APPLY: &str = "Apply and reconnect";
     for (size, tag) in [(SMALL, "small"), (NORMAL, "normal")] {
         let mut w = Walk::playing(size).await;
-        w.go(Route::Settings).await;
-        w.scroll_to("Auto", 160.).await;
+        // Other lists have an "Auto" too, which the search takes away.
+        w.desk().v.settings_query = "proxy".into();
+        w.settings(Tab::General).await;
         w.save(&format!("97-{tag}-proxy-auto"));
         w.click("Auto");
         w.wait().await;
@@ -2276,18 +2265,20 @@ async fn playback_shortcuts() {
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn covers_and_debug_info_in_settings() {
     let mut w = Walk::playing(NORMAL).await;
-    w.go(Route::Settings).await;
-    w.scroll_to("Blurred artwork", 200.).await;
+    w.desk().v.settings_query = "artwork quality".into();
+    w.settings(Tab::General).await;
     for quality in [ArtworkQuality::Low, ArtworkQuality::Highest, ArtworkQuality::Default] {
-        w.click(quality.label());
-        w.wait().await;
+        let now = w.desk().extra.artwork.label();
+        w.choose(now, quality.label()).await;
         assert_eq!(w.desk().extra.artwork, quality);
         assert!(w.desk().art.idle(), "covers have arrived again");
         w.save(&format!("95-covers-{}", quality.label().to_lowercase()));
     }
-    w.scroll_to("Copy debug info", 420.).await;
+    w.desk().v.settings_query.clear();
+    w.settings(Tab::About).await;
+    w.scroll_to("Copy", 420.).await;
     w.host.ctx.host_commands.clear();
-    w.click("Copy debug info");
+    w.click("Copy");
     w.frames(12);
     w.save("96-debug-info");
     let copied: Vec<_> = w.host.ctx.host_commands.iter().filter_map(|c| if let rust_glass::context::HostCommand::Copy(s) = c { Some(s.clone()) } else { None }).collect();
@@ -2356,13 +2347,20 @@ async fn glass_layout() {
     assert_eq!(w2.desk().route, Route::Themes);
 
     w.host.ctx.set_focus(None);
-    w.go(Route::Settings).await;
+    w.settings(Tab::Appearance).await;
+    assert!(w.find("Transparency").is_none(), "the sliders fold out");
+    w.click("Fine-tune the glass");
+    w.wait().await;
     w.scroll_to("Transparency", 300.).await;
     w.save("87-glass-usual");
     let usual = w.host.ctx.theme.clone();
+    // The covers have a "Default" too.
+    w.desk().v.settings_query = "glass".into();
+    w.wait().await;
+    let mut now = "Default";
     for preset in ["Clear", "Tinted"] {
-        w.click(preset);
-        w.wait().await;
+        w.choose(now, preset).await;
+        now = preset;
         assert_ne!(w.host.ctx.theme.glass_tint, usual.glass_tint, "{preset}");
         w.save(&format!("87-glass-{}", preset.to_lowercase()));
     }
@@ -2499,7 +2497,7 @@ async fn covers_and_lyrics_move_to_their_places() {
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn keys_of_the_listener() {
     let mut w = Walk::playing(NORMAL).await;
-    w.go(Route::Settings).await;
+    w.settings(Tab::Keyboard).await;
     w.scroll_to("Play or pause, Space", 260.).await;
     w.save("93-keys");
     let (muted, route) = (w.desk().audio.volume, w.desk().route.clone());
@@ -2542,7 +2540,7 @@ async fn keys_of_the_listener() {
     for size in [SMALL, WIDE] {
         let mut w = Walk::playing(size).await;
         crate::i18n::set(crate::i18n::Language::German);
-        w.go(Route::Settings).await;
+        w.settings(Tab::Keyboard).await;
         w.scroll_to(&format!("{}, {}", tr("Play or pause"), tr("Space")), 200.).await;
         w.save(&format!("93-keys-{}", size.0));
         crate::i18n::set(crate::i18n::Language::English);
@@ -2556,8 +2554,8 @@ async fn keys_of_the_listener() {
 async fn what_the_keyboard_and_screen_readers_find() {
     let mut w = Walk::new(NORMAL).await;
     let titles = |w: &Walk| -> Vec<String> { w.host.ctx.access_nodes().iter().filter(|n| n.role == Role::Heading).map(|n| n.label.clone()).collect() };
-    w.go(Route::Settings).await;
-    assert!(titles(&w).iter().any(|t| t == "Settings") && titles(&w).iter().any(|t| t == "Playback"), "{:?}", titles(&w));
+    w.settings(Tab::Appearance).await;
+    assert!(titles(&w).iter().any(|t| t == "Settings") && titles(&w).iter().any(|t| t == "Lyrics"), "{:?}", titles(&w));
     assert!(w.host.ctx.access_nodes().iter().any(|n| n.label == "Reduce motion"));
     for query in ["zoom", "proxy", "language", "nothing like this"] {
         w.desk().v.settings_query = query.into();
@@ -2595,15 +2593,17 @@ async fn discord_activity_in_settings() {
         w.desk().extra.discord = true;
         w.desk().extra.discord_source = DiscordSource::Own;
         w.desk().v.own_presence = true;
-        w.go(Route::Settings).await;
+        w.settings(Tab::Accounts).await;
         w.scroll_to("Share listening activity", 200.).await;
         w.save(&format!("98-{tag}-discord-rustify"));
-        w.click("Spotify");
-        w.wait().await;
+        w.choose("Fourify", "Spotify").await;
         assert_eq!(w.desk().extra.discord_source, DiscordSource::Spotify);
         assert!(!w.desk().v.own_presence, "a single change counts at once");
-        for source in ["Fourify", "Spotify", "Fourify", "Spotify"] {
-            w.click(source);
+        for (now, next) in [("Spotify", "Fourify"), ("Fourify", "Spotify")].repeat(2) {
+            w.click(now);
+            w.frames(8);
+            w.click(next);
+            w.frames(8);
             let v = &w.desk().v;
             assert!(!v.own_presence && v.discord_due.is_some(), "more of them wait for the last one");
         }
@@ -2919,11 +2919,10 @@ async fn themes_are_a_page() {
     // The settings know the way.
     w.go(Route::Settings).await;
     w.app.0.set_skin(&mut w.host.ctx, Skin::Glass);
-    for (query, there) in [("skin", "Themes"), ("css", "Custom CSS (hot-reload)"), ("background of", "From the theme")] {
+    for query in ["skin", "css", "background of"] {
         w.desk().v.settings_query = query.into();
         w.wait().await;
-        let page = w.page();
-        assert!(w.host.ctx.access_nodes().iter().any(|n| n.label == there && n.rect.top() > page.bottom()), "{query} finds {there}");
+        assert!(w.find("Liquid Glass").is_some(), "{query} finds the way to the themes");
         w.save(&format!("63-themes-in-settings-{query}"));
     }
     w.desk().v.settings_query.clear();

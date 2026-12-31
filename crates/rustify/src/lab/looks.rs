@@ -71,7 +71,7 @@ async fn looks() {
             let name = |s: &str| format!("{tag}-{size}-{s}");
             let screens = [
                 "first", "home", "list", "listdown", "album", "artist", "search", "browse", "library", "stage", "lyrics", "stagelist", "queue", "played", "sidelyrics", "narrowpanel", "devices", "output", "details", "reopened", "themes", "themesdown", "thememenu", "themename", "theme",
-                "settings", "settingsdown", "menu", "under", "weekly", "week", "more", "pace", "find", "findnone", "check", "checkbad", "checking",
+                "settings", "settings-sound", "settings-look", "settings-accounts", "settings-keys", "settings-about", "settings-search", "menu", "under", "weekly", "week", "more", "pace", "find", "findnone", "check", "checkbad", "checking",
             ];
             if !screens.iter().any(|s| wanted(&name(s))) {
                 continue;
@@ -143,14 +143,23 @@ async fn looks() {
                         Route::Themes
                     }
                     "theme" => Route::Theme(themes::official(skin).into()),
-                    "settings" => Route::Settings,
-                    "settingsdown" => {
-                        scroll = 720.;
+                    _ if s.starts_with("settings") => {
+                        use settings::Tab;
+                        app.0.v.settings_query = if s == "settings-search" { "kalite" } else { "" }.into();
+                        app.0.v.settings_tab = match s {
+                            "settings-sound" => Tab::Sound,
+                            "settings-look" => Tab::Appearance,
+                            "settings-accounts" => Tab::Accounts,
+                            "settings-keys" => Tab::Keyboard,
+                            "settings-about" => Tab::About,
+                            _ => Tab::General,
+                        };
                         Route::Settings
                     }
                     "check" | "checkbad" | "checking" => {
                         use check::{tests::report, Check};
                         use rustify_core::reach::Reason;
+                        (app.0.v.settings_tab, app.0.v.settings_query) = Default::default();
                         app.0.v.check = match s {
                             "check" => Check::Done(report(&[("spclient.wg.spotify.com", Reason::Filtered)])),
                             "checkbad" => Check::Done(report(&[("clienttoken.spotify.com", Reason::Silent), ("i.scdn.co", Reason::Sunk)])),

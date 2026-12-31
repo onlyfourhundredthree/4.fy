@@ -1,7 +1,7 @@
-//! "Check connection" at the end of Settings: which servers can be reached, and what to do about the
+//! "Check connection" in Settings: which servers can be reached, and what to do about the
 //! others. See [`rustify_core::reach`] for how it asks them.
 use super::*;
-use library::setting_row;
+use settings::{inside, setting_row};
 use rustify_core::reach::{self, Place, Reason, Report, State};
 
 /// The check, as Settings shows it.
@@ -96,31 +96,33 @@ impl Desk {
     /// The line with the button, and below it what the check found.
     pub fn connection_check(&mut self, ui: &mut Ui) {
         let running = matches!(self.v.check, Check::Running(_));
-        let label = tr("Check connection");
-        let w = button_width(ui, label, 14., 51., 176.);
-        let b = setting_row(ui, tr("Something doesn’t load or play?"), w);
-        if pill(ui, "check-connection", sub(b, 0., 0., w, 34.), label, Some(Icon::Wifi), false) && !running {
+        let label = tr("Check|connection");
+        let w = button_width(ui, label, 14., 54., 72.);
+        let b = setting_row(ui, tr("Check connection"), w);
+        if pill(ui, "check-connection", b, label, Some(Icon::Wifi), false) && !running {
             self.v.check = Check::Running(true);
             self.v.check_new = true;
             self.jobs.check_connection()
         }
+        let mut copy = false;
         match &mut self.v.check {
             Check::Not => (),
-            Check::Running(seen) => {
-                let a = row(ui, 34.);
+            Check::Running(seen) => inside(ui, "check", |ui| {
+                let a = row(ui, 28.);
                 *seen = ui.clip.intersects(&a);
                 if !self.extra.reduce {
-                    sized_spinner(ui, a.min + vec2(24., 17.), 0.9, 8.)
+                    sized_spinner(ui, a.min + vec2(9., 14.), 0.9, 8.)
                 }
-                text(ui, sub(a, 42., 0., a.width() - 42., 34.), tr("Asking the servers. This takes 15 seconds at most."), 14., Weight::Regular, MUTED)
-            }
-            Check::Done(report) => {
+                text(ui, sub(a, 28., 0., a.width() - 28., 28.), tr("Asking the servers. This takes 15 seconds at most."), 14., Weight::Regular, MUTED)
+            }),
+            Check::Done(report) => inside(ui, "check", |ui| {
                 found(ui, report);
                 ui.styled_text(&verdict(report), TextStyle::new(14.).wrap(ui.available_width()), text_color());
-                if ui.horizontal(|ui| action(ui, tr("Copy result"), Icon::Copy, false)) {
-                    self.v.copy_debug_info = Some("Result copied")
-                }
-            }
+                copy = action(ui, tr("Copy result"), Icon::Copy, false)
+            }),
+        }
+        if copy {
+            self.v.copy_debug_info = Some("Result copied")
         }
         if std::mem::take(&mut self.v.check_new) {
             self.v.check_end = Some(ui.next_pos().y)
@@ -138,12 +140,9 @@ impl Desk {
 fn found(ui: &mut Ui, report: &Report) {
     const LINE: f32 = 30.;
     let places = report.places();
-    let a = row(ui, places.len() as f32 * LINE + 16.);
-    let theme = css::active();
-    let bg = theme.surface_bg.unwrap_or_else(|| Color::white(0.044));
-    ui.painter().fill(a, 13., bg.fade(theme.surface_opacity.unwrap_or(1.0)));
+    let a = row(ui, places.len() as f32 * LINE);
     for (i, (place, state)) in places.into_iter().enumerate() {
-        let line = sub(a, 15., 8. + i as f32 * LINE, a.width() - 30., LINE);
+        let line = sub(a, 0., i as f32 * LINE, a.width(), LINE);
         let (icon, color, said) = match state {
             State::Open => (Icon::Check, done_color(), tr("Works")),
             State::Detour => (Icon::Check, done_color(), tr("Works through another server")),

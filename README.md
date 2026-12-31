@@ -31,20 +31,20 @@ Fourify yalnızca kurulduğu yerden çalışır; kurulumsuz (portable) kullanım
 - Slowed, sped up ve reverb: çalan her şarkı için, oynatıcının üç nokta menüsünde
 - Haftalık Keşif'in eski haftaları: Spotify listeyi yenilese de önceki şarkılar saklanır
 - Çalma listesinin içinde arama: şarkı, sanatçı ya da albüm adıyla
-- Tüm şarkılar aynı ses düzeyinde: biri bağırıp öbürü fısıldamaz (Ayarlar'dan kapatılır)
+- Tüm şarkılar aynı ses düzeyinde: biri bağırıp öbürü fısıldamaz (Ayarlar → Ses'ten kapatılır)
 - Liquid Glass, Yüzen ada ve Spotify görünümleri, tema galerisi ve kendi temanı canlı düzenleme
 - Kelime ya da satır vurgulu şarkı sözleri (Spotify ve LRCLIB)
 - Discord'da "Fourify dinliyor" kartı ya da her zamanki Spotify kartı
 - Medya tuşları, kulaklık kontrolleri ve sistem tepsisi
 - Spotify Connect (beta) ile telefondan kontrol ve cihaz değiştirme
-- İsteğe bağlı YouTube Music: hesapsız arama, listeler, albümler ve çalma ([yt-dlp](https://github.com/yt-dlp/yt-dlp) ile; Ayarlar'da Spotify Connect'in altında)
+- İsteğe bağlı YouTube Music: hesapsız arama, listeler, albümler ve çalma ([yt-dlp](https://github.com/yt-dlp/yt-dlp) ile; sürümü Ayarlar → Hakkında'da)
 - Jam: diğer Fourify kullanıcılarıyla aynı şarkıyı aynı anda dinleme, davet koduyla ya da `fourify://jam/...` linkiyle ve sunucusuz ([iroh](https://github.com/n0-computer/iroh) ile; cihazlar panelinde)
-- Bağlantı denetimi: bir şey açılmıyorsa hangi sunucuya ulaşılamadığını ve ne yapılacağını söyler (Ayarlar'ın en altında)
+- Bağlantı denetimi: bir şey açılmıyorsa hangi sunucuya ulaşılamadığını ve ne yapılacağını söyler (Ayarlar → Genel)
 - Tek kopya: Fourify'ı yeniden açmak, açık pencereyi öne getirir
 
 ## Discord
 
-Discord masaüstü uygulaması açıkken Fourify'da **Ayarlar → Discord Rich Presence → Dinleme etkinliğini paylaş** seçeneğini aç. **Discord'da şöyle göster** seçimi:
+Discord masaüstü uygulaması açıkken Fourify'da **Ayarlar → Hesaplar → Discord → Dinleme etkinliğini paylaş** seçeneğini aç. **Discord'da şöyle göster** seçimi:
 
 - **Fourify**: Discord'da "Fourify dinliyor" yazar; şarkı adı, sanatçı, albüm kapağı ve ilerleme çubuğu görünür. Herkese açık şarkılarda başlığa ya da kapağa tıklamak şarkıyı Spotify'da açar; kartta bir de "Spotify'da çal" butonu olur (Discord bunu yalnızca başkalarına gösterir).
 - **Spotify** (varsayılan): her zamanki Spotify kartı. Discord'da **Bağlantılar** altında Spotify'ı bağla, durum olarak göstermeyi aç ve Fourify'da Spotify Connect (beta) açık kalsın.

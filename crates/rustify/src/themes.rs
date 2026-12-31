@@ -2,6 +2,7 @@
 //! share in the `themes` folder of the repository. A theme changes the shape and the colors of the
 //! interface, of one version of it or of whichever is shown. See the `AGENTS.md` there.
 use super::*;
+use settings::{setting_row, switch_row};
 use crate::{css::CustomTheme, pages::TEXT};
 use rust_glass::context::HostCommand;
 use std::{io::Read, path::Path, rc::Rc, time::SystemTime};
@@ -1067,14 +1068,12 @@ impl Desk {
     fn customize(&mut self, ui: &mut Ui) {
         section_title(ui, tr("Customize your theme"));
         ui.space(4.);
-        // What is searched for in the settings hides nothing here.
-        let query = std::mem::take(&mut self.v.settings_query);
         let w = ui.available_width().min(TEXT);
         ui.vertical(w, |ui| {
             para(ui, tr("Pick a color for any part of the interface. Your colors lie over every theme until you reset them, or save them as a theme of their own."))
         });
         ui.space(14.);
-        self.color_settings(ui, "");
+        self.color_settings(ui);
         if !self.extra.colors.is_empty() {
             ui.space(14.);
             match buttons(ui, "colors", true, &[("Save as a theme", Icon::Palette), ("Reset colors", Icon::Undo)]) {
@@ -1092,9 +1091,42 @@ impl Desk {
         ui.vertical(w, |ui| {
             ui.spacing = 8.;
             self.theme_backdrop(ui);
-            self.own_style(ui, "")
-        });
-        self.v.settings_query = query
+            self.own_style(ui)
+        })
+    }
+    /// A color for each kind of element.
+    fn color_settings(&mut self, ui: &mut Ui) {
+        let base = css::base_active();
+        let spotify = css::spotify();
+        let text = base.text.unwrap_or(GLASS_TEXT);
+        let muted = base.muted.unwrap_or(GLASS_MUTED);
+        let (active_buttons, _, active_button_text) = active_button(&base);
+        let colors = &mut self.extra.colors;
+        let mut list = [
+            ("Accent", &mut colors.accent, base.accent.unwrap_or_else(css::cover)),
+            ("Text", &mut colors.text, text),
+            ("Muted text", &mut colors.muted, muted),
+            ("Icons", &mut colors.icons, base.icon_color.unwrap_or(muted)),
+            ("Background", &mut colors.background, base.bg_top.unwrap_or(if spotify { Color::BLACK } else { GLASS_GROUND.0 })),
+            ("Panels and cards", &mut colors.panels, base.panel.or(base.surface_bg).unwrap_or(Color::hex(0x3a3a40))),
+            ("Buttons", &mut colors.buttons, base.button_bg.unwrap_or(Color::hex(if spotify { 0x2a2a2a } else { 0x47474d }))),
+            ("Button text", &mut colors.button_text, base.button_color.unwrap_or(text)),
+            ("Active buttons", &mut colors.active_buttons, active_buttons),
+            ("Active button text", &mut colors.active_button_text, active_button_text),
+            ("Play button", &mut colors.play_button, base.play_bg.unwrap_or(if spotify { Color::hex(0x1ed760) } else { text })),
+            ("Play icon", &mut colors.play_icon, base.play_color.or(base.ink).unwrap_or(GLASS_INK)),
+        ];
+        let mut changed = false;
+        let cols = ((ui.available_width() + 10.) / 220.).floor().clamp(1., 4.) as usize;
+        for (n, a) in cells(ui, list.len(), cols, vec2(10., 10.), 54.) {
+            let (key, value, usual) = &mut list[n];
+            changed |= color_cell(ui, a, key, value, *usual)
+        }
+        if changed {
+            css::set_colors(self.extra.colors);
+            self.save();
+            ui.ctx.request_repaint();
+        }
     }
     fn ask_name(&mut self, ctx: &mut Context, naming: Naming) {
         let name = match &naming {
@@ -1122,11 +1154,10 @@ impl Desk {
         }
     }
     /// The same as a line of the settings.
-    pub fn theme_backdrop(&mut self, ui: &mut Ui) {
-        if css::skin() != Skin::Glass {
-            return;
-        }
-        if let Some(b) = self.setting(ui, tr("Background of the window")) {
+    fn theme_backdrop(&mut self, ui: &mut Ui) {
+        if css::skin() == Skin::Glass {
+            let size = (ui.available_width() * 0.47).clamp(190., 266.);
+            let b = setting_row(ui, tr("Background of the window"), size);
             self.backdrop_choice(ui, b)
         }
     }
@@ -1474,9 +1505,7 @@ impl Desk {
         }
         // A background of the theme is only seen when it is wanted.
         if state.on && theme.colors.has_custom_bg() && css::skin() == Skin::Glass {
-            let query = std::mem::take(&mut self.v.settings_query);
             self.theme_backdrop(ui);
-            self.v.settings_query = query;
             ui.space(14.)
         }
         let mut lines: Vec<(&str, String)> = vec![(tr("Created|theme"), pages::day(&facts.created, true))];
@@ -1549,16 +1578,12 @@ impl Desk {
         }
     }
     /// The style sheet that lies over every theme.
-    pub fn own_style(&mut self, ui: &mut Ui, query: &str) {
-        let searching = !query.trim().is_empty();
-        if self.setting_switch(ui, tr("Custom CSS (hot-reload)"), self.extra.custom_css) {
+    fn own_style(&mut self, ui: &mut Ui) {
+        if switch_row(ui, tr("Custom CSS (hot-reload)"), self.extra.custom_css) {
             self.extra.custom_css ^= true;
             self.save();
         }
-        if self.extra.custom_css && (!searching || library::settings_hit_any(query, &["Custom CSS", "CSS", "custom"])) {
-            if searching {
-                library::settings_mark();
-            }
+        if self.extra.custom_css {
             let css_path = css::default_css_path();
             para(ui, tr("For small changes of your own. While it is on, this file lies over every theme, so a theme can look different from how it was made."));
             para(ui, &tf("CSS file: {path}", &[("path", &css_path.display().to_string())]));
@@ -1570,6 +1595,28 @@ impl Desk {
             }
         }
     }
+}
+/// One of the colors on the page of the themes: the color itself, what it is for, and at the end the
+/// way back to the usual one.
+fn color_cell(ui: &mut Ui, a: Rect, key: &'static str, value: &mut Option<u32>, usual: Color) -> bool {
+    let theme = css::active();
+    ui.painter().fill(a, 13., theme.surface_bg.unwrap_or(Color::white(0.044)).fade(theme.surface_opacity.unwrap_or(1.)));
+    let (set, before) = (value.is_some(), *value);
+    let mut color = value.map_or(usual, Color::hex);
+    if ui.in_rect(("color-pick", key), sub(a, 11., 12., 46., 30.), |ui| ui.add(ColorPicker::new(&mut color))).changed() {
+        *value = Some(color.to_hex() & 0xffffff)
+    }
+    let w = a.width() - 68. - if set { 40. } else { 10. };
+    let name = tr(key);
+    // A long name in a narrow cell gets smaller, not shorter.
+    let size = fit_title(ui, name, w, &[14., 13., 12.]);
+    text(ui, sub(a, 68., 8., w, 20.), name, size, Weight::Medium, text_color());
+    let below = value.map_or_else(|| tr("Default").to_string(), |v| format!("#{v:06X}"));
+    text(ui, sub(a, 68., 27., w, 18.), &below, 12., Weight::Regular, muted_color());
+    if set && icon(ui, ("color-reset", key), sub(a, a.width() - 37., 13., 28., 28.), Icon::Undo, &format!("{}: {name}", tr("Reset")), false) {
+        *value = None
+    }
+    *value != before
 }
 fn copied(ctx: &mut Context, guide: String) {
     ctx.copy_text(guide);

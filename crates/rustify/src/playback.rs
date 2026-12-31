@@ -23,19 +23,6 @@ pub fn localized_format(label: &str) -> String {
         None => base.to_owned(),
     }
 }
-pub fn stream_badge(format_label: &str) -> Option<&'static str> {
-    if format_label.starts_with("FLAC ") {
-        Some(tr("Lossless"))
-    } else if format_label.starts_with("Ogg Vorbis 320") {
-        Some(tr("320 kbps"))
-    } else if format_label.starts_with("Ogg Vorbis 160") {
-        Some(tr("160 kbps"))
-    } else if format_label.starts_with("Ogg Vorbis 96") {
-        Some(tr("96 kbps"))
-    } else {
-        None
-    }
-}
 /// Short quality line for the player bar. The boolean marks lossless playback,
 /// which Spotify shows in green instead of naming the codec. Lossy streams
 /// carry no line, as in Spotify.
@@ -46,24 +33,6 @@ pub fn quality_line(format_label: &str) -> Option<(String, bool)> {
         Some((tr("Local file").to_string(), false))
     } else if format_label.starts_with("YouTube Music") {
         Some((tr("YouTube Music").to_string(), false))
-    } else {
-        None
-    }
-}
-/// What is playing, named under the streaming quality setting.
-pub fn stream_name(format_label: &str) -> Option<&'static str> {
-    if format_label.starts_with("FLAC 24-bit") {
-        Some(tr("FLAC 24-bit"))
-    } else if format_label.starts_with("FLAC 16-bit") {
-        Some(tr("FLAC 16-bit"))
-    } else if format_label.starts_with("FLAC ") {
-        Some(tr("Lossless"))
-    } else if format_label.starts_with("Ogg Vorbis") {
-        Some("Ogg Vorbis")
-    } else if format_label.starts_with("Local file") {
-        Some(tr("Local file"))
-    } else if format_label.starts_with("YouTube Music") {
-        Some(tr("YouTube Music"))
     } else {
         None
     }
@@ -1258,9 +1227,5 @@ mod tests {
         assert_eq!(quality_line("FLAC 16-bit · 44.1 kHz"), Some((tr("Lossless").to_string(), true)));
         assert_eq!(quality_line("Ogg Vorbis 320 kbps · 44.1 kHz"), None);
         assert_eq!(quality_line("Local file · 48.0 kHz"), Some((tr("Local file").to_string(), false)));
-        assert_eq!(stream_name("FLAC 16-bit · 44.1 kHz"), Some(tr("FLAC 16-bit")));
-        assert_eq!(stream_name("FLAC 24-bit · 96.0 kHz"), Some(tr("FLAC 24-bit")));
-        assert_eq!(stream_name("Ogg Vorbis 96 kbps · 44.1 kHz"), Some("Ogg Vorbis"));
-        assert_eq!(stream_name("Local file · 48.0 kHz"), Some(tr("Local file")));
     }
 }

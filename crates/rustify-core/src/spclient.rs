@@ -15,6 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
+/// The version of Spotify for Linux whose keys [`crate::playplay`] speaks.
+pub const PLAYPLAY_CLIENT: &str = "1.3.8.620";
+/// The same, as that version writes it.
 const PLAYPLAY_APP_VERSION: &str = "130800620";
 const PLAYPLAY_USER_AGENT: &str = "Spotify/130800620 Linux/0 (PC desktop)";
 
@@ -108,18 +111,6 @@ impl AudioQuality {
             Self::High => "High",
             Self::Normal => "Normal",
             Self::Low => "Low",
-        }
-    }
-
-    /// One line of size or connection detail under the quality choice.
-    pub fn detail(self) -> &'static str {
-        match self {
-            Self::Auto => "Adjusts your quality (excluding lossless) to suit your connection.",
-            Self::Lossless => "Up to 24-bit/44.1 kHz • FLAC",
-            Self::VeryHigh => "320 kbps • 0.14 GB/hour",
-            Self::High => "160 kbps • 0.07 GB/hour",
-            Self::Normal => "96 kbps • 0.04 GB/hour",
-            Self::Low => "24 kbps • 0.01 GB/hour",
         }
     }
 }

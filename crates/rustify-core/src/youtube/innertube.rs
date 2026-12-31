@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 const API: &str = "https://music.youtube.com/youtubei/v1/";
-const CLIENT_VERSION: &str = "1.20261201.01.00";
+pub const CLIENT_VERSION: &str = "1.20261201.01.00";
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 /// Search results of songs only.
 const SONGS: &str = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ==";

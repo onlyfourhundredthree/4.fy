@@ -23,6 +23,10 @@ impl Form {
         ui.in_rect("proxy-type", a, |ui| ComboBox::new(&mut mode, &labels).width(a.width()).show(ui));
         self.draft.mode = ProxyMode::ALL[mode];
     }
+    /// Whether the listener names the proxy, for which there are [fields](Self::fields).
+    pub fn manual(&self) -> bool {
+        self.draft.mode.is_manual()
+    }
     pub fn fields(&mut self, ui: &mut Ui) {
         let mode = self.draft.mode;
         let mut focused = false;

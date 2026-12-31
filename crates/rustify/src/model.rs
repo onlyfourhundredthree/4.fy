@@ -908,8 +908,11 @@ pub struct View {
     pub library_typing: bool,
     pub library_focus: bool,
     pub library_query: String,
-    /// Text filtering the settings rows.
+    /// The open tab of the settings, and the search that looks through all of them.
+    pub settings_tab: settings::Tab,
     pub settings_query: String,
+    /// What the system says about this machine, once the settings have asked.
+    pub machine: Option<Vec<(&'static str, String)>>,
     /// The button that the menu of sort orders and views grows from.
     pub library_sort: Rect,
     /// The list that played last, and since when which ones did. Spotify learns that later.
@@ -1112,10 +1115,6 @@ pub struct View {
     pub bar_old_format: String,
     pub bar_since: f64,
     pub bar_sign: f32,
-    /// Note under "Streaming quality": the current one, the one fading out, and when that swap began.
-    pub stream_note: Option<(String, Option<&'static str>)>,
-    pub stream_note_prev: Option<(String, Option<&'static str>)>,
-    pub stream_note_at: f64,
     pub player_more: Option<Rect>,
     pub connect: connect::ConnectState,
     pub remote_tracks: HashMap<String, Track>,
@@ -1276,7 +1275,7 @@ pub fn friendly(e: &str) -> &'static str {
     } else if e.contains("local file") {
         tr("File unavailable. Rescan your music folders.")
     } else if e.contains("http error") {
-        tr("Couldn’t connect. “Check connection” at the end of Settings says why.")
+        tr("Couldn’t connect. “Check connection” in Settings says why.")
     } else if e.contains("http status 404") {
         tr("Spotify doesn’t have this any more, or it is private.")
     } else if e.contains("yt-dlp") || e.contains("YouTube") {

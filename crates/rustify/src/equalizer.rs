@@ -300,27 +300,28 @@ pub struct Editor {
     manual: Option<f32>,
     redo: bool,
 }
-fn effect_hint(e: EqEffect) -> &'static str {
-    match e {
-        EqEffect::None => tr("Optional sound effect"),
-        EqEffect::Underwater => tr("Steady muffled low-pass, deep underwater tone"),
-        EqEffect::UnderwaterWave => tr("Muffled low-pass with slow underwater drift"),
-        EqEffect::LoFi => tr("Band-limited, crunchy lo-fi texture"),
-        EqEffect::Telephone => tr("Narrow band and saturation like a phone call"),
-        EqEffect::Echo => tr("Slapback echo with soft feedback"),
-        EqEffect::Chorus => tr("Shimmering modulated stereo delay"),
-        EqEffect::Reverb => tr("Cavernous reverb tail"),
-    }
-}
 fn signed(v: f32) -> String {
     let v = (v * 10.).round() / 10.;
     if v == 0. { "0".into() } else { format!("{v:+}").replace('-', "−") }
 }
 
 impl Desk {
+    /// The equalizer, of which there is only the switch while it is off.
     pub fn equalizer(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
         let w = width - 32.;
+        if !self.extra.eq_enabled {
+            let card = row(ui, 60.);
+            settings::ground(ui, card, 18.);
+            let head = sub(card, 16., 12., w, 36.);
+            text(ui, head, tr("Equalizer"), 17., Weight::Bold, WHITE);
+            if settings::toggle(ui, "eq-switch", sub(head, w - 52., 1., 52., 34.), tr("Equalizer"), &mut self.extra.eq_enabled) {
+                self.player.equalizer().configure(self.extra.eq_config());
+                self.save();
+                ui.ctx.request_relayout()
+            }
+            return;
+        }
         let narrow = w < 560.;
         let name_row = self.v.eq.naming || self.v.eq.deleting.is_some();
         let manual = self.extra.eq_preamp.is_some();
@@ -342,16 +343,13 @@ impl Desk {
         let before = self.extra.profile();
         let mut persist = false;
         let mut held = false;
-        surface(ui, card, 23., 0.);
+        settings::ground(ui, card, 18.);
 
         let head = line(12., 36.);
         let title_label = tr("Equalizer");
-        let title = ui.ctx.measure(title_label, 20., Weight::Bold).x;
-        text(ui, head, title_label, 20., Weight::Bold, WHITE);
-        let device = match &self.extra.output {
-            None => tr("System default"),
-            Some(id) => self.v.outputs.as_ref().and_then(|list| list.iter().find(|(k, _)| k == id)).map_or(tr("Selected output"), |(_, v)| v.as_str()),
-        };
+        let title = ui.ctx.measure(title_label, 17., Weight::Bold).x;
+        text(ui, head, title_label, 17., Weight::Bold, WHITE);
+        let device = self.output_name();
         let b = if tiny { sub(card, 16., 48., w - 164., 36.) } else if narrow { line(44., 20.) } else { sub(head, title + 14., 1., w - title - 246., 36.) };
         if !narrow {
             if let Some(icon_pos) = (b.left() >= head.left()).then_some(vec2(b.left() + 8., b.center().y)) {
@@ -371,7 +369,7 @@ impl Desk {
             self.extra.eq_pro = mode == 1;
             self.extra.eq_name = None;
         }
-        switch(ui, "eq-switch", sub(head, w - 52., 0., 52., 36.), &mut self.extra.eq_enabled, tr("Equalizer"));
+        settings::toggle(ui, "eq-switch", sub(head, w - 52., 1., 52., 34.), title_label, &mut self.extra.eq_enabled);
 
         let b = line(56. + second, 36.);
         let menu_w = if tiny { w } else { (w - 200.).min(256.) };
@@ -465,25 +463,12 @@ impl Desk {
         let response_w = (ui.ctx.measure(response_label, 13., Weight::Semibold).x + 34.).max(79.);
         let spectrum_x = w - spectrum_w;
         let response_x = spectrum_x - 5. - response_w;
-        let hint = if tiny { line(308. + top, 30.) } else { sub(b, 0., 0., (response_x - 8.).max(0.), 30.) };
         if remote {
-            if link_text_ex(ui, "eq-connect", hint, tr("Play on Fourify to see the spectrum"), 12.5, Weight::Regular, WHITE).0 {
+            let a = if tiny { line(308. + top, 30.) } else { sub(b, 0., 0., (response_x - 8.).max(0.), 30.) };
+            if link_text_ex(ui, "eq-connect", a, tr("Play on Fourify to see the spectrum"), 12.5, Weight::Regular, WHITE).0 {
                 self.connect.refresh();
                 self.v.pane = Pane::Connect;
             }
-        } else if !tiny {
-            let hint_text = if self.v.eq.response {
-                tr("Frequency response   ·   Includes preamp gain")
-            } else if narrow && !manual {
-                tr("Automatic gain compensation")
-            } else if narrow {
-                tr("Adjust gain in 0.5 dB steps")
-            } else if self.extra.eq_pro {
-                tr("12 bands   ·   Drag to adjust   ·   Double-click to reset   ·   Arrow keys for fine tuning")
-            } else {
-                tr("6 bands   ·   Drag to adjust   ·   Double-click to reset")
-            };
-            text(ui, hint, hint_text, 12.5, Weight::Regular, MUTED);
         }
         if chip(ui, "eq-response", sub(b, response_x, 0., response_w, 30.), response_label, 13., self.v.eq.response) {
             self.v.eq.response ^= true;
@@ -512,7 +497,7 @@ impl Desk {
         let mut value = self.extra.eq_preamp.unwrap_or(amp);
         text(ui, sub(b, x, 0., 68., 36.), &format!("{} dB", signed(value)), 14., Weight::Medium, WHITE);
         if manual {
-            let a = if narrow { sub(b, 0., 38., w, 32.) } else { sub(b, x + 68., 2., (w - x - 174.).min(320.), 32.) };
+            let a = if narrow { sub(b, 0., 38., w, 32.) } else { sub(b, x + 68., 2., (w - x - 68.).min(320.), 32.) };
             let r = ui.in_rect("eq-trim", a, |ui| {
                 ui.add(Slider::new(&mut value, -18.0..=6.).width(a.width()).scale(0.59).step(0.5).tint(WHITE).track_color(Color::white(0.18)))
             });
@@ -523,18 +508,6 @@ impl Desk {
                 self.extra.edited();
             }
         }
-        // The switch says it too where there is no room.
-        if self.extra.eq_enabled || !tiny {
-            right(
-                ui,
-                sub(b, w - 98., 0., 98., 36.),
-                if self.extra.eq_enabled { tr("Limiter on") } else { tr("Equalizer off") },
-                13.,
-                Weight::Medium,
-                MUTED,
-            );
-        }
-
         let b = line(392. + view + trim, 36.);
         text(ui, sub(b, 0., 0., 52., 36.), tr("Effect"), 14., Weight::Semibold, WHITE);
         let mut effect = EqEffect::from_index(self.extra.eq_effect as usize).index();
@@ -542,9 +515,6 @@ impl Desk {
         if picker(ui, "eq-effect", sub(b, 60., 0., 172., 36.), &mut effect, &effect_names) {
             self.extra.eq_effect = effect as u8;
         }
-        let fx = EqEffect::ALL.get(effect).copied().unwrap_or(EqEffect::None);
-        let fx_color = if fx != EqEffect::None && self.extra.eq_enabled { accent_color() } else { MUTED };
-        text(ui, sub(b, 244., 0., if tiny { 0. } else { (w - 244.).max(0.) }, 36.), effect_hint(fx), 12.5, Weight::Regular, fx_color);
 
         if before != self.extra.profile() {
             if !self.v.eq.dragging {

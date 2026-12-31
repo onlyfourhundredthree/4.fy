@@ -267,7 +267,10 @@ impl Desk {
             },
         };
         if *route == Route::Settings {
-            return ui.with_max_width(TEXT, draw);
+            // The pages of the Spotify look begin at the edge, where the cards would end too.
+            let side = if !css::spotify() { 0. } else if ui.available_width() < 560. { 16. } else { 24. };
+            let most = TEXT.min(ui.available_width() - side * 2.);
+            return ui.with_max_width(most, draw);
         }
         let most = if covers { f32::MAX } else if matches!(p, Some(Page::Episode(_))) { TEXT } else { PAGE };
         // Narrower pages keep the left edge of the others, so titles do not jump.
@@ -388,7 +391,7 @@ impl Desk {
                 ui.ctx.request_repaint()
             }
             position = scroll_position(ui, "page").y;
-            // The connection check is at the end of Settings, and what it finds comes below that.
+            // What the connection check in Settings finds comes below its line.
             if let Some(end) = self.v.check_end.take() {
                 let below = end - (area.bottom() - insets.1);
                 if below > 0. {

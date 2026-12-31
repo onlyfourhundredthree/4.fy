@@ -221,8 +221,10 @@ impl Shortcuts {
 }
 
 /// Height of a line, and the space between two.
-const LINE: f32 = 40.;
-const SPACE: f32 = 6.;
+const LINE: f32 = 38.;
+const SPACE: f32 = 2.;
+/// Between the lines and the edge of the card they are on.
+const EDGE: f32 = 6.;
 
 impl Desk {
     /// Does what the pressed shortcuts say.
@@ -303,25 +305,24 @@ impl Desk {
             break;
         }
     }
-    /// Actions with their keys. A press on one waits for others.
+    /// Actions with their keys, on a card. A press on one waits for others.
     pub fn shortcut_lines(&mut self, ui: &mut Ui, actions: &[Action]) {
-        para(ui, tr("Press a line to change its keys. Backspace leaves it without any, Esc keeps the old ones."));
-        ui.space(4.);
-        let spacing = std::mem::replace(&mut ui.spacing, SPACE);
-        let w = ui.available_width();
-        let columns = if w < 600. { 1 } else { 2 };
+        let columns = if ui.available_width() < 600. { 1 } else { 2 };
         let lines = actions.len().div_ceil(columns);
-        let a = row(ui, lines as f32 * (LINE + SPACE) - SPACE);
-        let half = (w - 12. * (columns - 1) as f32) / columns as f32;
+        let a = row(ui, lines as f32 * (LINE + SPACE) - SPACE + EDGE * 2.).shrink(EDGE);
+        let half = (a.width() - 12. * (columns - 1) as f32) / columns as f32;
         for (n, &action) in actions.iter().enumerate() {
             let b = sub(a, (n / lines) as f32 * (half + 12.), (n % lines) as f32 * (LINE + SPACE), half, LINE);
             self.shortcut_line(ui, b, action)
         }
-        ui.spacing = spacing;
-        if self.extra.shortcuts != Shortcuts::default() && action(ui, tr("Default keys"), Icon::Undo, false) {
-            self.extra.shortcuts = Shortcuts::default();
-            self.v.recording = None;
-            self.save()
+        if self.extra.shortcuts != Shortcuts::default() {
+            let mut usual = false;
+            settings::inside(ui, "default-keys", |ui| usual = action(ui, tr("Default keys"), Icon::Undo, false));
+            if usual {
+                self.extra.shortcuts = Shortcuts::default();
+                self.v.recording = None;
+                self.save()
+            }
         }
     }
     fn shortcut_line(&mut self, ui: &mut Ui, b: Rect, action: Action) {
@@ -331,7 +332,7 @@ impl Desk {
         let keys = if caps.is_empty() { tr("No keys").to_owned() } else { caps.join("+") };
         let (r, h) = hit(ui, ("shortcut", action.label()), b, &format!("{name}, {keys}"));
         let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP);
-        ui.painter().fill(b, 11., Color::white(0.044 + 0.05 * h));
+        ui.painter().fill(b, 11., Color::white(0.06 * h));
         ui.painter().stroke(b, 11., 1.5, accent_color().fade(t));
         if on {
             let m = ui.ctx.input.modifiers;
@@ -346,13 +347,13 @@ impl Desk {
         for cap in caps.iter().rev() {
             let size = (ui.ctx.measure(cap, 12.5, Weight::Semibold).x + 14.).max(26.);
             x -= size;
-            let key = sub(b, x, 8., size, 24.);
+            let key = sub(b, x, (LINE - 24.) * 0.5, size, 24.);
             ui.painter().fill(key, 6., Color::white(0.1));
             ui.painter().stroke(key, 6., 1., Color::white(0.12));
             center(ui, key, cap, 12.5, Weight::Semibold, WHITE);
             x -= 4.
         }
-        text(ui, sub(b, 13., 0., x - 19., LINE), name, 14., Weight::Medium, WHITE);
+        text(ui, sub(b, 10., 0., x - 16., LINE), name, 14., Weight::Medium, WHITE);
         if r.clicked() {
             self.v.recording = Some(action)
         }

@@ -108,6 +108,8 @@ fn run_apart(name: &str, task: impl Future<Output = ()> + Send + 'static) {
     }
 }
 
+/// The version of Spotify's protocol between devices.
+pub const SPIRC: &str = "3.2.6";
 /// Whether this device is a phone, for Spotify and in the words of Fourify.
 pub const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 
@@ -152,7 +154,7 @@ fn device_as(id: &str, volume: f32, phone: bool) -> DeviceInfo {
         device_id: id.into(),
         device_type: kind.into(),
         device_software_version: rustify_core::client::SPOTIFY_DESKTOP_VERSION.into(),
-        spirc_version: "3.2.6".into(),
+        spirc_version: SPIRC.into(),
         volume: (volume.clamp(0., 1.) * 65535.).round() as u32,
         can_play: true,
         // A private session keeps playback out of Spotify's own Discord card
