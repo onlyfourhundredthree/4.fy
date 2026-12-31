@@ -46,7 +46,7 @@ Discord masaüstü uygulaması açıkken Fourify'da **Ayarlar → Discord Rich P
 
 ## Temalar
 
-Temalar ve renk temaları küçük CSS dosyalarıdır, kod çalıştıramazlar. Galeri bu deponun `theme-gallery` dalından yüklenir. Kendi temanı uygulamadaki **Herkese öner** düğmesiyle gönderebilirsin; ayrıntılar [themes/README.md](themes/README.md) dosyasında.
+Temalar küçük CSS dosyalarıdır, kod çalıştıramazlar. **Temalar** sayfası onları klasöründen yönetir: tak, düzenle, çoğalt, kaldır. Renkleri tek tek seçmek ve özel CSS yazmak için aynı sayfada **Temanı özelleştir** bölümü var. Galeri bu deponun `theme-gallery` dalından yüklenir. Kendi temanı uygulamadaki **Herkese öner** düğmesiyle gönderebilirsin; ayrıntılar [themes/README.md](themes/README.md) dosyasında.
 
 ## Kaynaktan derleme
 

@@ -1,11 +1,13 @@
 # How to change a few colors of Fourify for one person
 
 This guide is for an AI assistant that somebody asked for a small change: another accent color, darker
-panels, rounder corners, less blur. It goes into one file on their computer, `custom.css`, and nobody else gets it. No
-pull request, no name, no version.
+panels, rounder corners, less blur. It goes into one file on their computer, `custom.css` in the themes
+folder, and nobody else gets it. No pull request, no name, no version.
 
 If they want a whole look with a name, or something others should have too, this is the wrong guide.
-That is a theme: ask them to press **Copy guide for an AI** under **Suggest a theme** instead.
+That is a theme: ask them to press **Copy guide for an AI** under **My themes** instead. If it is only
+the color of a button or of the text, they need no file: **Themes > Customize your theme** has a color
+for every element.
 
 ## What to do
 
@@ -15,7 +17,7 @@ That is a theme: ask them to press **Copy guide for an AI** under **Suggest a th
 3. Keep what is already in the file.
 4. Save it. If you cannot write files, answer with the whole file in one code block and say where it
    goes. The app follows every save at once, as long as **Custom CSS** is on, on the **Themes** page
-   under **Only for you**.
+   under **Customize your theme**.
 5. Ask whether it looks right, and change it until it does.
 
 Answer in the language they write in. You need no password, no token and no file but this one.

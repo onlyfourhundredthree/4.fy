@@ -70,7 +70,7 @@ async fn looks() {
         for (size, w, h, ppp) in [("desk", 1440, 900, 1.), ("small", 760, 560, 1.), ("wide", 1904, 1026, 1.), ("phone", 720, 1600, 2.)] {
             let name = |s: &str| format!("{tag}-{size}-{s}");
             let screens = [
-                "first", "home", "list", "listdown", "album", "artist", "search", "browse", "library", "stage", "lyrics", "stagelist", "queue", "details", "themes", "themesdown", "theme",
+                "first", "home", "list", "listdown", "album", "artist", "search", "browse", "library", "stage", "lyrics", "stagelist", "queue", "details", "themes", "themesdown", "thememenu", "themename", "theme",
                 "settings", "settingsdown", "menu",
             ];
             if !screens.iter().any(|s| wanted(&name(s))) {
@@ -134,7 +134,7 @@ async fn looks() {
                     "search" => Route::Search("vera".into()),
                     "browse" => Route::Search(String::new()),
                     "library" => Route::library(),
-                    "themes" => Route::Themes,
+                    "themes" | "thememenu" | "themename" => Route::Themes,
                     "themesdown" => {
                         scroll = 700.;
                         Route::Themes
@@ -166,8 +166,12 @@ async fn looks() {
                 if scroll > 0. {
                     host.step(&mut app, 1. / 60., &[E::Scroll(vec2(0., -scroll))]);
                 }
-                if s == "menu" {
-                    host.step(&mut app, 1. / 60., &[E::SecondaryDown]);
+                match s {
+                    "menu" => host.step(&mut app, 1. / 60., &[E::SecondaryDown]),
+                    // Of a theme that the folder below `LOCALAPPDATA` may have.
+                    "thememenu" => app.0.popup(&mut host.ctx, menus::Menu::ThemeFile("my-colors".into())),
+                    "themename" => app.0.popup(&mut host.ctx, menus::Menu::ThemeName(themes::Naming::Colors, tr("My colors").into())),
+                    _ => (),
                 }
                 host.step(&mut app, 1. / 60., &[E::PointerLeft]);
                 settle(&mut host, &mut app);

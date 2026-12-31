@@ -2150,73 +2150,49 @@ impl Desk {
             self.save()
         }
     }
+    /// A color for each kind of element. On the page of the themes all of them lie there open, and a
+    /// search in the settings finds them as lines.
     pub fn color_settings(&mut self, ui: &mut Ui, query: &str) {
         let searching = !query.trim().is_empty();
         let base = css::base_active();
         let spotify = css::spotify();
         let text = base.text.unwrap_or(GLASS_TEXT);
         let muted = base.muted.unwrap_or(GLASS_MUTED);
-        let ink = base.ink.unwrap_or(GLASS_INK);
-        let accent = base.accent.unwrap_or_else(css::cover);
-        let icons = base.icon_color.unwrap_or(muted);
-        let background = base.bg_top.unwrap_or(if spotify { Color::BLACK } else { GLASS_GROUND.0 });
-        let panels = base.panel.or(base.surface_bg).unwrap_or(Color::hex(0x3a3a40));
-        let buttons = base
-            .button_bg
-            .unwrap_or(if spotify { Color::hex(0x2a2a2a) } else { Color::hex(0x47474d) });
-        let button_text = base.button_color.unwrap_or(text);
         let (active_buttons, _, active_button_text) = active_button(&base);
-        let play_button = base.play_bg.unwrap_or(if spotify { Color::hex(0x1ed760) } else { text });
-        let play_icon = base.play_color.unwrap_or(ink);
-        let names = [
-            "Accent", "Text", "Muted text", "Icons", "Background", "Panels and cards",
-            "Buttons", "Button text", "Active buttons", "Active button text",
-            "Play button", "Play icon",
+        let colors = &mut self.extra.colors;
+        let mut list = [
+            ("Accent", &mut colors.accent, base.accent.unwrap_or_else(css::cover)),
+            ("Text", &mut colors.text, text),
+            ("Muted text", &mut colors.muted, muted),
+            ("Icons", &mut colors.icons, base.icon_color.unwrap_or(muted)),
+            ("Background", &mut colors.background, base.bg_top.unwrap_or(if spotify { Color::BLACK } else { GLASS_GROUND.0 })),
+            ("Panels and cards", &mut colors.panels, base.panel.or(base.surface_bg).unwrap_or(Color::hex(0x3a3a40))),
+            ("Buttons", &mut colors.buttons, base.button_bg.unwrap_or(Color::hex(if spotify { 0x2a2a2a } else { 0x47474d }))),
+            ("Button text", &mut colors.button_text, base.button_color.unwrap_or(text)),
+            ("Active buttons", &mut colors.active_buttons, active_buttons),
+            ("Active button text", &mut colors.active_button_text, active_button_text),
+            ("Play button", &mut colors.play_button, base.play_bg.unwrap_or(if spotify { Color::hex(0x1ed760) } else { text })),
+            ("Play icon", &mut colors.play_icon, base.play_color.or(base.ink).unwrap_or(GLASS_INK)),
         ];
-        let all = !searching || settings_hit_any(query, &["Element colors", "colors", "color", "palette"]);
-        let any = all || names.iter().any(|name| settings_hit(query, tr(name)));
-        if searching && !any {
-            return;
-        }
         let mut changed = false;
-        let mut draw_rows = |ui: &mut Ui, colors: &mut crate::css::ThemeColors, all: bool, changed: &mut bool| {
-            macro_rules! row {
-                ($key:expr, $field:ident, $fallback:expr) => {
-                    if all || settings_hit(query, tr($key)) {
-                        *changed |= color_row(ui, $key, tr($key), &mut colors.$field, $fallback);
-                    }
-                };
-            }
-            row!("Accent", accent, accent);
-            row!("Text", text, text);
-            row!("Muted text", muted, muted);
-            row!("Icons", icons, icons);
-            row!("Background", background, background);
-            row!("Panels and cards", panels, panels);
-            row!("Buttons", buttons, buttons);
-            row!("Button text", button_text, button_text);
-            row!("Active buttons", active_buttons, active_buttons);
-            row!("Active button text", active_button_text, active_button_text);
-            row!("Play button", play_button, play_button);
-            row!("Play icon", play_icon, play_icon);
-            if !colors.is_empty() && action(ui, tr("Reset colors"), Icon::Undo, false) {
-                *colors = Default::default();
-                *changed = true;
-            }
-        };
         if searching {
-            settings_mark();
-            group(ui, tr("Element colors"));
-            draw_rows(ui, &mut self.extra.colors, all, &mut changed);
+            let all = settings_hit_any(query, &["Element colors", "colors", "color", "palette"]);
+            let mut first = true;
+            for (key, value, usual) in list {
+                if all || settings_hit(query, tr(key)) {
+                    if std::mem::take(&mut first) {
+                        settings_mark();
+                        group(ui, tr("Element colors"))
+                    }
+                    changed |= color_row(ui, key, tr(key), value, usual)
+                }
+            }
         } else {
-            ui.space(10.);
-            Collapsing::new(tr("Element colors")).show(ui, |ui| {
-                para(
-                    ui,
-                    tr("Pick colors for interface elements. They apply to Spotify and Liquid Glass; reset a color to return to the current version's default."),
-                );
-                draw_rows(ui, &mut self.extra.colors, true, &mut changed);
-            });
+            let cols = ((ui.available_width() + 10.) / 220.).floor().clamp(1., 4.) as usize;
+            for (n, a) in cells(ui, list.len(), cols, vec2(10., 10.), 54.) {
+                let (key, value, usual) = &mut list[n];
+                changed |= color_cell(ui, a, key, value, *usual)
+            }
         }
         if changed {
             css::set_colors(self.extra.colors);
@@ -2315,6 +2291,28 @@ fn setting_row(ui: &mut Ui, label: &str, size: f32) -> Rect {
     sub(a, w - size - 14., (a.height() * 0.5 - 17.).round(), size, 34.)
 }
 
+/// One of the colors on the page of the themes: the color itself, what it is for, and at the end the
+/// way back to the usual one.
+fn color_cell(ui: &mut Ui, a: Rect, key: &'static str, value: &mut Option<u32>, usual: Color) -> bool {
+    let theme = css::active();
+    ui.painter().fill(a, 13., theme.surface_bg.unwrap_or(Color::white(0.044)).fade(theme.surface_opacity.unwrap_or(1.)));
+    let (set, before) = (value.is_some(), *value);
+    let mut color = value.map_or(usual, Color::hex);
+    if ui.in_rect(("color-pick", key), sub(a, 11., 12., 46., 30.), |ui| ui.add(ColorPicker::new(&mut color))).changed() {
+        *value = Some(color.to_hex() & 0xffffff)
+    }
+    let w = a.width() - 68. - if set { 40. } else { 10. };
+    let name = tr(key);
+    // A long name in a narrow cell gets smaller, not shorter.
+    let size = fit_title(ui, name, w, &[14., 13., 12.]);
+    text(ui, sub(a, 68., 8., w, 20.), name, size, Weight::Medium, text_color());
+    let below = value.map_or_else(|| tr("Default").to_string(), |v| format!("#{v:06X}"));
+    text(ui, sub(a, 68., 27., w, 18.), &below, 12., Weight::Regular, muted_color());
+    if set && icon(ui, ("color-reset", key), sub(a, a.width() - 37., 13., 28., 28.), Icon::Undo, &format!("{}: {name}", tr("Reset")), false) {
+        *value = None
+    }
+    *value != before
+}
 /// A settings row with a hex label, color swatch and per-color reset.
 fn color_row(ui: &mut Ui, key: &'static str, label: &str, value: &mut Option<u32>, fallback: Color) -> bool {
     let control = setting_row(ui, label, 168.);

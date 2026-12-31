@@ -834,13 +834,16 @@ fn run_app() -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     let entered = rt.enter();
-    let stored = std::fs::read(user_data::data_dir().join("interface.json"))
+    let mut stored = std::fs::read(user_data::data_dir().join("interface.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<model::Extras>(&b).ok());
+    if let Some(e) = &mut stored {
+        themes::settle(e)
+    }
     css::set_colors(stored.as_ref().map_or_else(Default::default, |e| e.colors));
     css::set_backdrop(stored.as_ref().is_some_and(|e| e.theme_background), false);
     if let Some(e) = &stored {
-        themes::start(e.custom.as_deref(), e.theme.as_deref())
+        themes::start(e.custom.as_deref())
     }
     let app = Fourify {
         #[cfg(windows)]

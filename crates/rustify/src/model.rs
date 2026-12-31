@@ -622,10 +622,10 @@ pub struct Extras {
     /// The file name of the theme over the version. Without one the version is as it comes.
     #[serde(default)]
     pub custom: Option<String>,
-    /// The file name of the chosen color theme. Without one the theme has its own colors.
-    #[serde(default)]
+    /// The color theme of a version that still had some. [`themes::settle`] finds a place for it.
+    #[serde(skip_serializing)]
     pub theme: Option<String>,
-    /// Their background instead of the cover of the song, in the glass version.
+    /// The background of the theme instead of the cover of the song, in the glass version.
     #[serde(default)]
     pub theme_background: bool,
     /// Element color overrides shared by both interface versions.

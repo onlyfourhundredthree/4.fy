@@ -269,6 +269,7 @@ impl Desk {
             extra.quality_split = true;
         }
         extra.validate_eq();
+        themes::settle(&mut extra);
         css::set_colors(extra.colors);
         css::set_backdrop(extra.theme_background, false);
         rustify_core::spclient::set_audio_quality(extra.audio_quality);

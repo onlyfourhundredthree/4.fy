@@ -1,16 +1,14 @@
 # How to make a theme for Fourify
 
 This guide is for an AI assistant that somebody asked for a theme, and for people who write one
-themselves. Fourify is a desktop app that plays Spotify. There are two kinds of files, and both are for
-everyone: a finished one is proposed as a pull request, and once that is merged, all listeners find it on
-the **Themes** page of the app with the name of its author.
+themselves. Fourify is a desktop app that plays Spotify. A theme is one CSS file: it changes the shape of
+the app, such as corners, gaps, sizes and glass, or its colors, or both. It lies in the themes folder on
+the computer of its author, and the **Themes** page of the app lists it under **My themes**. A finished
+one can be proposed as a pull request, and once that is merged, all listeners find it on that page with
+the name of its author.
 
-- A **theme** decides how the app looks. It starts from one of the two versions of the interface, changes
-  its shape, such as corners, gaps, sizes and glass, and may bring its own colors along. It stands under
-  **Appearance** on the Themes page.
-- A **color theme** only changes colors. It stands under **Colors** there, goes with every theme, and
-  listeners switch between them.
-
+A theme is made for one version of the interface, Liquid Glass or Spotify, or it goes with all of them.
+One that only changes colors usually goes with all.
 This text comes with the app, and a test compares it with what the app reads, so it always fits the
 version it was copied from. Whatever is not named here has no effect.
 
@@ -20,19 +18,19 @@ The way there: ask, write, look, propose. Answer in the language the person writ
 
 Do not start with ideas of your own. Ask this in one message, and leave out what you know already:
 
-- **A theme or only colors?** Say what the difference is.
 - **What is it about?** A mood, a place, a season, a film, a picture, an app they like, or a palette that
   exists.
-- For a theme: **which version does it start from**, Liquid Glass (panels of glass over the cover of the
-  song) or Spotify (flat panels)? **What should be different?** Sharp or round, tight or airy, large or
-  small covers, clear or milky glass.
-- **Which colors must be in it**, and which must not? One main color is enough. A theme can also use a
-  color theme that is there already, or leave the colors as they are.
+- **Only colors, or the shape too?** With the shape: **which version does it start from**, Liquid Glass
+  (panels of glass over the cover of the song) or Spotify (flat panels)? **What should be different?**
+  Sharp or round, tight or airy, large or small covers, clear or milky glass.
+- **Which colors must be in it**, and which must not? One main color is enough. A theme can also leave the
+  colors as they are.
 - **What should it be called?**
 - **What is their user name on GitHub?** It is shown under the theme with their picture. `gh api user`
   knows it when they are signed in.
 - **Is it for everyone?** If it stays with them, stop after step 3. If they only want one or two things
-  changed, this is the wrong guide: **Themes > Only for you > Copy guide for an AI** has the right one.
+  changed, this is the wrong guide: **Themes > Customize your theme** has a color for every element, and
+  a guide for a file of their own under **Custom CSS**.
 
 If they say "surprise me", decide yourself and tell them the idea in one sentence before you write.
 Look through the other files in [`themes`](https://github.com/onlyfourhundredthree/4.fy/tree/main/themes)
@@ -46,22 +44,20 @@ button in another place, say that a theme cannot do it yet. They can ask for it 
 
 | What | Why | Without it |
 | --- | --- | --- |
-| The themes folder on their computer | To save the file. **Themes > Open folder** shows it | Answer with the whole file in one code block. They save it as `name.css` and drop it on the window |
+| The themes folder on their computer | To save the file. **Themes > My themes > Open folder** shows it | Answer with the whole file in one code block. They save it as `name.css` and drop it on the window |
 | Fourify, open and signed in, with a song on | To see the theme on real pages | Ask them to open it |
 | A look at its window, by screenshots or control of the computer | To judge the result | Ask them for screenshots of the pages in step 3 |
-| GitHub, by `gh` or a browser they are signed in to | To propose the theme | They press **Suggest for everyone** on the page of the theme, which opens GitHub with the file filled in |
+| GitHub, by `gh` or a browser they are signed in to | To propose the theme | They press **Suggest for everyone** in the menu of the theme, which opens GitHub with the file filled in |
 
 You need nothing from their Spotify account. Never ask for a password, a token or a code, and do not
 open the other files Fourify keeps next to the themes folder.
 
 ## 3. Write it, and look at it
 
-Either kind is one CSS file with a comment in front and variables in `:root`. Fourify does not draw a web
-page: there are no elements to select, no layout, no fonts, no images, no `url()`, no `@import`, no
-scripts.
+It is one CSS file with a comment in front and variables in `:root`. Fourify does not draw a web page:
+there are no elements to select, no layout, no fonts, no images, no `url()`, no `@import`, no scripts.
 
-A theme has a line with `@base`, and that is what makes it one:
-
+A theme for one version of the interface names it after `@base`:
 ```css
 /**
  * @name Night Drive
@@ -69,7 +65,6 @@ A theme has a line with `@base`, and that is what makes it one:
  * @description One or two sentences about it.
  * @version 1.0.0
  * @base glass
- * @colors tokyo-night
  */
 :root {
   --radius: 14px;
@@ -78,10 +73,14 @@ A theme has a line with `@base`, and that is what makes it one:
   --gap: 8px;
   --cover-size: 180px;
   --glass-tint: 0.34;
+
+  --accent: #7aa2f7;
+  --play-bg: #7aa2f7;
+  --play-color: #16161e;
 }
 ```
 
-A color theme has none, and only names colors:
+One without that line goes with every version. Here is one that only changes colors:
 
 ```css
 /**
@@ -117,36 +116,27 @@ A color theme has none, and only names colors:
 - `@description` says what it is about, in one or two sentences and up to 300 letters.
 - `@version` starts at `1.0.0` and grows with every change that is proposed.
 - `@base` is `glass` for Liquid Glass or `spotify` for Spotify. The theme is only shown on this version.
-- `@colors` is for a theme that comes with a color theme from the gallery: the name of its file without
-  `.css`.
+  Leave the line out for one that goes with all of them.
 
-**The colors a theme comes with.** There are three ways, and the author decides:
-
-1. Leave them out. The version keeps its usual colors, and so does what the listener chose.
-2. Name a color theme with `@colors`. That is the best way when one of them fits, or when you propose your
-   own together with the theme, as a second file in the same pull request.
-3. Write color variables into the theme itself. They lie over those of `@colors`, if there is that too.
-
-With 2 or 3 the colors are put on together with the theme, and **Default** under **Colors** stands
-for them. Listeners can still choose another color theme: it takes the place of all colors of the theme,
-and the shape stays.
-
+**The colors.** A theme may leave them out, and then the version keeps its usual ones. Colors that a
+listener chose for single elements lie over those of a theme.
 **The background.** In Liquid Glass the blurred cover of the song lies over the background of a theme by
-default. **Background of the window > From the theme** on the Themes page shows the one of the theme. In
+default. **Background of the window > From the theme** on the Themes page shows that of the theme. In
 the Spotify version the gaps between the panels have the color of `--bg-top`, and the panels that of
 `--surface-bg` over it.
 
-Save the file in the themes folder. It appears on the Themes page at once, and a press puts it on. From
-then on the app changes with every save. A press on the one that is on, or a right click, opens its page.
-That page lists lines without effect and colors that are hard to read, and so does the Themes page under
-**Suggest a theme**. Nothing may be left there.
+Save the file in the themes folder. It appears under **My themes** at once, and a press puts it on. From
+then on the app changes with every save. Its card says when a line has no effect or a color is hard to
+read, and below the cards that is said in full for the theme that is on. Nothing may be left there.
 
+`custom.css` in the same folder is not a theme. It is the listener's own style and lies over every theme.
+If **Custom CSS** is on, ask them to switch it off while you judge yours.
 The sliders under **Settings > Glass** lie over the theme. If they were moved, press **Default** there
 before you judge it.
 
 Then look at these: **Home**, a **playlist** with a song playing, the **lyrics**, the **queue**, a
-**menu** by right click, the **settings**, and the window at its smallest size. Look at a color theme in
-both versions and with the background from the theme. Ask yourself:
+**menu** by right click, the **settings**, and the window at its smallest size. Look at a theme without
+`@base` in every version and with the background from the theme. Ask yourself:
 
 - Is every line of text easy to read, the grey ones too?
 - Does the song that is playing stand out in its list?
@@ -160,7 +150,7 @@ Show it to them, and go on when they like it.
 
 Every variable may be left out, and then that part stays as the version has it.
 
-### Shape, not in a color theme
+### Shape
 
 Sizes are in `px`. A value beyond the two ends is cut.
 
@@ -178,7 +168,7 @@ Sizes are in `px`. A value beyond the two ends is cut.
 | `--refraction` | 0 to 2, without `px` | How much the edges of the glass bend what is behind them. | 1 | none |
 | `--edge-light` | 0 to 2, without `px` | How bright the edges of the glass shine. | 1 | none |
 
-### Colors, in both kinds
+### Colors
 
 Colors are `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()` or `hsla()`.
 
@@ -223,10 +213,8 @@ A test checks these, and a file that breaks one cannot join the gallery:
 2. `--text` has a contrast of at least 4.5:1 against the background, the panels and the cards.
 3. `--muted`, `--accent`, `--icon-color`, `--button-color` and the pairs `--button-active-color` on
    `--button-active-bg` and `--play-color` on `--play-bg` have at least 3:1.
-4. Nothing in the file is without effect, no size is beyond its ends, and a color theme has no variables
-   of the shape.
-5. `@colors` names a color theme that is in the gallery or in the same pull request.
-6. The file is not larger than 16 KB.
+4. Nothing in the file is without effect, and no size is beyond its ends.
+5. The file is not larger than 16 KB.
 
 And some advice:
 
@@ -240,13 +228,12 @@ And some advice:
 - Leave `--wallpaper-opacity` out, or keep it at 0.1 or less. Covers have any color, and more of them
   hides the colors of the theme.
 - Set `--bg-top`, `--bg-bottom`, `--accent`, `--text`, `--muted`, `--ink`, `--surface-bg`,
-  `--button-active-bg`, `--button-active-color`, `--play-bg` and `--play-color`. That is enough for a
-  whole color theme.
+  `--button-active-bg`, `--button-active-color`, `--play-bg` and `--play-color`. That is enough for all
+  the colors of a theme.
 
 ## 4. Propose it
 
-Ask them before you publish anything in their name. Then open **one pull request with one file**, or two
-when a theme comes with a new color theme:
+Ask them before you publish anything in their name. Then open **one pull request with one file**:
 
 ```sh
 gh repo fork onlyfourhundredthree/4.fy --clone
@@ -259,8 +246,8 @@ git push -u origin theme/night-drive
 gh pr create --repo onlyfourhundredthree/4.fy --title "Theme: Night Drive" --body-file description.md
 ```
 
-- **Title**: `Theme: Night Drive`, or `Color theme: Neon Rain`. For a change to one that is there already,
-  with the new version: `Theme: Night Drive 1.1.0`.
+- **Title**: `Theme: Night Drive`. For a change to one that is there already, with the new version:
+  `Theme: Night Drive 1.1.0`.
 - **Description**: two to four plain sentences. What it is about, where its colors come from, with a link
   if it is a palette of somebody else, and that an assistant wrote it, if one did. For a change, what is
   different and why.

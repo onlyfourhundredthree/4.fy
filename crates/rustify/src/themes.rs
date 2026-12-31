@@ -1,7 +1,6 @@
-//! Themes and color themes: style sheets in a folder of the listener's, and those that people share
-//! in the `themes` folder of the repository. A theme is made for one version of the interface, changes
-//! its shape and may bring colors along. A color theme goes with all of them. See its `AGENTS.md`.
-
+//! Themes: style sheets in a folder of the listener's, which its page looks after, and those that people
+//! share in the `themes` folder of the repository. A theme changes the shape and the colors of the
+//! interface, of one version of it or of whichever is shown. See the `AGENTS.md` there.
 use super::*;
 use crate::{css::CustomTheme, pages::TEXT};
 use rust_glass::context::HostCommand;
@@ -22,9 +21,13 @@ const MOST_THEMES: usize = 500;
 /// Seconds until the gallery is loaded again, and until that is tried again after it failed.
 const FRESH: f64 = 900.;
 const RETRY: f64 = 30.;
-/// The least width of a look, and that of the line of a color theme with its height.
+/// The least width of a version of the interface, and that of a theme.
 const CARD: f32 = 300.;
-const TILE: (f32, f32) = (232., 56.);
+const SMALL: f32 = 226.;
+/// The listener's own style is in the folder of the themes and lies over all of them.
+const OWN_STYLE: &str = "custom";
+/// A phone has no editor for a style sheet, and does not show the folder either.
+const HAS_FILES: bool = !cfg!(target_os = "android");
 /// Height of a picture for its width.
 pub const SHAPE: f32 = 0.625;
 
@@ -40,6 +43,10 @@ pub fn official(skin: Skin) -> &'static str {
 fn is_official(id: &str) -> bool {
     OFFICIAL.iter().any(|o| o.0 == id)
 }
+/// The color themes that came with Fourify once.
+const PALETTES: [&str; 11] = [
+    "catppuccin-mocha", "deep-sea", "dracula", "ember", "everforest", "gruvbox", "nord", "rose-pine", "sakura", "tokyo-night", "true-black",
+];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Theme {
@@ -51,10 +58,8 @@ pub struct Theme {
     pub version: String,
     /// The version of Fourify it was made for, when it uses something new.
     pub needs: String,
-    /// The version of the interface it is for. A color theme has none.
+    /// The version of the interface it is made for. Without one it goes with all of them.
     pub base: Option<Skin>,
-    /// The color theme it comes with, by name. What it says about colors itself lies over that.
-    pub palette: String,
     pub css: String,
     pub colors: CustomTheme,
     pub facts: Facts,
@@ -114,19 +119,11 @@ impl Theme {
                 "spotify" => Some(Skin::Spotify),
                 _ => None,
             },
-            palette: Some(say("colors", 40)).filter(|id| is_id(id)).unwrap_or_default(),
+
             css: css.into(),
             colors: css::parse_css_with_stats(css).0,
             facts: Facts::default(),
         }
-    }
-    fn title(&self) -> &str {
-        if self.id.is_empty() { tr("Default") } else { &self.name }
-    }
-    /// Whether it changes the colors, which a theme does not have to.
-    fn has_colors(&self) -> bool {
-        let only = CustomTheme { glass_tint: None, glass_opacity: None, ..self.colors.colors_only() };
-        !self.palette.is_empty() || only != CustomTheme::default()
     }
     /// A new theme says "me" until its author puts a name there.
     fn is_unsigned(&self) -> bool {
@@ -138,12 +135,11 @@ impl Theme {
         self.needs.is_empty() || !updater::version_newer(&self.needs, current)
     }
     /// Pairs of its colors that are hard to tell apart, with their contrast and what it should be.
-    /// Those of a theme come together from two files.
-    fn pale(&self, colors: CustomTheme) -> Vec<(&'static str, f32, f32)> {
+    fn pale(&self) -> Vec<(&'static str, f32, f32)> {
         let mut out: Vec<(&'static str, f32, f32)> = Vec::new();
         let on = |ground: Color, c: Color| ground.lerp(Color { a: 1., ..c }, c.a);
         for (skin, _) in Skin::ALL.into_iter().filter(|s| self.base.is_none_or(|b| b == s.0)) {
-            let t = css::resolve_in(colors, skin);
+            let t = css::resolve_in(self.colors, skin);
             let top = t.bg_top.unwrap_or(GLASS_GROUND.0);
             let panel = t.panel.map_or(top, |c| on(top, c));
             let mut grounds = vec![top, panel, on(panel, t.surface_bg.unwrap_or(Color::white(0.1)))];
@@ -200,7 +196,18 @@ fn is_id(id: &str) -> bool {
 }
 /// A name for a file made of any text.
 fn slug(s: &str) -> String {
-    let words: String = s.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let plain = |c: char| match c {
+        'ç' => 'c',
+        'ğ' => 'g',
+        'ı' | '\u{307}' => 'i',
+        'ö' => 'o',
+        'ş' => 's',
+        'ü' => 'u',
+        c if c.is_ascii_alphanumeric() => c,
+        _ => '-',
+    };
+    // A capital İ becomes an i and a dot of its own.
+    let words: String = s.to_lowercase().replace("i\u{307}", "i").chars().map(plain).collect();
     let id = words.split('-').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
     let id: String = id.chars().take(36).collect();
     if is_id(&id) { id } else { "my-theme".into() }
@@ -208,24 +215,29 @@ fn slug(s: &str) -> String {
 /// `id`, or `id` with a number when there is such a file already.
 fn free(id: &str) -> String {
     let mut names = std::iter::once(id.to_owned()).chain((2..).map(|n| format!("{id}-{n}")));
-    names.find(|id| !file(id).exists() && !is_official(id)).unwrap_or_default()
-}
-type Stamp = (SystemTime, u64);
+    names.find(|id| !file(id).exists() && !is_official(id) && id != OWN_STYLE).unwrap_or_default()
+}type Stamp = (SystemTime, u64);
 fn stamp(path: &Path) -> Option<Stamp> {
     let meta = std::fs::metadata(path).ok().filter(|m| m.is_file() && m.len() <= MOST_BYTES)?;
     Some((meta.modified().ok()?, meta.len()))
 }
+fn text_of(path: &Path) -> Option<String> {
+    stamp(path)?;
+    let css = String::from_utf8_lossy(&std::fs::read(path).ok()?).replace("\r\n", "\n");
+    (!css.trim().is_empty()).then(|| css.trim_start_matches('\u{feff}').to_owned())
+}
 /// The theme in the listener's folder. `None` also while an editor writes it.
 fn open(id: &str) -> Option<Theme> {
-    let path = file(id);
-    stamp(&path)?;
-    let css = String::from_utf8_lossy(&std::fs::read(path).ok()?).replace("\r\n", "\n");
-    (!css.trim().is_empty()).then(|| Theme::read(id, css.trim_start_matches('\u{feff}')))
+    Some(Theme::read(id, &text_of(&file(id))?))
 }
-fn files() -> Vec<(String, Stamp)> {
-    let names = std::fs::read_dir(folder()).into_iter().flatten().flatten().map(|e| e.path());
+/// Where a theme goes that was taken out of the folder. Nothing is deleted there.
+fn removed() -> PathBuf {
+    folder().join("removed")
+}
+fn files(folder: &Path) -> Vec<(String, Stamp)> {
+    let names = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
     let css = names.filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("css")));
-    let mut all: Vec<_> = css.filter_map(|p| Some((p.file_stem()?.to_str()?.to_owned(), stamp(&p)?))).collect();
+    let mut all: Vec<_> = css.filter_map(|p| Some((p.file_stem()?.to_str()?.to_owned(), stamp(&p)?))).filter(|f| f.0 != OWN_STYLE).collect();
     all.sort();
     all.truncate(MOST_THEMES);
     all
@@ -249,20 +261,59 @@ fn gallery(bytes: &[u8]) -> Option<Vec<Rc<Theme>>> {
     let read = |t: Entry| Rc::new(Theme { facts: t.facts.placed(), ..Theme::read(&t.id, &t.css) });
     Some(good.take(MOST_THEMES).map(read).collect())
 }
-/// The colors of a color theme that another theme names. This also works before the gallery is there.
-fn named(id: &str) -> CustomTheme {
-    let shared = || gallery(&std::fs::read(copy_of_gallery()).ok()?)?.into_iter().find(|t| t.id == id).map(|t| (*t).clone());
-    let theme = Some(id).filter(|id| !id.is_empty()).and_then(|id| open(id).or_else(shared)).filter(|t| t.base.is_none());
-    theme.map_or_else(Default::default, |t| t.colors.colors_only())
+/// Brings what an older version of Fourify left into the order of this one. There the listener's own
+/// style lay beside the folder, and color themes went with every theme. Those that came with the app
+/// move aside, and the colors of the one that was chosen become colors of the elements. One that the
+/// listener wrote stays on as a theme. Until the settings are saved this happens at every start, and
+/// always ends the same.
+pub fn settle(extra: &mut Extras) {
+    settle_in(&user_data::data_dir(), extra)
 }
-/// All that the files of these two themes change. The color theme takes the place of the colors that the
-/// other one has.
-fn outfit(custom: Option<&str>, colors: Option<&str>) -> CustomTheme {
-    let theme = custom.and_then(open).filter(|t| t.base.is_some()).unwrap_or_default();
-    match colors.and_then(open) {
-        Some(c) => c.colors.colors_only().over(theme.colors.shape_only()),
-        None => theme.colors.over(named(&theme.palette)),
+fn settle_in(data: &Path, extra: &mut Extras) {
+    let folder = data.join("themes");
+    let aside = folder.join("removed").join("colors");
+    let (old, new) = (data.join("custom.css"), folder.join(format!("{OWN_STYLE}.css")));
+    if old.is_file() && !new.exists() && std::fs::create_dir_all(&folder).is_ok() {
+        let _ = std::fs::rename(old, new);
     }
+    let known = std::fs::read(data.join("theme-gallery.json")).ok().and_then(|b| gallery(&b)).unwrap_or_default();
+    for id in PALETTES {
+        let path = folder.join(format!("{id}.css"));
+        let Some(css) = text_of(&path) else { continue };
+        // The listener may have made something else of it.
+        let changed = known.iter().any(|t| t.id == id && t.css != css);
+        if !changed && css.contains("onlyfourhundredthree") && std::fs::create_dir_all(&aside).is_ok() {
+            let _ = std::fs::rename(&path, aside.join(format!("{id}.css")));
+        }
+    }
+    let palette = |id: &str| text_of(&aside.join(format!("{id}.css"))).or_else(|| text_of(&folder.join(format!("{id}.css"))));
+    for (id, _) in files(&folder) {
+        let path = folder.join(format!("{id}.css"));
+        if let Some(css) = text_of(&path).and_then(|css| whole(&css, palette)) {
+            let _ = user_data::write_settings(&path, css.as_bytes());
+        }
+    }
+    let Some(id) = extra.theme.take().filter(|id| is_id(id)) else { return };
+    if extra.custom.is_none() && folder.join(format!("{id}.css")).is_file() {
+        extra.custom = Some(id)
+    } else if let Some(css) = palette(&id) {
+        let mut colors = css::ThemeColors::of(&css::parse_css_with_stats(&css).0);
+        // It was only seen when the listener asked for it, and one of the elements always is.
+        colors.background = colors.background.filter(|_| extra.theme_background);
+        extra.colors = extra.colors.or(colors)
+    }
+}
+/// A theme that named a color theme after `@colors`, with the rules of that one in it.
+fn whole(css: &str, palette: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let (head, rest) = css.split_once("*/").filter(|(head, _)| head.contains("@name"))?;
+    let line = head.lines().find(|l| l.contains("@colors "))?;
+    let colors = palette(line.split("@colors ").nth(1)?.trim())?;
+    let head: String = head.lines().filter(|l| *l != line).map(|l| format!("{l}\n")).collect();
+    Some(format!("{} */\n{}\n\n{}", head.trim_end_matches([' ', '\n']).to_owned() + "\n", rules(&colors), rest.trim_start()))
+}
+/// All that the file of a theme changes.
+fn outfit(custom: Option<&str>) -> CustomTheme {
+    custom.and_then(open).map_or_else(Default::default, |t| t.colors)
 }
 fn fetch() -> Option<Vec<u8>> {
     #[cfg(feature = "lab")]
@@ -303,11 +354,10 @@ fn shelf_of_the_repository() -> Vec<u8> {
     serde_json::json!({ "format": 1, "themes": themes }).to_string().into_bytes()
 }
 
-/// Shows the chosen themes before there is a [`Desk`].
-pub fn start(custom: Option<&str>, colors: Option<&str>) {
-    css::set_theme(outfit(custom, colors), false)
+/// Shows the chosen theme before there is a [`Desk`].
+pub fn start(custom: Option<&str>) {
+    css::set_theme(outfit(custom), false)
 }
-
 #[derive(Clone, Copy, PartialEq)]
 enum Load {
     Not,
@@ -317,21 +367,20 @@ enum Load {
 }
 pub struct Themes {
     official: Vec<Rc<Theme>>,
+    /// What is in the listener's folder, and what was taken out of it.
     mine: Vec<Rc<Theme>>,
+    removed: Vec<Rc<Theme>>,
     shared: Vec<Rc<Theme>>,
-    /// Stands for the colors that the theme brings along.
-    usual: Rc<Theme>,
-    /// What [`files`] said when `mine` was read, and when that was asked.
-    files: Vec<(String, Stamp)>,
+    /// What [`files`] said when those were read, and when that was asked.
+    files: [Vec<(String, Stamp)>; 2],
     looked: f64,
     load: Load,
     loaded: f64,
     rx: Option<mpsc::Receiver<Option<Vec<u8>>>>,
-    /// The files that are shown, how often one was missing, and when that was asked.
-    shown: Option<[Option<Stamp>; 2]>,
+    /// The file that is shown, how often it was missing, and when that was asked.
+    shown: Option<Option<Stamp>>,
     missing: u32,
     checked: f64,
-    only_mine: bool,
     /// The theme with a page of its own, which of its pictures is large, the one before that, and
     /// when it changed.
     view: (String, usize, usize, f64),
@@ -342,9 +391,9 @@ impl Default for Themes {
         Self {
             official: OFFICIAL.iter().map(|(id, _, css)| Rc::new(Theme::read(id, &css.replace("\r\n", "\n")))).collect(),
             mine: Vec::new(),
+            removed: Vec::new(),
             shared: Vec::new(),
-            usual: Rc::default(),
-            files: Vec::new(),
+            files: Default::default(),
             looked: never,
             load: Load::Not,
             loaded: never,
@@ -352,21 +401,24 @@ impl Default for Themes {
             shown: None,
             missing: 0,
             checked: never,
-            only_mine: false,
             view: (String::new(), 0, 0, never),
         }
     }
-}
-impl Themes {
+}impl Themes {
     /// Looks at the folder once a second, and at the gallery now and then.
     fn refresh(&mut self, now: f64) {
         if now - self.looked > 1. {
             self.looked = now;
-            let files = files();
-            if files != self.files {
-                self.mine = files.iter().filter(|(id, _)| !is_official(id)).filter_map(|(id, _)| open(id)).map(Rc::new).collect();
-                self.mine.sort_by_key(|t| t.name.to_lowercase());
-                self.files = files
+            let now = [folder(), removed()].map(|f| files(&f));
+            if now != self.files {
+                let read = |folder: PathBuf, files: &[(String, Stamp)]| {
+                    let there = files.iter().filter(|(id, _)| !is_official(id));
+                    let mut all: Vec<_> = there.filter_map(|(id, _)| Some(Rc::new(Theme::read(id, &text_of(&folder.join(format!("{id}.css")))?)))).collect();
+                    all.sort_by_key(|t| t.name.to_lowercase());
+                    all
+                };
+                (self.mine, self.removed) = (read(folder(), &now[0]), read(removed(), &now[1]));
+                self.files = now
             }
         }
         if self.load == Load::Not {
@@ -400,9 +452,7 @@ impl Themes {
                 *theme = Rc::new(Theme { facts: new.facts.clone(), ..(**theme).clone() })
             }
         }
-        self.shared = shared;
-        // The chosen theme may name one of these.
-        self.shown = None
+        self.shared = shared
     }
     fn load_again(&mut self, now: f64) {
         let (tx, rx) = mpsc::channel();
@@ -419,24 +469,16 @@ impl Themes {
     fn find(&self, id: &str) -> Option<&Rc<Theme>> {
         self.official.iter().find(|t| t.id == id).or(self.mine(id)).or(self.shared(id))
     }
-    /// What comes with the app, the listener's own ones, then the gallery in its order. Either the themes
-    /// or the color themes.
-    fn listed(&self, themes: bool) -> Vec<Rc<Theme>> {
-        let first = if themes { self.official.as_slice() } else { std::slice::from_ref(&self.usual) };
-        let own = self.mine.iter().filter(|t| self.shared(&t.id).is_none());
-        let shared = self.shared.iter().filter_map(|t| self.find(&t.id)).filter(|t| !self.only_mine || self.mine(&t.id).is_some());
-        first.iter().chain(own.chain(shared).filter(|t| t.base.is_some() == themes)).cloned().collect()
+    /// What others made and the listener does not have. The color themes of older versions of the
+    /// gallery are not among them.
+    fn others(&self) -> Vec<Rc<Theme>> {
+        self.shared.iter().filter(|t| self.mine(&t.id).is_none() && !PALETTES.contains(&t.id.as_str())).cloned().collect()
     }
-    /// The colors of a theme where nothing else was chosen.
-    fn colors(&self, theme: &Theme) -> CustomTheme {
-        let named = self.find(&theme.palette).filter(|t| t.base.is_none());
-        theme.colors.over(named.map_or_else(Default::default, |t| t.colors.colors_only()))
-    }
-    fn state(&self, theme: &Theme, chosen: &str) -> State {
-        let (fixed, shared) = (theme.id.is_empty() || is_official(&theme.id), self.shared(&theme.id));
+    fn state(&self, theme: &Theme, on: bool) -> State {
+        let (fixed, shared) = (is_official(&theme.id), self.shared(&theme.id));
         let here = fixed || self.mine(&theme.id).is_some();
         State {
-            on: chosen == theme.id,
+            on,
             here,
             fixed,
             own: here && !fixed && shared.is_none(),
@@ -450,14 +492,29 @@ impl Themes {
 }
 
 /// What was asked for with a theme.
-#[derive(Clone, Copy)]
-enum Act {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Act {
     Open,
     Use,
+    Leave,
     Update,
-    Remove,
     Edit,
+    Rename,
+    Copy,
+    Show,
     Share,
+    Remove,
+    Restore,
+}
+/// What a name is asked for.
+#[derive(Clone, PartialEq)]
+pub enum Naming {
+    /// A theme to write by hand.
+    New,
+    /// The colors of the elements as a theme.
+    Colors,
+    /// The file of a theme with another name.
+    Rename(String),
 }
 /// How a card stands to the listener's folder.
 #[derive(Clone, Copy, Default)]
@@ -603,8 +660,7 @@ fn encoded(s: &str) -> String {
 }
 /// The page on GitHub that proposes this theme. `None` when it does not fit into a link.
 fn proposal(theme: &Theme) -> Option<String> {
-    let kind = if theme.base.is_some() { "Theme" } else { "Color theme" };
-    let message = encoded(&format!("{kind}: {}", theme.name));
+    let message = encoded(&format!("Theme: {}", theme.name));
     let url = format!("{SHARE}?filename={}.css&message={message}&value={}", slug(&theme.id), encoded(&theme.css));
     (url.len() < 7500).then_some(url)
 }
@@ -613,26 +669,38 @@ fn proposal(theme: &Theme) -> Option<String> {
 fn rules(css: &str) -> &str {
     css.split_once("*/").filter(|(head, _)| head.contains("@name")).map_or(css, |(_, rest)| rest).trim()
 }
-/// The examples of the guide: a theme and a color theme.
+/// The examples of the guide: a theme for one version of the interface, and one for all of them.
+#[cfg(test)]
 fn example(n: usize) -> &'static str {
     GUIDE.split("```css").nth(n + 1).and_then(|s| s.split("```").next()).unwrap_or("")
 }
-/// What a new color theme starts from: the colors that were chosen, or those of the guide.
-fn beginning(name: &str, from: Option<&Theme>) -> String {
-    let rules = rules(from.map_or_else(|| example(1), |t| &t.css));
-    format!("/**\n * @name {name}\n * @author me\n * @description \n * @version 1.0.0\n */\n{rules}\n")
+/// A name that fits into the line of a comment.
+fn tidy(name: &str) -> String {
+    let name: String = name.replace("*/", "").chars().filter(|c| !c.is_control()).collect();
+    name.trim().chars().take(32).collect::<String>().trim_end().to_owned()
 }
-/// A new theme is a copy of the one that is shown. `chosen` colors come along: by name when everybody
-/// can have them, or else as they are.
-fn copy_of(theme: &Theme, name: &str, chosen: Option<(&Theme, bool)>) -> String {
-    let base = if theme.base == Some(Skin::Spotify) { "spotify" } else { "glass" };
-    let palette = match chosen {
-        Some((colors, shared)) => if shared { colors.id.as_str() } else { "" },
-        None => &theme.palette,
+/// A new theme begins with what is shown: the theme that is on, and over it the colors that the
+/// listener gave to elements.
+fn copy_of(theme: Option<&Theme>, name: &str, colors: css::ThemeColors) -> String {
+    let base = match theme.and_then(|t| t.base) {
+        Some(Skin::Glass) => " * @base glass\n",
+        Some(Skin::Spotify) => " * @base spotify\n",
+        None => "",
     };
-    let palette = if palette.is_empty() { String::new() } else { format!(" * @colors {palette}\n") };
-    let more = chosen.filter(|c| !c.1).map_or(String::new(), |c| format!("\n{}\n", rules(&c.0.css)));
-    format!("/**\n * @name {name}\n * @author me\n * @description \n * @version 1.0.0\n * @base {base}\n{palette} */\n{}\n{more}", rules(&theme.css))
+    let mut parts = Vec::from_iter(theme.map(|t| rules(&t.css).to_owned()));
+    if !colors.is_empty() {
+        parts.push(colors.rules())
+    }
+    format!("/**\n * @name {}\n * @author me\n * @description \n * @version 1.0.0\n{base} */\n{}\n", tidy(name), parts.join("\n\n"))
+}
+/// The same style sheet with another `@name`.
+fn renamed(css: &str, name: &str) -> String {
+    let (name, head) = (tidy(name), css.find("*/").unwrap_or(0));
+    let Some(at) = css[..head].find("@name") else {
+        return format!("/**\n * @name {name}\n */\n{css}");
+    };
+    let end = css[at..head].find('\n').map_or(head, |n| at + n);
+    format!("{}@name {name}{}{}", &css[..at], if end == head { " " } else { "" }, &css[end..])
 }
 /// A place on this computer, for an assistant. It has no use for the name of the account.
 fn told(path: &Path) -> String {
@@ -654,17 +722,16 @@ fn style_guide() -> String {
 }
 
 impl Desk {
-    /// Follows the files of the chosen themes, so that they can be written while the app shows them.
+    /// Follows the file of the chosen theme, so that it can be written while the app shows it.
     pub fn themes_tick(&mut self, ctx: &mut Context) {
         css::tick(ctx);
         if ctx.time - self.themes.checked < 0.5 {
             return;
         }
         self.themes.checked = ctx.time;
-        let ids = [self.extra.custom.clone(), self.extra.theme.clone()];
-        let now = ids.clone().map(|id| id.and_then(|id| stamp(&file(&id))));
-        let gone = ids.iter().zip(&now).find_map(|(id, now)| id.clone().filter(|_| now.is_none()));
-        if let Some(id) = gone {
+        let id = self.extra.custom.clone();
+        let now = id.as_deref().and_then(|id| stamp(&file(id)));
+        if let Some(id) = id.filter(|_| now.is_none()) {
             // Some editors take the file away for a moment when they save it.
             self.themes.missing += 1;
             if self.themes.missing > 4 {
@@ -675,7 +742,7 @@ impl Desk {
         self.themes.missing = 0;
         if self.themes.shown != Some(now) {
             // Its author may try the other version.
-            let base = ids[0].as_deref().and_then(open).and_then(|t| t.base);
+            let base = self.extra.custom.as_deref().and_then(open).and_then(|t| t.base);
             if let Some(skin) = base.filter(|b| self.extra.skin != Some(*b) && !self.editing_mix()) {
                 self.show_skin(ctx, skin)
             }
@@ -683,35 +750,36 @@ impl Desk {
             self.themes.shown = Some(now)
         }
     }
-    /// Shows the chosen themes as their files are now.
+    /// Shows the chosen theme as its file is now.
     fn dress(&mut self, ctx: &mut Context) {
         (self.themes.shown, self.themes.missing) = (None, 0);
-        css::set_theme(outfit(self.extra.custom.as_deref(), self.extra.theme.as_deref()), true);
+        css::set_theme(outfit(self.extra.custom.as_deref()), true);
         ctx.request_repaint()
     }
-    /// The name of the theme that is shown.
-    fn worn(&self) -> &str {
-        self.extra.custom.as_deref().unwrap_or(official(self.extra.skin.unwrap_or_default()))
+    /// Whether this is the version of the interface that is shown, or the theme over it.
+    fn wears(&self, theme: &Theme) -> bool {
+        if is_official(&theme.id) {
+            theme.base == Some(self.extra.skin.unwrap_or_default())
+        } else {
+            self.extra.custom.as_ref() == Some(&theme.id)
+        }
     }
-    fn in_use(&self, theme: &Theme) -> &str {
-        if theme.base.is_some() { self.worn() } else { self.extra.theme.as_deref().unwrap_or("") }
-    }
-    /// Puts on a theme that is in the folder or comes with the app. One with colors of its own brings
-    /// them along, and all others leave the color theme as it is.
+    /// Puts on a theme that is in the folder, or a version of the interface. A theme for all of them
+    /// stays on when the version changes.
     fn use_theme(&mut self, ctx: &mut Context, theme: &Theme) {
-        let Some(base) = theme.base else {
-            self.extra.theme = Some(theme.id.clone()).filter(|id| !id.is_empty());
-            self.dress(ctx);
-            return self.save();
-        };
-        if css::spotify() != (base == Skin::Spotify) && self.editing_mix() {
+        let skin = theme.base.unwrap_or(self.extra.skin.unwrap_or_default());
+        let other = css::skin() != skin;
+        if other && self.editing_mix() {
             return self.request_mix_action(mixer::MixAction::UseTheme(theme.id.clone()), ctx);
         }
-        self.extra.custom = Some(theme.id.clone()).filter(|id| !is_official(id));
-        if theme.has_colors() {
-            self.extra.theme = None
+        if !is_official(&theme.id) {
+            self.extra.custom = Some(theme.id.clone())
+        } else if self.extra.custom.as_deref().and_then(open).is_none_or(|t| t.base.is_some_and(|b| b != skin)) {
+            self.extra.custom = None
         }
-        self.show_skin(ctx, base);
+        if other || self.extra.skin != Some(skin) {
+            self.show_skin(ctx, skin)
+        }
         self.dress(ctx);
         self.save()
     }
@@ -722,13 +790,14 @@ impl Desk {
     }
     /// Goes on without this one.
     fn leave_theme(&mut self, ctx: &mut Context, id: &str) {
-        for slot in [&mut self.extra.custom, &mut self.extra.theme] {
-            if slot.as_deref() == Some(id) {
-                *slot = None
-            }
+        if self.extra.custom.as_deref() == Some(id) {
+            self.extra.custom = None
         }
         self.dress(ctx);
         self.save()
+    }
+    fn no_room(&self, ctx: &mut Context) {
+        ctx.toast(Some(Icon::Warning), tr("Couldn’t write to the themes folder"))
     }
     /// Writes a theme into the listener's folder. What it replaces is kept.
     fn keep_theme(&mut self, ctx: &mut Context, theme: &Theme) -> bool {
@@ -736,25 +805,45 @@ impl Desk {
             && user_data::write_settings(&file(&theme.id), theme.css.as_bytes()).is_ok();
         self.themes.looked = f64::NEG_INFINITY;
         if !done {
-            ctx.toast(Some(Icon::Warning), tr("Couldn’t write to the themes folder"))
+            self.no_room(ctx)
         }
         done
     }
-    /// Takes a theme out of the folder. One that the gallery does not have like this may be work of
-    /// the listener's own, and only moves to a folder below it.
+    /// Takes a theme out of the folder. Its file only moves to the folder below that, from where the
+    /// page brings it back.
     fn put_away(&mut self, id: &str) -> std::io::Result<()> {
         let path = file(id);
         if !path.exists() {
             return Ok(());
         }
         self.themes.looked = f64::NEG_INFINITY;
-        if open(id).is_some_and(|mine| self.themes.shared(id).is_some_and(|t| t.css == mine.css)) {
-            return std::fs::remove_file(path);
-        }
-        let removed = folder().join("removed");
+        let removed = removed();
         std::fs::create_dir_all(&removed)?;
         let mut names = std::iter::once(format!("{id}.css")).chain((2..).map(|n| format!("{id}-{n}.css"))).map(|n| removed.join(n));
         std::fs::rename(path, names.find(|to| !to.exists()).unwrap_or_default())
+    }
+    /// Brings back a theme that was removed, without putting it on.
+    fn restore_theme(&mut self, ctx: &mut Context, theme: &Theme) {
+        self.themes.looked = f64::NEG_INFINITY;
+        if std::fs::rename(removed().join(format!("{}.css", theme.id)), file(&free(&theme.id))).is_err() {
+            self.no_room(ctx)
+        }
+    }
+    /// Another name for a theme. Its file gets that name too, when it has letters for one.
+    fn rename_theme(&mut self, ctx: &mut Context, id: &str, name: &str) {
+        let Some(css) = text_of(&file(id)) else { return };
+        let to = slug(name);
+        let to = if to == id || to == "my-theme" { id.to_owned() } else { free(&to) };
+        let moved = to == id || std::fs::rename(file(id), file(&to)).is_ok();
+        if !moved || user_data::write_settings(&file(&to), renamed(&css, name).as_bytes()).is_err() {
+            return self.no_room(ctx);
+        }
+        self.themes.looked = f64::NEG_INFINITY;
+        if self.extra.custom.as_deref() == Some(id) {
+            self.extra.custom = Some(to);
+            self.dress(ctx);
+            self.save()
+        }
     }
     /// Takes a style sheet from anywhere, such as one dropped on the window.
     pub fn add_theme(&mut self, ctx: &mut Context, path: &Path) {
@@ -771,23 +860,41 @@ impl Desk {
             self.visit(Route::Themes)
         }
     }
-    /// Starts a theme, or one that is only colors, and opens its file.
-    fn new_theme(&mut self, ctx: &mut Context, colors: bool) {
-        let (plain, name) = if colors { ("my-colors", tr("My colors")) } else { ("my-theme", tr("My theme")) };
-        let id = free(plain);
-        let name = id.strip_prefix(plain).and_then(|n| n.strip_prefix('-')).map_or(name.to_owned(), |n| format!("{name} {n}"));
-        let chosen = self.extra.theme.as_deref().and_then(open);
-        let css = match self.themes.find(self.worn()).filter(|_| !colors) {
-            Some(worn) => copy_of(worn, &name, chosen.as_ref().map(|t| (t, self.themes.shared(&t.id).is_some()))),
-            None => beginning(&name, chosen.as_ref()),
-        };
-        let theme = Theme::read(&id, &css);
-        if self.keep_theme(ctx, &theme) {
-            self.use_theme(ctx, &theme);
-            if !cfg!(test) {
-                css::open_file(&file(&id))
-            }
+    /// Does what a name was asked for.
+    pub fn name_theme(&mut self, ctx: &mut Context, naming: &Naming, name: &str) {
+        match naming {
+            Naming::Rename(id) => self.rename_theme(ctx, id, name),
+            Naming::New | Naming::Colors => self.new_theme(ctx, name, *naming == Naming::New),
         }
+    }
+    /// Writes a theme of what is shown and puts it on. One to go on writing names every size there is,
+    /// and opens in the editor. The colors of the elements are in it now and no longer lie over it.
+    fn new_theme(&mut self, ctx: &mut Context, name: &str, write: bool) {
+        let worn = self.extra.custom.as_deref().and_then(open);
+        let skin = self.extra.skin.unwrap_or_default();
+        let plain = self.themes.find(official(skin)).filter(|_| write).map(|t| (**t).clone());
+        let css = copy_of(worn.or(plain).as_ref(), name, self.extra.colors);
+        let theme = Theme::read(&free(&slug(name)), &css);
+        if !self.keep_theme(ctx, &theme) {
+            return;
+        }
+        let colors = std::mem::take(&mut self.extra.colors);
+        css::set_colors(self.extra.colors);
+        if colors.background.is_some() {
+            // It was seen, and that of a theme only is when it is wanted.
+            self.extra.theme_background = true;
+            css::set_backdrop(true, false)
+        }
+        self.use_theme(ctx, &theme);
+        if write && HAS_FILES && !cfg!(test) {
+            css::open_file(&file(&theme.id))
+        }
+    }
+    /// The same theme once more, to change it.
+    fn copy_theme(&mut self, ctx: &mut Context, theme: &Theme) {
+        let name = tf("{name} copy", &[("name", &theme.name.chars().take(26).collect::<String>())]);
+        let copy = Theme::read(&free(&slug(&name)), &renamed(&theme.css, &name));
+        self.keep_theme(ctx, &copy);
     }
     fn share_theme(&mut self, ctx: &mut Context, theme: &Theme) {
         // GitHub may ask to sign in or to make a fork first, and forget the text on the way.
@@ -796,84 +903,129 @@ impl Desk {
         ctx.host_commands.push(HostCommand::OpenUrl(proposal(theme).unwrap_or_else(|| SHARE.into())))
     }
 
-    /// The looks, the colors, and the listener's own style.
+    /// The versions of the interface, the listener's folder, and what goes over all of it.
     pub fn themes_page(&mut self, ui: &mut Ui) {
         self.look_at_themes(ui.ctx);
         ui.spacing = 0.;
-        self.theme_filter(ui);
+        page_title(ui, tr("Themes"));
         ui.space(14.);
         section_title(ui, tr("Appearance"));
         ui.space(8.);
-        let mut act = self.theme_looks(ui);
-        ui.space(26.);
-        self.colors_head(ui);
-        ui.space(12.);
-        act = self.theme_colors(ui).or(act);
+        let looks = self.themes.official.clone();
+        let mut act = self.theme_cards(ui, &looks, CARD);
+        ui.space(34.);
+        act = self.my_themes(ui).or(act);
+        let others = self.themes.others();
+        if !others.is_empty() {
+            ui.space(34.);
+            section_title(ui, tr("From other people"));
+            ui.space(8.);
+            act = self.theme_cards(ui, &others, SMALL).or(act)
+        }
         if let Some((theme, act)) = act {
             self.theme_act(ui.ctx, &theme, act)
         }
-        self.gallery_state(ui);
         ui.space(34.);
-        self.suggest_theme(ui);
-        ui.space(34.);
-        section_title(ui, tr("Only for you"));
+        self.customize(ui);
+        ui.space(12.)
+    }
+    /// The folder of the listener: a card for every file in it, and what was taken out.
+    fn my_themes(&mut self, ui: &mut Ui) -> Option<(Rc<Theme>, Act)> {
+        let mut act = None;
+        section_title(ui, tr("My themes"));
+        ui.space(4.);
+        let w = ui.available_width().min(TEXT);
+        ui.vertical(w, |ui| {
+            para(ui, tr(if HAS_FILES {
+                "Every theme is a CSS file in your themes folder. Press one to put it on, and once more to take it off. Drop a CSS file on the window to add it here."
+            } else {
+                "Press a theme to put it on, and once more to take it off."
+            }))
+        });
+        ui.space(14.);
+        let tools: &[(&'static str, Icon)] = &[("New theme", Icon::Plus), ("Open folder", Icon::Folder), ("Copy guide for an AI", Icon::Sparkles)];
+        match buttons(ui, "folder", false, if HAS_FILES { tools } else { &tools[..1] }) {
+            Some(0) => self.ask_name(ui.ctx, Naming::New),
+            Some(1) => {
+                let _ = std::fs::create_dir_all(folder());
+                css::show_folder(&folder())
+            }
+            Some(_) => copied(ui.ctx, guide()),
+            None => (),
+        }
+        let mine = self.themes.mine.clone();
+        if !mine.is_empty() {
+            ui.space(18.);
+            act = self.theme_cards(ui, &mine, SMALL)
+        }
+        if let Some(worn) = mine.iter().find(|t| self.wears(t)) {
+            faults(ui, worn)
+        }
+        let removed = self.themes.removed.clone();
+        if !removed.is_empty() {
+            ui.space(16.);
+            Collapsing::new(tr("Removed|themes")).show(ui, |ui| {
+                ui.spacing = 0.;
+                let w = ui.available_width().min(TEXT);
+                let label = tr("Put back");
+                let wide = button_width(ui, label, 14., 51., 0.);
+                for theme in &removed {
+                    let a = row(ui, 46.);
+                    text(ui, sub(a, 0., 0., w - wide - 12., 46.), &theme.name, 14.5, Weight::Medium, WHITE);
+                    if pill(ui, ("restore", &theme.id), sub(a, w - wide, 5., wide, 36.), label, Some(Icon::Undo), false) {
+                        act = Some((theme.clone(), Act::Restore))
+                    }
+                }
+            })
+        }
+        act
+    }
+    /// What the listener changes without writing a theme. It goes with every theme.
+    fn customize(&mut self, ui: &mut Ui) {
+        section_title(ui, tr("Customize your theme"));
         ui.space(4.);
         // What is searched for in the settings hides nothing here.
         let query = std::mem::take(&mut self.v.settings_query);
         let w = ui.available_width().min(TEXT);
         ui.vertical(w, |ui| {
-            ui.spacing = 8.;
-            para(ui, tr("Custom CSS is for small changes of your own, such as another accent color. It lies over every theme and stays on this computer."));
-            ui.space(2.);
-            self.own_style(ui, "");
-            self.color_settings(ui, "")
+            para(ui, tr("Pick a color for any part of the interface. Your colors lie over every theme until you reset them, or save them as a theme of their own."))
         });
-        self.v.settings_query = query;
-        ui.space(12.)
+        ui.space(14.);
+        self.color_settings(ui, "");
+        if !self.extra.colors.is_empty() {
+            ui.space(14.);
+            match buttons(ui, "colors", true, &[("Save as a theme", Icon::Palette), ("Reset colors", Icon::Undo)]) {
+                Some(0) => self.ask_name(ui.ctx, Naming::Colors),
+                Some(_) => {
+                    self.extra.colors = Default::default();
+                    css::set_colors(self.extra.colors);
+                    self.save();
+                    ui.ctx.request_repaint()
+                }
+                None => (),
+            }
+        }
+        ui.space(18.);
+        ui.vertical(w, |ui| {
+            ui.spacing = 8.;
+            self.theme_backdrop(ui);
+            self.own_style(ui, "")
+        });
+        self.v.settings_query = query
+    }
+    fn ask_name(&mut self, ctx: &mut Context, naming: Naming) {
+        let name = match &naming {
+            Naming::Rename(id) => self.themes.mine(id).map(|t| t.name.clone()).unwrap_or_default(),
+            Naming::New => tr("My theme").to_owned(),
+            Naming::Colors => tr("My colors").to_owned(),
+        };
+        self.popup(ctx, menus::Menu::ThemeName(naming, name))
     }
     fn look_at_themes(&mut self, ctx: &mut Context) {
         self.themes.refresh(ctx.time);
         if self.themes.load == Load::Running {
             ctx.request_repaint_after(Duration::from_millis(100))
         }
-    }
-    /// The title of the page, and at its end whether the gallery is shown too.
-    fn theme_filter(&mut self, ui: &mut Ui) {
-        let top = ui.available();
-        page_title(ui, tr("Themes"));
-        let a = Rect { min: top.min, max: vec2(top.right(), ui.available().top()) };
-        let (all, mine) = (tr("All"), tr("Installed"));
-        let [wide, narrow] = [mine, all].map(|s| button_width(ui, s, 13., 26., 0.));
-        let y = ((a.height() - 28.) * 0.5).round();
-        if chip(ui, "all", sub(a, a.width() - wide - narrow - 8., y, narrow, 28.), all, 13., !self.themes.only_mine) {
-            self.themes.only_mine = false
-        }
-        if chip(ui, "mine", sub(a, a.width() - wide, y, wide, 28.), mine, 13., self.themes.only_mine) {
-            self.themes.only_mine = true
-        }
-    }
-    /// What the colors are for, and at the end of the line what lies behind the glass.
-    fn colors_head(&mut self, ui: &mut Ui) {
-        const W: f32 = 216.;
-        let (label, room) = (tr("Background of the window"), ui.available_width());
-        let glass = !css::spotify();
-        let line = glass && room >= W + 340.;
-        let a = row(ui, 50.);
-        let title = sub(a, 0., 0., if line { a.width() - W - 200. } else { a.width() }, 30.);
-        mark_heading(ui, title, tr("Colors|theme"));
-        text(ui, title, tr("Colors|theme"), section_size(), Weight::Bold, WHITE);
-        text(ui, title.translate(vec2(0., 29.)), tr("They go with every look."), 13.5, Weight::Regular, MUTED);
-        if !glass {
-            return;
-        }
-        let a = if line { sub(a, 0., 8., a.width(), 34.) } else {
-            ui.space(8.);
-            row(ui, 36.)
-        };
-        let w = if line { W } else { (a.width() * 0.52).max(168.) };
-        let words = sub(a, 0., 0., a.width() - w - 14., a.height());
-        if line { right(ui, words, label, 13.5, Weight::Regular, MUTED) } else { text(ui, words, label, 14., Weight::Regular, MUTED) }
-        self.backdrop_choice(ui, sub(a, a.width() - w, (a.height() - 34.) * 0.5, w, 34.))
     }
     /// What lies behind the glass: the cover of the song, or the background of the theme.
     fn backdrop_choice(&mut self, ui: &mut Ui, b: Rect) {
@@ -914,120 +1066,114 @@ impl Desk {
         };
         window(ui, a, colors, skin, scene)
     }
-    /// The looks: windows next to each other, or on a phone the chosen one large and the others as
-    /// lines.
-    fn theme_looks(&mut self, ui: &mut Ui) -> Option<(Rc<Theme>, Act)> {
-        let themes = self.themes.listed(true);
+    /// Themes as windows next to each other that are at least `least` wide. On a phone the chosen one is
+    /// large, and the others are lines.
+    fn theme_cards(&mut self, ui: &mut Ui, themes: &[Rc<Theme>], least: f32) -> Option<(Rc<Theme>, Act)> {
         let w = ui.available_width();
         let tall = |w: f32| ((w - 8.) * SHAPE).round() + 4. + 62.;
         let mut act = None;
         if w < 560. {
-            for theme in &themes {
-                let large = self.in_use(theme) == theme.id;
+            for (n, theme) in themes.iter().enumerate() {
+                let large = self.wears(theme);
+                if n > 0 {
+                    ui.space(10.)
+                }
                 let a = row(ui, if large { tall(w) } else { 76. });
-                ui.space(10.);
-                if let Some(what) = self.look_card(ui, a, theme, large).filter(|_| a.intersects(&ui.clip)) {
+                if let Some(what) = self.theme_card(ui, a, theme, large).filter(|_| a.intersects(&ui.clip)) {
                     act = Some((theme.clone(), what))
                 }
             }
-            ui.space(-10.);
             return act;
         }
-        let cols = ((w + 24.) / (CARD + 24.)).floor().max(2.) as usize;
-        let cell = (w + 24.) / cols as f32 - 24.;
-        for (n, a) in cells(ui, themes.len(), cols, vec2(24., 16.), tall(cell)) {
-            if let Some(what) = self.look_card(ui, a, &themes[n], true) {
+        let gap = if least < CARD { 20. } else { 24. };
+        let cols = ((w + gap) / (least + gap)).floor().max(2.) as usize;
+        let cell = (w + gap) / cols as f32 - gap;
+        for (n, a) in cells(ui, themes.len(), cols, vec2(gap, 16.), tall(cell)) {
+            if let Some(what) = self.theme_card(ui, a, &themes[n], true) {
                 act = Some((themes[n].clone(), what))
             }
         }
         act
     }
-    fn theme_colors(&mut self, ui: &mut Ui) -> Option<(Rc<Theme>, Act)> {
-        let themes = self.themes.listed(false);
-        let cols = ((ui.available_width() + 12.) / (TILE.0 + 12.)).floor().max(2.) as usize;
-        let mut act = None;
-        for (n, a) in cells(ui, themes.len(), cols, vec2(12., 10.), TILE.1) {
-            if let Some(what) = self.color_line(ui, a, &themes[n]) {
-                act = Some((themes[n].clone(), what))
-            }
+    /// What can be done with a theme of the folder, as a menu. A line after a gap starts a new group.
+    pub fn theme_tools(&self, id: &str) -> Vec<(&'static str, Icon, Act, bool)> {
+        let Some(theme) = self.themes.mine(id) else { return Vec::new() };
+        let state = self.themes.state(theme, self.wears(theme));
+        let mut tools = vec![if state.on { ("Take off", Icon::Close, Act::Leave, false) } else { ("Use theme", Icon::Check, Act::Use, false) }];
+        if state.old {
+            tools.push(("Update", Icon::Download, Act::Update, false))
         }
-        act
+        if HAS_FILES {
+            tools.push(("Edit theme", Icon::Sliders, Act::Edit, true))
+        }
+        tools.push(("Rename", Icon::Pencil, Act::Rename, !HAS_FILES));
+        tools.push(("Duplicate", Icon::Copy, Act::Copy, false));
+        if HAS_FILES {
+            tools.push(("Show in folder", Icon::Folder, Act::Show, false))
+        }
+        tools.push(("About this theme", Icon::TrackDetails, Act::Open, true));
+        if state.own {
+            tools.push(("Suggest for everyone", Icon::Share, Act::Share, false))
+        }
+        tools.push(("Remove theme", Icon::Trash, Act::Remove, true));
+        tools
     }
-    fn gallery_state(&mut self, ui: &mut Ui) {
-        match self.themes.load {
-            Load::Running if self.themes.shared.is_empty() => {
-                let a = row(ui, 84.);
-                spinner(ui, a.center(), 1.)
-            }
-            Load::Failed => {
-                ui.space(14.);
-                para(ui, tr("The themes of other people could not be loaded."));
-                ui.space(10.);
-                if buttons(ui, "gallery", false, &[("Try Again", Icon::Undo)]).is_some() {
-                    self.themes.load_again(ui.ctx.time)
-                }
-            }
-            _ => (),
+    pub fn theme_tool(&mut self, ctx: &mut Context, id: &str, act: Act) {
+        if let Some(theme) = self.themes.mine(id).cloned() {
+            self.theme_act(ctx, &theme, act)
         }
     }
     fn theme_act(&mut self, ctx: &mut Context, theme: &Theme, act: Act) {
         match act {
             Act::Open => self.go(Route::Theme(theme.id.clone())),
             Act::Use => {
-                if self.themes.state(theme, "").here || self.keep_theme(ctx, theme) {
+                if self.themes.state(theme, false).here || self.keep_theme(ctx, theme) {
                     self.use_theme(ctx, theme)
                 }
             }
+            Act::Leave => self.leave_theme(ctx, &theme.id),
             Act::Update => {
                 if let Some(new) = self.themes.shared(&theme.id).cloned() {
-                    if self.keep_theme(ctx, &new) && self.in_use(&new) == new.id {
+                    if self.keep_theme(ctx, &new) && self.wears(&new) {
                         self.use_theme(ctx, &new)
                     }
                 }
             }
+            Act::Edit => css::open_file(&file(&theme.id)),
+            Act::Rename => self.ask_name(ctx, Naming::Rename(theme.id.clone())),
+            Act::Copy => self.copy_theme(ctx, theme),
+            Act::Show => css::show_folder(&file(&theme.id)),
+            Act::Share => self.share_theme(ctx, theme),
             Act::Remove => {
-                if self.in_use(theme) == theme.id {
+                if self.wears(theme) {
                     self.leave_theme(ctx, &theme.id)
                 }
                 match self.put_away(&theme.id) {
                     Ok(()) => ctx.toast(Some(Icon::Trash), &tf("“{name}” was removed", &[("name", &theme.name)])),
-                    Err(_) => ctx.toast(Some(Icon::Warning), tr("Couldn’t write to the themes folder")),
+                    Err(_) => self.no_room(ctx),
                 }
             }
-            Act::Edit => css::open_file(&file(&theme.id)),
-            Act::Share => self.share_theme(ctx, theme),
+            Act::Restore => self.restore_theme(ctx, theme),
         }
     }
-    /// The way to the page of a theme, or to its new version. Where fingers press there is no pointer
-    /// to bring it, so the chosen one has it.
-    fn theme_more(&mut self, ui: &mut Ui, b: Rect, theme: &Theme, state: State, near: bool) -> Option<Act> {
-        let near = near || ui.ctx.shows_focus(ui.make_id(("more", &theme.id))) || state.old || state.on && phone::touch();
-        let near = ui.ctx.animate_bool(ui.make_id(("near", &theme.id)), near, Tuning::SNAP).clamp(0., 1.);
-        if near < 0.01 {
-            return None;
-        }
-        let old = ui.opacity;
-        ui.opacity *= near;
-        let (label, i) = if state.old { (tr("Update"), Icon::Download) } else { (tr("About this theme"), Icon::Ellipsis) };
-        let pressed = icon(ui, ("more", &theme.id), b, i, label, false);
-        ui.opacity = old;
-        pressed.then_some(if state.old { Act::Update } else { Act::Open })
-    }
-    /// One of the looks: the app in a small window, and its name. A press puts it on. The one that is
-    /// on leads to its page, as the right button does everywhere.
-    fn look_card(&mut self, ui: &mut Ui, a: Rect, theme: &Theme, large: bool) -> Option<Act> {
-        let (state, facts) = (self.themes.state(theme, self.in_use(theme)), self.themes.facts(theme));
-        let (colors, skin) = (self.themes.colors(theme), theme.base.unwrap_or_default());
-        let name = theme.title();
-        let (r, h) = hit_line(ui, ("theme", &theme.id), a, name);
+    /// A theme as the app in a small window, with its name. A press puts it on. The right button and
+    /// the dots lead to what else can be done: a menu for a file of the listener's, a page for others.
+    fn theme_card(&mut self, ui: &mut Ui, a: Rect, theme: &Theme, large: bool) -> Option<Act> {
+        let (state, facts) = (self.themes.state(theme, self.wears(theme)), self.themes.facts(theme));
+        let skin = theme.base.unwrap_or(self.extra.skin.unwrap_or_default());
+        let mine = state.here && !state.fixed;
+        let (r, h) = hit_line(ui, ("theme", &theme.id), a, &theme.name);
         if let Some(node) = ui.ctx.access_edit(r.id) {
             node.role = rust_glass::accessibility::Role::RadioButton;
             node.toggled(state.on);
         }
-        let mut act = r.clicked().then_some(if state.on || state.ahead { Act::Open } else { Act::Use });
-        if r.secondary_clicked {
-            act = Some(Act::Open)
-        }
+        let press_does = match state {
+            State { on: true, .. } if mine => Act::Leave,
+            State { on: true, .. } | State { ahead: true, .. } => Act::Open,
+            _ => Act::Use,
+        };
+        let mut act = r.clicked().then_some(press_does);
+        let mut more = r.secondary_clicked;
         let t = ui.ctx.animate_bool(r.id.with("on"), state.on, Tuning::SNAP).clamp(0., 1.);
         let down = press(ui, &r);
         let opacity = ui.opacity;
@@ -1048,80 +1194,54 @@ impl Desk {
                 self.photo(ui, shown, corner, url, false, |ui| ui.painter().fill(shown, corner, Color::white(0.06)));
                 ui.painter().stroke(shown, corner, 1., Color::white(0.11))
             }
-            None => self.theme_window(ui, shown, colors, skin),
+            None => self.theme_window(ui, shown, theme.colors, skin),
         }
         if large {
             ring(ui, shown, t, h)
         }
         let line = if large { sub(a, 6., pic.height() + 17., a.width() - 12., 42.) } else { sub(a, 118., 17., a.width() - 130., 42.) };
-        tick(ui, vec2(line.right() - 11., line.center().y), t);
-        let more = sub(line, line.width() - 58., 5., 32., 32.);
-        let near = self.over(ui, a) || ui.ctx.shows_focus(r.id);
-        act = self.theme_more(ui, more, theme, state, near && !phone::touch()).or(act);
-        let words = line.width() - if large || state.old { 66. } else { 28. };
-        text(ui, sub(line, 0., 0., words, 21.), name, 15.5, Weight::Bold, WHITE);
-        let below = sub(line, 0., 21., words, 20.);
-        if state.fixed {
-            text(ui, below, skin::note(skin), 13., Weight::Regular, MUTED)
+        let dots = sub(line, line.width() - 32., 5., 32., 32.);
+        let words = if mine {
+            // Its menu is always in sight.
+            more |= icon(ui, ("more", &theme.id), dots, Icon::Ellipsis, &format!("{}: {}", tr("More options"), theme.name), false);
+            line.width() - 40.
         } else {
-            self.theme_author(ui, below, theme, state, &facts, 13.);
-        }
-        ui.opacity = opacity;
-        act
-    }
-    /// A color theme among others: a round of its background with its accent in the middle, and its
-    /// name. A press puts it on, like [`Self::look_card`].
-    fn color_line(&mut self, ui: &mut Ui, a: Rect, theme: &Theme) -> Option<Act> {
-        let usual = theme.id.is_empty();
-        let state = self.themes.state(theme, self.in_use(theme));
-        let t = if usual {
-            let worn = self.themes.find(self.worn()).cloned().unwrap_or_default();
-            css::resolve(self.themes.colors(&worn))
-        } else {
-            css::resolve(theme.colors)
+            tick(ui, vec2(line.right() - 11., line.center().y), t);
+            // The way to its page. Where fingers press there is no pointer to bring it.
+            let near = self.over(ui, a) || ui.ctx.shows_focus(r.id) || ui.ctx.shows_focus(ui.make_id(("more", &theme.id)));
+            let near = near && !phone::touch() || state.on && phone::touch();
+            let near = ui.ctx.animate_bool(ui.make_id(("near", &theme.id)), near, Tuning::SNAP).clamp(0., 1.);
+            if near > 0.01 {
+                let old = ui.opacity;
+                ui.opacity *= near;
+                more |= icon(ui, ("more", &theme.id), dots.translate(vec2(-26., 0.)), Icon::Ellipsis, tr("About this theme"), false);
+                ui.opacity = old
+            }
+            line.width() - if large { 66. } else { 28. }
         };
-        let (r, h) = hit_line(ui, ("colors", &theme.id), a, theme.title());
-        if let Some(node) = ui.ctx.access_edit(r.id) {
-            node.role = rust_glass::accessibility::Role::RadioButton;
-            node.toggled(state.on);
-        }
-        let open = !usual && (state.on || state.ahead);
-        let mut act = r.clicked().then_some(if open { Act::Open } else { Act::Use });
-        if r.secondary_clicked && !usual {
+        if more && mine {
+            self.popup(ui.ctx, menus::Menu::ThemeFile(theme.id.clone()))
+        } else if more {
             act = Some(Act::Open)
         }
-        let on = ui.ctx.animate_bool(r.id.with("on"), state.on, Tuning::SNAP).clamp(0., 1.);
-        let a = a.shrink(1.5 * press(ui, &r));
-        let opacity = ui.opacity;
-        if state.ahead {
-            ui.opacity *= 0.45
-        }
-        // Without a background of its own the glass lies on the cover of the song.
-        let song = accent_color();
-        let top = t.bg_top.unwrap_or_else(|| song.lerp(GLASS_VEIL, 0.55));
-        let bottom = if css::spotify() { top } else { t.bg_bottom.unwrap_or_else(|| song.lerp(GLASS_VEIL, 0.86)) };
-        let accent = t.accent.unwrap_or_else(css::cover);
-        let round = sub(a, 12., (a.height() - 34.) * 0.5, 34., 34.);
-        let mut p = ui.painter();
-        p.fill(a, 12., Color::white(0.055 + 0.055 * on + 0.04 * h * (1. - on)));
-        p.gradient(round, Corner::Capsule, top, bottom, vec2(0.2, 1.));
-        p.stroke(round, Corner::Capsule, 1., Color::white(0.18));
-        p.fill(Rect::from_center_size(round.center(), Vec2::splat(14. * (1. - on))), Corner::Capsule, accent);
-        if on > 0.01 {
-            p.stroke(round, Corner::Capsule, 2., text_color().fade(on));
-            p.icon(round.center(), 17. * on, Icon::Check, t.text.unwrap_or(GLASS_TEXT))
-        }
-        drop(p);
-        let near = !usual && (self.over(ui, a) || ui.ctx.shows_focus(r.id));
-        if !usual {
-            act = self.theme_more(ui, sub(a, a.width() - 38., (a.height() - 30.) * 0.5, 30., 30.), theme, state, near && !phone::touch()).or(act)
-        }
-        let dots = near && !phone::touch() || !usual && (state.old || state.on && phone::touch());
-        let words = a.width() - 58. - if dots { 38. } else { 8. };
-        let y = if state.ahead { 11. } else { (a.height() - 20.) * 0.5 };
-        text(ui, sub(a, 58., y, words, 20.), theme.title(), 14.5, Weight::Semibold, WHITE);
-        if state.ahead {
-            text(ui, sub(a, 58., y + 19., words, 17.), &tf("Needs Fourify {version}", &[("version", &theme.needs)]), 12., Weight::Regular, MUTED)
+        text(ui, sub(line, 0., 0., words, 21.), &theme.name, 15.5, Weight::Bold, WHITE);
+        let below = sub(line, 0., 21., words, 20.);
+        let wrong = if mine { fault(theme) } else { None };
+        if let Some(what) = wrong {
+            ui.painter().icon(vec2(below.left() + 7., below.center().y), 14., Icon::Warning, Color::ORANGE);
+            text(ui, sub(below, 19., 0., words - 19., 20.), &what, 13., Weight::Regular, MUTED)
+        } else if state.fixed {
+            text(ui, below, skin::note(skin), 13., Weight::Regular, MUTED)
+        } else if mine {
+            let s = match theme.base {
+                _ if state.on => tr("In use").to_owned(),
+                _ if state.old => tr("There is a newer version").to_owned(),
+                Some(base) => tf("For {look}", &[("look", Skin::ALL.iter().find(|s| s.0 == base).map_or("", |s| s.1))]),
+                None => tr("Goes with every look").to_owned(),
+            };
+            text(ui, below, &s, 13., if state.on { Weight::Semibold } else { Weight::Regular }, muted_color().lerp(accent_color(), t))
+        } else {
+            self.theme_author(ui, below, theme, state, &facts, 13.);
         }
         ui.opacity = opacity;
         act
@@ -1165,7 +1285,7 @@ impl Desk {
             }
             return;
         };
-        let (state, facts) = (self.themes.state(&theme, self.in_use(&theme)), self.themes.facts(&theme));
+        let (state, facts) = (self.themes.state(&theme, self.wears(&theme)), self.themes.facts(&theme));
         let (a, full) = (ui.available(), ui.available_width());
         if full < 840. {
             self.theme_name(ui, &theme, state, &facts);
@@ -1199,10 +1319,10 @@ impl Desk {
     /// The name of a theme, and its author with a way to their page on GitHub.
     fn theme_name(&mut self, ui: &mut Ui, theme: &Theme, state: State, facts: &Facts) {
         let w = ui.available_width();
-        let size = fit_title(ui, theme.title(), w, &[34., 29., 24.]);
+        let size = fit_title(ui, &theme.name, w, &[34., 29., 24.]);
         let a = row(ui, (size * 1.26).round());
-        mark_heading(ui, a, theme.title());
-        text(ui, a, theme.title(), size, Weight::Bold, WHITE);
+        mark_heading(ui, a, &theme.name);
+        text(ui, a, &theme.name, size, Weight::Bold, WHITE);
         ui.space(8.);
         let a = row(ui, 30.);
         if theme.is_unsigned() {
@@ -1249,7 +1369,9 @@ impl Desk {
             tools.push(("Suggest for everyone", Icon::Share, Act::Share));
         }
         if state.here && !state.fixed {
-            tools.push(("Edit theme", Icon::Pencil, Act::Edit));
+            if HAS_FILES {
+                tools.push(("Edit theme", Icon::Sliders, Act::Edit))
+            }
             tools.push(("Remove theme", Icon::Trash, Act::Remove))
         }
         let labels: Vec<_> = tools.iter().map(|(label, i, _)| (*label, *i)).collect();
@@ -1264,12 +1386,11 @@ impl Desk {
             ui.space(18.)
         }
         if state.own {
-            let colors = self.themes.colors(theme);
-            faults(ui, theme, colors);
+            faults(ui, theme);
             ui.space(12.)
         }
         // A background of the theme is only seen when it is wanted.
-        if state.on && self.themes.colors(theme).has_custom_bg() && !css::spotify() {
+        if state.on && theme.colors.has_custom_bg() && !css::spotify() {
             let query = std::mem::take(&mut self.v.settings_query);
             self.theme_backdrop(ui);
             self.v.settings_query = query;
@@ -1283,9 +1404,7 @@ impl Desk {
         if state.ahead {
             lines.push(("Fourify", theme.needs.clone()))
         }
-        if let Some(colors) = self.themes.find(&theme.palette) {
-            lines.push((tr("Colors|theme"), colors.name.clone()))
-        }
+
         lines.retain(|(_, s)| !s.is_empty());
         for (n, (what, s)) in lines.iter().enumerate() {
             let a = row(ui, 38.);
@@ -1304,8 +1423,7 @@ impl Desk {
             let w = full.min(640.);
             let a = row(ui, (w * SHAPE).round());
             let skin = theme.base.or(self.extra.skin).unwrap_or_default();
-            let colors = self.themes.colors(theme);
-            return self.theme_window(ui, sub(a, 0., 0., w, a.height()), colors, skin);
+            return self.theme_window(ui, sub(a, 0., 0., w, a.height()), theme.colors, skin);
         }
         if self.themes.view.0 != theme.id {
             self.themes.view = (theme.id.clone(), 0, 0, f64::NEG_INFINITY)
@@ -1347,31 +1465,6 @@ impl Desk {
             self.themes.view = (theme.id.clone(), n, at, ui.ctx.time)
         }
     }
-    /// How a theme gets into the gallery, and what is wrong with the one that is being made.
-    fn suggest_theme(&mut self, ui: &mut Ui) {
-        section_title(ui, tr("Suggest a theme"));
-        ui.space(4.);
-        let w = ui.available_width().min(TEXT);
-        ui.vertical(w, |ui| {
-            para(ui, tr("Themes are for everyone. You suggest one on GitHub, and once it is accepted it appears here with your name. An AI assistant can do all of it: copy the guide and paste it there, and it asks what you would like. A finished file can be dropped on the window."));
-            for id in [&self.extra.custom, &self.extra.theme].into_iter().flatten() {
-                let own = self.themes.mine(id).filter(|t| self.themes.shared(id).is_none_or(|s| s.css != t.css));
-                if let Some(theme) = own {
-                    faults(ui, theme, self.themes.colors(theme))
-                }
-            }
-        });
-        ui.space(14.);
-        match buttons(ui, "suggest", true, &[("Copy guide for an AI", Icon::Sparkles), ("New theme", Icon::Plus), ("New color theme", Icon::Palette), ("Open folder", Icon::Folder)]) {
-            Some(0) => copied(ui.ctx, guide()),
-            Some(n @ 1..=2) => self.new_theme(ui.ctx, n == 2),
-            Some(_) => {
-                let _ = std::fs::create_dir_all(folder());
-                css::show_folder(&folder())
-            }
-            None => (),
-        }
-    }
     /// The style sheet that lies over every theme.
     pub fn own_style(&mut self, ui: &mut Ui, query: &str) {
         let searching = !query.trim().is_empty();
@@ -1384,6 +1477,7 @@ impl Desk {
                 library::settings_mark();
             }
             let css_path = css::default_css_path();
+            para(ui, tr("For small changes of your own. While it is on, this file lies over every theme, so a theme can look different from how it was made."));
             para(ui, &tf("CSS file: {path}", &[("path", &css_path.display().to_string())]));
             match buttons(ui, "own-style", false, &[("Open file", Icon::Pencil), ("Open folder", Icon::Folder), ("Copy guide for an AI", Icon::Sparkles)]) {
                 Some(0) => css::open_file(&css_path),
@@ -1409,24 +1503,24 @@ fn official_mark(ui: &mut Ui, at: Vec2) {
     ui.painter().icon(vec2(a.left() + 15., a.center().y), 14., Icon::VerifiedBadge, accent_color());
     text(ui, sub(a, 25., 0., a.width() - 30., 24.), s, 12., Weight::Semibold, WHITE)
 }
-/// What has no effect in a theme, or does not belong into it.
-fn lost(theme: &Theme) -> Vec<String> {
-    let mut out = css::unknown(&theme.css);
-    if theme.base.is_none() {
-        let sizes = css::SIZES.iter().zip(theme.colors.sizes()).filter(|(_, v)| v.is_some()).map(|(s, _)| s.0);
-        out.extend(sizes.chain(theme.colors.blur.map(|_| "--blur")).map(str::to_owned))
+/// What is wrong with a theme in a few words, for its card.
+fn fault(theme: &Theme) -> Option<String> {
+    let lost = css::unknown(&theme.css).len();
+    if lost > 0 {
+        return Some(i18n::tn("{count} line without effect", "{count} lines without effect", lost as u64));
     }
-    out
+    let pale = theme.pale();
+    pale.first().map(|(what, ..)| tf("Hard to read: {what}", &[("what", tr(what))]))
 }
-/// What is wrong with a theme, and which of its `colors` are hard to read.
-fn faults(ui: &mut Ui, theme: &Theme, colors: CustomTheme) {
-    let lost = lost(theme);
+/// What is wrong with a theme, and which of its colors are hard to read.
+fn faults(ui: &mut Ui, theme: &Theme) {
+    let lost = css::unknown(&theme.css);
     if !lost.is_empty() {
         ui.space(8.);
         let some = lost.iter().take(4).map(|s| s.chars().take(60).collect::<String>()).collect::<Vec<_>>().join("; ");
         warn(ui, &tf("Without effect in “{name}”: {lines}", &[("name", &theme.name), ("lines", &some)]))
     }
-    let pale = theme.pale(colors);
+    let pale = theme.pale();
     if !pale.is_empty() {
         ui.space(8.);
         let what = pale.iter().map(|(what, ..)| tr(what)).collect::<Vec<_>>().join(", ");
@@ -1456,9 +1550,8 @@ mod tests {
         assert_eq!(all.len(), files, "file names have 2 to 40 small letters, digits and hyphens");
         let mut names = HashSet::new();
         let mut wrong = Vec::new();
-        let gallery = Themes { shared: all.clone(), ..Default::default() };
         for t in &all {
-            let colors = gallery.colors(t);
+            let colors = t.colors;
             let mut say = |what: String| wrong.push(format!("themes/{}.css: {what}", t.id));
             if !t.css.contains("@name") || !names.insert(t.name.to_lowercase()) {
                 say("needs an @name that no other theme has".into())
@@ -1485,19 +1578,17 @@ mod tests {
             if t.css.contains("url(") || t.css.contains("@import") {
                 say("may not load anything".into())
             }
-            for line in lost(t) {
+            for line in css::unknown(&t.css) {
                 say(format!("has no effect: {line}"))
             }
             if t.css.contains("@base") != t.base.is_some() {
                 say("@base is glass or spotify".into())
             }
-            if t.css.contains("@colors") && (t.base.is_none() || !all.iter().any(|c| c.id == t.palette && c.base.is_none())) {
-                say("@colors is for a theme, and names a color theme of this folder".into())
-            }
+
             if [colors.bg_top, colors.bg_bottom].into_iter().flatten().any(|c| luminance(c) > 0.12 || c.a < 1.) {
                 say("needs a dark background without transparency".into())
             }
-            for (what, ratio, need) in t.pale(colors) {
+            for (what, ratio, need) in t.pale() {
                 say(format!("{what} is hard to read, {ratio:.1}:1 instead of {need}:1"))
             }
         }
@@ -1509,7 +1600,7 @@ mod tests {
         for (id, skin, css) in OFFICIAL {
             let (t, usual) = (Theme::read(id, css), Look::usual(skin));
             let c = t.colors;
-            assert!(t.base == Some(skin) && !t.has_colors() && is_id(id) && official(skin) == id);
+            assert!(t.base == Some(skin) && css::ThemeColors::of(&c).is_empty() && is_id(id) && official(skin) == id);
             let says = [c.radius, c.gap, c.library_width, c.row_height, c.cover_size, c.cover_space].map(Option::unwrap);
             assert_eq!(says, [usual.radius, usual.gap, usual.side, usual.row, usual.card, usual.space], "{id}");
             if skin == Skin::Glass {
@@ -1517,25 +1608,61 @@ mod tests {
             }
             assert_eq!(Skin::ALL.iter().find(|s| s.0 == skin).unwrap().1, t.name);
         }
-        let listed = Themes::default().listed(true);
-        assert!(listed.len() == 2 && listed.iter().all(|t| !t.author.is_empty() && !t.about.is_empty()));
+        let listed = Themes::default().official;
+        assert!(listed.len() == Skin::ALL.len() && listed.iter().all(|t| !t.author.is_empty() && !t.about.is_empty()));
     }
     #[test]
-    fn a_color_theme_takes_the_place_of_the_colors_of_a_theme() {
-        let all = shelf();
-        let gallery = Themes { shared: all.clone(), ..Default::default() };
-        let theme = Theme::read("mine", "/** @name Mine\n * @base glass\n * @colors nord */ :root { --radius: 4px; --accent: #ff0000; --glass-tint: 0.5 }");
-        let nord = all.iter().find(|t| t.id == "nord").unwrap().colors;
-        let own = gallery.colors(&theme);
-        assert_eq!((own.accent, own.text, own.radius), (Some(Color::hex(0xff0000)), nord.text, Some(4.)));
-        let other = nord.colors_only().over(theme.colors.shape_only());
-        assert_eq!((other.accent, other.radius, other.glass_tint), (nord.accent, Some(4.), Some(0.5)));
-        assert!(theme.has_colors() && !Theme::read("x", ":root { --gap: 4px; --glass-tint: 0.4; --blur: 3px }").has_colors());
-        // What goes too far is cut, and its author hears about it.
+    fn a_size_that_goes_too_far_is_cut() {
         let far = Theme::read("x", ":root { --radius: 90px; --gap: 0; --row-height: 40px }");
         assert_eq!((far.colors.radius, far.colors.gap, far.colors.row_height), (Some(42.), Some(4.), Some(40.)));
-        assert_eq!(css::unknown(&far.css).len(), 2);
-        assert_eq!(lost(&far).len(), 5, "and none of it belongs into a color theme");
+        assert_eq!(css::unknown(&far.css).len(), 2, "and its author hears about it");
+        assert_eq!(fault(&far).as_deref(), Some("2 lines without effect"));
+        let pale = Theme::read("x", ":root { --bg-color: #101010; --text: #333333 }");
+        assert!(fault(&pale).unwrap().starts_with("Hard to read: "));
+    }
+    /// The folder of an older version, with a color theme on that came with Fourify or that the listener
+    /// wrote.
+    #[test]
+    fn an_older_folder_is_put_in_order() {
+        let data = std::env::temp_dir().join(format!("rustify-settle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let folder = data.join("themes");
+        std::fs::create_dir_all(&folder).unwrap();
+        let nord = "/**\n * @name Nord\n * @author onlyfourhundredthree\n */\n:root {\n  --bg-top: #2e3440;\n  --accent: #88c0d0;\n  --surface-bg: rgba(255, 255, 255, 0.5);\n}\n";
+        let write = |name: &str, css: &str| std::fs::write(folder.join(name), css).unwrap();
+        for id in ["nord", "ember", "dracula"] {
+            write(&format!("{id}.css"), nord)
+        }
+        // The gallery has another Dracula, so this one is the work of the listener.
+        let gallery = serde_json::json!({ "format": 1, "themes": [{ "id": "dracula", "css": ":root{--text:#fff}" }, { "id": "ember", "css": nord }] });
+        std::fs::write(data.join("theme-gallery.json"), gallery.to_string()).unwrap();
+        write("mine.css", "/**\n * @name Mine\n * @base glass\n * @colors nord\n */\n:root { --radius: 4px; --accent: #ff0000 }\n");
+        std::fs::write(data.join("custom.css"), ":root { --text: #eeeeee }").unwrap();
+        let old = || Extras { theme: Some("nord".into()), theme_background: true, ..Default::default() };
+        // It is done before the window opens and once more with the settings of the listener.
+        let mut results = Vec::new();
+        for _ in 0..2 {
+            let mut extra = old();
+            settle_in(&data, &mut extra);
+            assert!(extra.theme.is_none() && extra.custom.is_none());
+            results.push(extra.colors)
+        }
+        assert_eq!(results[0], results[1]);
+        assert_eq!((results[0].accent, results[0].background, results[0].panels), (Some(0x88c0d0), Some(0x2e3440), Some(0x979aa0)));
+        assert!(folder.join("removed/colors/nord.css").is_file() && folder.join("removed/colors/ember.css").is_file() && !folder.join("nord.css").exists());
+        assert!(folder.join("dracula.css").is_file() && folder.join("custom.css").is_file() && !data.join("custom.css").exists());
+        assert_eq!(files(&folder).iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["dracula", "mine"], "one's own style is no theme");
+        let mine = Theme::read("mine", &std::fs::read_to_string(folder.join("mine.css")).unwrap());
+        assert_eq!((mine.base, mine.colors.radius, mine.colors.accent, mine.colors.bg_top), (Some(Skin::Glass), Some(4.), Some(Color::hex(0xff0000)), Some(Color::hex(0x2e3440))));
+        assert!(!mine.css.contains("@colors") && css::unknown(&mine.css).is_empty(), "{}", mine.css);
+        // One that the listener wrote is a theme now. What was chosen for an element stays.
+        let mut extra = Extras { theme: Some("mine".into()), ..Default::default() };
+        settle_in(&data, &mut extra);
+        assert!(extra.custom.as_deref() == Some("mine") && extra.colors.is_empty());
+        let mut extra = Extras { theme_background: false, colors: css::ThemeColors { accent: Some(1), ..Default::default() }, ..old() };
+        settle_in(&data, &mut extra);
+        assert_eq!((extra.colors.accent, extra.colors.background, extra.colors.panels), (Some(1), None, Some(0x979aa0)));
+        let _ = std::fs::remove_dir_all(&data);
     }
     /// Assistants and people only know what the guide says.
     #[test]
@@ -1560,12 +1687,10 @@ mod tests {
             let works = ["#123456", "0.5", "12px", "40px", "250px"].iter().any(|v| css::parse_css_with_stats(&format!(":root {{ {name}: {v} }}")).1 > 0);
             assert!(works, "{name} is in the guide and has no effect")
         }
-        let all = shelf();
         for (n, (id, name)) in [("night-drive", "Night Drive"), ("neon-rain", "Neon Rain")].into_iter().enumerate() {
             let theme = Theme::read(id, example(n));
-            assert!(lost(&theme).is_empty() && theme.pale(theme.colors).is_empty(), "{:?}", theme.pale(theme.colors));
+            assert!(css::unknown(&theme.css).is_empty() && theme.pale().is_empty(), "{:?}", theme.pale());
             assert_eq!((theme.name.as_str(), theme.version.as_str(), theme.base.is_some()), (name, "1.0.0", n == 0));
-            assert!(theme.palette.is_empty() == (n == 1) && (n == 1 || all.iter().any(|t| t.id == theme.palette)));
         }
         // The short one has the same tables, and no steps that lead to GitHub.
         let short = style_guide();
@@ -1574,22 +1699,33 @@ mod tests {
     }
     #[test]
     fn a_new_theme_begins_with_what_is_shown() {
-        let blank = Theme::read("my-theme", &beginning("Mine", None));
-        assert_eq!((blank.name.as_str(), blank.author.as_str()), ("Mine", "me"));
-        assert!(blank.colors.accent.is_some());
-        let nord = shelf().into_iter().find(|t| t.id == "nord").unwrap();
-        let copy = Theme::read("my-theme", &beginning("Mine", Some(&nord)));
-        assert_eq!((copy.colors, copy.name.as_str()), (nord.colors, "Mine"));
-        assert_eq!(copy.css.matches("@name").count(), 1);
-        // A theme is a copy of the one that is shown, with the colors that were chosen.
-        let glass = Theme::read("liquid-glass", OFFICIAL[1].2);
+        let glass = Theme::read("liquid-glass", OFFICIAL[0].2);
         let read = |css: &str| Theme::read("my-theme", css);
-        let plain = read(&copy_of(&glass, "Mine", None));
-        assert_eq!((plain.base, plain.colors, plain.author.as_str(), plain.palette.as_str()), (glass.base, glass.colors, "me", ""));
-        let named = read(&copy_of(&glass, "Mine", Some((&nord, true))));
-        assert!(named.palette == "nord" && named.colors == glass.colors);
-        let written = read(&copy_of(&glass, "Mine", Some((&nord, false))));
-        assert!(written.palette.is_empty() && written.colors == nord.colors.over(glass.colors) && css::unknown(&written.css).is_empty());
+        let plain = read(&copy_of(Some(&glass), "Mine */ all", Default::default()));
+        assert_eq!((plain.base, plain.colors, plain.author.as_str(), plain.name.as_str()), (glass.base, glass.colors, "me", "Mine  all"));
+        // The colors of the elements are over it, as they were on the window.
+        let all = css::ThemeColors { background: Some(0x101820), buttons: Some(0x203040), play_icon: Some(0x05060a), text: Some(0xf0f0f0), ..Default::default() };
+        // A file has colors in whole steps, and the one under the pointer is between two of them.
+        let written = |mut t: CustomTheme| {
+            t.button_hover_bg = t.button_hover_bg.map(|c| Color::hex(c.to_hex() & 0xffffff));
+            t
+        };
+        let own = read(&copy_of(Some(&glass), "Mine", all));
+        assert_eq!(own.colors, written(all.to_theme().over(glass.colors)));
+        assert!(css::unknown(&own.css).is_empty() && own.css.matches("@name").count() == 1, "{}", own.css);
+        let colors = read(&copy_of(None, "Mine", all));
+        assert_eq!((colors.base, colors.colors), (None, written(all.to_theme())), "they go with every version");
+        assert_eq!(css::ThemeColors::of(&colors.colors), all);
+    }
+    #[test]
+    fn a_theme_gets_another_name() {
+        let css = "/**\n * @name Old\n * @author me\n */\n:root { --gap: 9px }\n";
+        assert_eq!(renamed(css, " New one "), css.replace("Old", "New one"));
+        assert_eq!(renamed("/** @name Old */\n:root{}", "New"), "/** @name New */\n:root{}");
+        let bare = renamed(":root { --gap: 9px }", "New");
+        let theme = Theme::read("x", &bare);
+        assert_eq!((theme.name.as_str(), theme.colors.gap), ("New", Some(9.)));
+        assert_eq!(Theme::read("x", &renamed(&bare, "Newer")).name, "Newer");
     }
     #[test]
     fn names_from_outside_stay_in_the_folder() {
@@ -1599,6 +1735,7 @@ mod tests {
         assert_eq!(slug("Night Drive (2)"), "night-drive-2");
         assert_eq!(slug("..\\..\\x y"), "x-y");
         assert_eq!(slug("Ночь"), "my-theme");
+        assert_eq!(slug("İğde Çiçeği"), "igde-cicegi");
         let index = br##"{"format":1,"more":2,"themes":[{"id":"../up","css":":root{--text:#fff}"},{"id":"good","css":":root{--text:#fff}","x":1}]}"##;
         assert_eq!(gallery(index).unwrap().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["good"]);
         assert!(gallery(b"{\"format\":2,\"themes\":[]}").is_none() && gallery(b"<html>").is_none());
@@ -1622,14 +1759,13 @@ mod tests {
         all.fill(themes);
         let spotify = all.find("spotify").unwrap();
         assert_eq!((spotify.facts.pictures.len(), spotify.colors.radius), (1, Some(8.)));
-        assert_eq!((all.listed(true).len(), all.listed(false).len(), all.shared.len()), (2, 3, 2));
+        assert_eq!((all.official.len(), all.others().len()), (Skin::ALL.len(), 2));
     }
     #[test]
     fn a_theme_is_proposed_with_its_text() {
         for t in shelf() {
             let url = proposal(&t).expect("short enough");
-            let kind = if t.base.is_some() { "Theme" } else { "Color%20theme" };
-            assert!(url.starts_with(&format!("{SHARE}?filename={}.css&message={kind}%3A%20", t.id)) && url.contains("&value=%2F%2A%2A%0A") && !url.contains([' ', '#', '\n']));
+            assert!(url.starts_with(&format!("{SHARE}?filename={}.css&message=Theme%3A%20", t.id)) && url.contains("&value=%2F%2A%2A%0A") && !url.contains([' ', '#', '\n']));
         }
         assert!(proposal(&Theme { css: "x".repeat(9000), ..Default::default() }).is_none());
     }
@@ -1637,8 +1773,8 @@ mod tests {
     #[ignore = "loads the gallery from GitHub"]
     fn the_published_gallery_can_be_read() {
         let themes = gallery(&download().expect("an answer")).expect("a gallery");
-        assert!(themes.len() >= 13 && themes.iter().all(|t| t.fits() && t.colors != CustomTheme::default()));
-        assert!(themes.iter().filter(|t| t.base.is_some()).all(|t| !t.facts.pictures.is_empty() && !t.facts.avatar.is_empty()));
+        assert!(themes.len() >= 2 && themes.iter().all(|t| t.fits() && t.colors != CustomTheme::default()));
+        assert!(themes.iter().all(|t| !t.facts.pictures.is_empty() && !t.facts.avatar.is_empty()));
     }
     #[test]
     fn a_theme_says_what_it_needs() {

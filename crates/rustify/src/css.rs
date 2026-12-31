@@ -111,6 +111,65 @@ impl ThemeColors {
         *self == Self::default()
     }
 
+    /// The colors of a theme, as far as there is one for each of these elements. None of them can be
+    /// seen through, so that a veil becomes what it looks like on the background.
+    pub fn of(t: &CustomTheme) -> Self {
+        let ground = t.bg_top.unwrap_or(Color::BLACK);
+        let c = |v: Option<Color>| v.map(|c| ground.lerp(Color { a: 1., ..c }, c.a).to_hex() & 0xffffff);
+        Self {
+            accent: c(t.accent),
+            text: c(t.text),
+            muted: c(t.muted),
+            icons: c(t.icon_color),
+            background: c(t.bg_top),
+            panels: c(t.surface_bg),
+            buttons: c(t.button_bg),
+            button_text: c(t.button_color),
+            active_buttons: c(t.button_active_bg),
+            active_button_text: c(t.button_active_color),
+            play_button: c(t.play_bg),
+            play_icon: c(t.play_color),
+        }
+    }
+    /// What is not chosen here is as in `below`.
+    pub fn or(self, below: Self) -> Self {
+        Self {
+            accent: self.accent.or(below.accent),
+            text: self.text.or(below.text),
+            muted: self.muted.or(below.muted),
+            icons: self.icons.or(below.icons),
+            background: self.background.or(below.background),
+            panels: self.panels.or(below.panels),
+            buttons: self.buttons.or(below.buttons),
+            button_text: self.button_text.or(below.button_text),
+            active_buttons: self.active_buttons.or(below.active_buttons),
+            active_button_text: self.active_button_text.or(below.active_button_text),
+            play_button: self.play_button.or(below.play_button),
+            play_icon: self.play_icon.or(below.play_icon),
+        }
+    }
+    /// The same as the variables of a theme.
+    pub fn rules(self) -> String {
+        let hover = self.buttons.map(|v| Color::hex(v).lerp(Color::WHITE, 0.16).to_hex() & 0xffffff);
+        let all = [
+            ("--bg-color", self.background),
+            ("--accent", self.accent),
+            ("--text", self.text),
+            ("--muted", self.muted),
+            ("--icon-color", self.icons),
+            ("--surface-bg", self.panels),
+            ("--button-bg", self.buttons),
+            ("--button-hover-bg", hover),
+            ("--button-color", self.button_text),
+            ("--button-active-bg", self.active_buttons),
+            ("--button-active-color", self.active_button_text),
+            ("--play-bg", self.play_button),
+            ("--play-color", self.play_icon),
+        ];
+        let lines: String = all.iter().filter_map(|(name, c)| c.map(|c| format!("  {name}: #{c:06x};\n"))).collect();
+        format!(":root {{\n{lines}}}")
+    }
+
     pub fn to_theme(self) -> CustomTheme {
         let c = |v: Option<u32>| v.map(Color::hex);
         CustomTheme {
@@ -142,21 +201,7 @@ impl CustomTheme {
     pub fn sizes(mut self) -> [Option<f32>; SIZES.len()] {
         SIZES.map(|(_, field, ..)| *field(&mut self))
     }
-    /// Without what belongs to the shape of the interface.
-    pub fn colors_only(mut self) -> Self {
-        for (_, field, ..) in SIZES {
-            *field(&mut self) = None
-        }
-        Self { blur: None, ..self }
-    }
-    /// The rest of [`Self::colors_only`], and how milky the glass is.
-    pub fn shape_only(self) -> Self {
-        let mut out = Self { blur: self.blur, glass_tint: self.glass_tint, glass_opacity: self.glass_opacity, ..Self::default() };
-        for ((_, field, ..), value) in SIZES.into_iter().zip(self.sizes()) {
-            *field(&mut out) = value
-        }
-        out
-    }
+
     pub fn has_custom_bg(&self) -> bool {
         self.bg_top.is_some() || self.bg_bottom.is_some()
     }
@@ -356,6 +401,10 @@ pub fn set_colors(colors: ThemeColors) {
     refresh_active();
 }
 
+/// The version of the interface that is drawn.
+pub fn skin() -> Skin {
+    SKIN.get()
+}
 /// Whether the Spotify version of the interface is drawn.
 pub fn spotify() -> bool {
     SKIN.get() == Skin::Spotify
@@ -386,8 +435,9 @@ pub fn apply_to_context(ctx: &mut Context, default_accent: Color) {
     }
 }
 
+/// The listener's own style. It is in the folder of the themes and is not one of them.
 pub fn default_css_path() -> PathBuf {
-    user_data::data_dir().join("custom.css")
+    user_data::data_dir().join("themes").join("custom.css")
 }
 
 const TEMPLATE_CSS: &str = r#"/* Fourify Custom CSS — changes apply immediately (hot-reload)

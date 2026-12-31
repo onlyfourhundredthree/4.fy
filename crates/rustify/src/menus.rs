@@ -48,6 +48,10 @@ pub enum Menu {
         joining: bool,
         error: bool,
     },
+    /// What can be done with a theme of the listener's folder.
+    ThemeFile(String),
+    /// Asks for the name of a theme, and what is typed so far.
+    ThemeName(themes::Naming, String),
 }
 impl Menu {
     pub fn track(t: Track, src: Option<(String, String)>) -> Self {
@@ -90,13 +94,15 @@ impl Menu {
             Profile { username, .. } => format!("profile:{username}"),
             ProfileEdit { username, .. } => format!("profile-edit:{username}"),
             Invite { id, .. } => format!("invite:{id}"),
+            ThemeFile(id) => format!("theme:{id}"),
+            ThemeName(..) => "theme-name".into(),
         }
     }
     pub fn same_target(&self, other: &Self) -> bool {
         self.key() == other.key()
     }
     fn dialog(&self) -> bool {
-        matches!(self, Edit { .. } | Delete(..) | Clear | Logout | ProfileEdit { .. } | Invite { .. })
+        matches!(self, Edit { .. } | Delete(..) | Clear | Logout | ProfileEdit { .. } | Invite { .. } | ThemeName(..))
     }
 }
 
@@ -249,6 +255,8 @@ enum Do {
     Clean(String, String),
     /// A new invitation to a Blend, whose link is copied to share.
     MakeBlend,
+    Theme(String, themes::Act),
+    NameTheme(themes::Naming, String),
 }
 use Menu::*;
 
@@ -293,7 +301,7 @@ impl Desk {
             self.open_dj();
             return;
         }
-        self.v.menu_focus = matches!(menu, Edit { .. } | ProfileEdit { .. });
+        self.v.menu_focus = matches!(menu, Edit { .. } | ProfileEdit { .. } | ThemeName(..));
         self.v.menu = Some(menu);
         self.v.menu_exit = None;
         self.v.menu_time = ctx.time;
@@ -908,6 +916,13 @@ impl Desk {
                     Do::CopyProfile(username.clone()),
                 ));
             }
+            ThemeFile(id) => {
+                for (label, i, act, apart) in self.theme_tools(id) {
+                    let entry = Entry::new(i, tr(label), Do::Theme(id.clone(), act));
+                    let entry = if apart { entry.divider() } else { entry };
+                    list.push(if act == themes::Act::Remove { entry.danger() } else { entry })
+                }
+            }
             _ => (),
         }
         list
@@ -936,7 +951,7 @@ impl Desk {
     }
 
     fn menu_dims(&self, ctx: &Context, m: &Menu, entries: &[Entry]) -> (f32, f32, f32) {
-        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | ProfileEdit { .. } | Invite { .. });
+        let dialog = m.dialog();
         let w = if matches!(m, ProfileEdit { .. }) {
             448.
         } else if dialog {
@@ -954,7 +969,7 @@ impl Desk {
             .sum();
         let h = match m {
             Edit { uri, folder, .. } if !uri.is_empty() && !*folder => 300.,
-            Edit { .. } => 200.,
+            Edit { .. } | ThemeName(..) => 200.,
             ProfileEdit { .. } => 330.,
             Delete(..) | Clear => 206.,
             Invite { invitation, error, .. } => {
@@ -1249,6 +1264,26 @@ impl Desk {
                                     desc.trim().into(),
                                 )
                             }))
+                        }
+                    }
+                    ThemeName(naming, name) => {
+                        heading(
+                            ui,
+                            match naming {
+                                themes::Naming::New => tr("New theme"),
+                                themes::Naming::Colors => tr("Save as a theme"),
+                                themes::Naming::Rename(_) => tr("Rename theme"),
+                            },
+                        );
+                        let r = ui.add(TextEdit::new(name).width(a.width()).hint(tr("Name")));
+                        if self.v.menu_focus {
+                            ui.ctx.set_focus(Some(r.id));
+                            self.v.menu_focus = false;
+                        }
+                        let ok = if matches!(naming, themes::Naming::New) { tr("Create") } else { tr("Save") };
+                        let valid = !name.trim().is_empty();
+                        if buttons(ui, a, ok, Tone::Main, &mut close) && valid {
+                            selected = Some(Do::NameTheme(naming.clone(), name.trim().into()))
                         }
                     }
                     Delete(..) | Clear => {
@@ -1784,6 +1819,8 @@ impl Desk {
                 Do::LyricCard(uri) => self.pick_lyrics(&uri, ctx.frame),
                 Do::Quiz(uri, name) => self.open_quiz(uri, name),
                 Do::Clean(uri, name) => self.open_cleanup(ctx, uri, name),
+                Do::Theme(id, act) => self.theme_tool(ctx, &id, act),
+                Do::NameTheme(naming, name) => self.name_theme(ctx, &naming, &name),
             }
             // Unless the choice led to another menu, this one flows back.
             if self.v.menu.is_none() && !dialog {

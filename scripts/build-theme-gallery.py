@@ -73,15 +73,14 @@ def main():
         css = path.read_text("utf-8").replace("\r\n", "\n")
         created, changed = days(path)
         entry = {"id": path.stem, "css": css, "avatar": avatar(says(css, "author")), "created": created, "changed": changed}
-        if says(css, "base"):
-            entry["pictures"] = pictures(path.stem, source, out)
-            if source and not entry["pictures"]:
-                sys.exit(f"there are no pictures of {path.stem}")
+        entry["pictures"] = pictures(path.stem, source, out)
+        if source and not entry["pictures"]:
+            sys.exit(f"there are no pictures of {path.stem}")
         themes.append(entry)
     themes.sort(key=lambda t: (says(t["css"], "name").lower(), t["id"]))
     file = out / "themes.json"
     file.write_text(json.dumps({"format": 1, "themes": themes}, ensure_ascii=False, indent=1) + "\n", "utf-8")
-    print(f"{len(themes)} themes, {sum(len(t.get('pictures', [])) for t in themes)} pictures, {file.stat().st_size} bytes")
+    print(f"{len(themes)} themes, {sum(len(t['pictures']) for t in themes)} pictures, {file.stat().st_size} bytes")
 
 
 main()
