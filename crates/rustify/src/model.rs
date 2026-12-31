@@ -979,6 +979,8 @@ pub struct View {
     pub more: Rect,
     pub more_has_volume: bool,
     pub local_filter: String,
+    /// The search in the songs of a playlist, while it is open.
+    pub find: Option<find::Find>,
     pub files_tab: u8,
     pub pane: Pane,
     pub last_pane: Pane,

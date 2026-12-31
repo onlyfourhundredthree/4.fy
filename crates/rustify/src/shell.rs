@@ -57,6 +57,8 @@ impl Desk {
             ctx.set_focus(None)
         } else if self.v.library_typing {
             self.search_library(ctx, false)
+        } else if self.find_open(ctx.frame, true) {
+            self.find_close(ctx)
         } else if !self.v.searching && !self.v.editing && self.picking_lyrics(ctx.frame) {
             self.v.lyric_pick = None
         } else if self.v.searching || !self.v.query.is_empty() && !self.v.expanded && (matches!(self.route, Route::Search(_)) || !phone::is_phone(ctx.screen)) {
@@ -74,6 +76,8 @@ impl Desk {
             self.v.expanded = false
         } else if self.v.library_search {
             self.search_library(ctx, false)
+        } else if self.find_open(ctx.frame, false) {
+            self.find_close(ctx)
         } else {
             self.v.editing = false;
             return false;

@@ -679,6 +679,7 @@ impl Desk {
             return;
         }
         if r != self.route {
+            self.find_forget(r.uri());
             self.v.past.push(self.route.clone());
             self.v.forward.clear();
             self.switch(r)

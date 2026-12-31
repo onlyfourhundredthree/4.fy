@@ -57,6 +57,10 @@
   - Podcast'ler ve DJ'in konuşması her zaman kendi hızındadır. Jam'de herkes aynı anı duysun diye hız 1'de tutulur, reverb kalır (`settle_pace`). Başka bir cihazda çalan müziğe etkisi yoktur.
   - İlerleme çubuğu ve sözler şarkının kendi zamanıyla gider. Discord kartı, medya tuşlarının ekranı ve Connect hızı bilir (`PlayerState::gets_on`, `takes`), böylece süreleri kaymaz.
   - Testler: `cargo test -p rustify-audio --lib speeds`, `cargo test -p rustify --lib pace`.
+- **Listede arama (`find.rs`):** Çalma listesinde ve Beğenilen Şarkılar'da sıralamanın solunda bir büyüteç var. Basınca şarkıların üstünde bir arama alanı açılır; yazılan her kelimesi adında, sanatçısında ya da albümünde geçen şarkılar kalır. Türkçe harfler ve büyük/küçük fark etmez (`ledger::fold`).
+  - Bulunan şarkıya basınca liste oradan sürer: sonra gelenler bulunanlar değil, listenin kendi sırasıdır (`whole_order`). Aramadan önce seçilen şarkılar seçili kalır.
+  - Escape, telefonda geri, ya da büyüteç aramayı kapatır. Listeye yeniden girince arama boş başlar, geri tuşuyla dönünce durur.
+  - Testler: `cargo test -p rustify --lib find`. Resimler: `LOOKS=find`.
 - **Eşit ses düzeyi (`rustify-audio/src/level.rs`):** Her şarkının ne kadar yüksek olduğu ölçülür (ITU-R BS.1770, Spotify gibi -14 LUFS) ve hepsi aynı düzeyde çalar. Ayarlar'da "Tüm şarkılar aynı ses düzeyinde" ile kapatılır (`no_even`).
   - Ölçüm bütün şarkıyı çözmez: 15 saniyede bir 3 saniyelik parça alınır, en çok 20 parça. İnen bir şarkı, inmesi bitince ölçülür. O ana kadar Spotify'ın dosyaya yazdığı değer, o da yoksa ortalama bir değer kullanılır. Sessiz bir şarkı yalnızca en yüksek yeri bozulmayacak kadar açılır.
   - Şarkı ortasında düzey değişirse 0,6 saniyede yavaşça kayar. Yerel dosyalar ve YouTube Music de ölçülür.

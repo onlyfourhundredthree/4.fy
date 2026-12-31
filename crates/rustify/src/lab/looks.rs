@@ -71,7 +71,7 @@ async fn looks() {
             let name = |s: &str| format!("{tag}-{size}-{s}");
             let screens = [
                 "first", "home", "list", "listdown", "album", "artist", "search", "browse", "library", "stage", "lyrics", "stagelist", "queue", "played", "sidelyrics", "narrowpanel", "devices", "output", "details", "reopened", "themes", "themesdown", "thememenu", "themename", "theme",
-                "settings", "settingsdown", "menu", "under", "weekly", "week", "more", "pace",
+                "settings", "settingsdown", "menu", "under", "weekly", "week", "more", "pace", "find", "findnone",
             ];
             if !screens.iter().any(|s| wanted(&name(s))) {
                 continue;
@@ -125,7 +125,7 @@ async fn looks() {
                 (v.expanded, v.pane, v.queue_tab, v.menu, v.stage.mode) = (false, Pane::None, 0, None, 0);
                 let mut scroll = 0.;
                 let route = match s {
-                    "list" => Route::item("spotify:playlist:m_road"),
+                    "list" | "find" | "findnone" => Route::item("spotify:playlist:m_road"),
                     "listdown" => {
                         scroll = 520.;
                         Route::item("spotify:playlist:m_road")
@@ -145,7 +145,7 @@ async fn looks() {
                     "theme" => Route::Theme(themes::official(skin).into()),
                     "settings" => Route::Settings,
                     "settingsdown" => {
-                        scroll = 900.;
+                        scroll = 720.;
                         Route::Settings
                     }
                     _ => Route::home(),
@@ -158,6 +158,8 @@ async fn looks() {
                     }
                     // On a phone the menu is in the big player.
                     "more" | "pace" => app.0.v.expanded = size == "phone",
+                    "find" => app.0.find_words("spotify:playlist:m_road", "an"),
+                    "findnone" => app.0.find_words("spotify:playlist:m_road", "zzz"),
                     "queue" => app.0.v.pane = Pane::Queue,
                     "played" => (app.0.v.pane, app.0.v.queue_tab) = (Pane::Queue, 1),
                     "sidelyrics" => app.0.v.pane = Pane::Lyrics,

@@ -195,6 +195,8 @@ pub fn day(stamp: &str, year: bool) -> String {
 pub fn columns(ui: &Ui) -> usize {
     (ui.available_width() / 310.).floor().clamp(2., 4.) as usize
 }
+/// The room for the magnifier in front of the order of a playlist.
+const FIND: f32 = 38.;
 fn is_liked(uri: &str) -> bool {
     uri == LIKED || uri == LIKED_SONGS_URI
 }
@@ -494,8 +496,13 @@ impl Desk {
                 if !css::spotify() {
                     ui.space(8.)
                 }
+                let order = self.find_field(ui, l, order.unwrap_or_default());
+                if order.is_empty() {
+                    state(ui, Icon::Search, tr("No songs match the filter"), tr("Try part of a title or an artist"), None);
+                    return;
+                }
                 let art = h.rows.art && ui.available_width() >= TIGHT;
-                self.rows(ui, Rows { art, order: order.as_deref(), ..h.rows });
+                self.rows(ui, Rows { art, order: Some(&order), ..h.rows });
             }
             _ => {
                 let art = h.rows.art && ui.available_width() >= TIGHT;
@@ -533,10 +540,11 @@ impl Desk {
             // Behind it are the direction, which the usual order has none of, and Mix.
             let turn = if current.key == PlaylistSort::Custom { 0. } else { 34. };
             let mix = plain_width(ui, tr("Mix"));
-            self.order_line(ui, labels[idx], turn + mix + 26.)
+            self.order_line(ui, labels[idx], FIND, turn + mix + 26.)
         } else {
-            self.order_place(ui, 38.)
+            self.order_place(ui, FIND, 38.)
         };
+        self.find_button(ui, sub(combo, -FIND, 1., 32., 32.), uri);
         if css::spotify() && self.mixes(uri) {
             let r = ui.interact(ui.make_id(("mixed-sort", uri)), combo, Sense::Hover);
             text(ui, sub(combo, 12., 0., combo.width() - 36., combo.height()), tr("Custom order"), 14., Weight::Medium, MUTED);
@@ -585,10 +593,10 @@ impl Desk {
         let labels: Vec<&str> = choices.iter().map(|k| k.label()).collect();
         let mut idx = choices.iter().position(|k| *k == current).unwrap_or(0);
         let picked = if css::spotify() {
-            let combo = self.order_place(ui, 0.);
+            let combo = self.order_place(ui, 0., 0.);
             ui.in_rect(("episode-sort", uri), combo, |ui| ComboBox::new(&mut idx, &labels).width(combo.width()).show(ui))
         } else {
-            let a = self.order_line(ui, labels[idx], 0.);
+            let a = self.order_line(ui, labels[idx], 0., 0.);
             plain_choice(ui, ("episode-sort", uri), a, &labels, &mut idx)
         };
         if picked {
@@ -852,29 +860,30 @@ impl Desk {
         }
         x + side
     }
-    /// Where the choice of an order that says `label` goes in the glass version, with `after` points
-    /// behind it: to the end of the line of buttons above, or to the beginning of a line of its own
-    /// if they leave no room.
-    fn order_line(&mut self, ui: &mut Ui, label: &str, after: f32) -> Rect {
+    /// Where the choice of an order that says `label` goes in the glass version, with `before` points
+    /// in front of it and `after` behind it: to the end of the line of buttons above, or to the
+    /// beginning of a line of its own if they leave no room.
+    fn order_line(&mut self, ui: &mut Ui, label: &str, before: f32, after: f32) -> Rect {
         let (w, free) = (choice_width(ui, label), self.v.head_actions);
-        if free.width() >= w + after {
+        if free.width() >= before + w + after {
             return sub(free, free.width() - w - after, (free.height() - 34.) * 0.5, w, 34.);
         }
         let a = row(ui, 36.);
         self.v.head_actions = a;
-        sub(a, 0., 1., w.min(a.width() - after), 34.)
+        sub(a, before, 1., w.min(a.width() - before - after), 34.)
     }
     /// Where the choice of an order goes: to the end of the line of buttons above, `spare` before
-    /// its edge, or to a line of its own if the buttons leave no room.
-    fn order_place(&mut self, ui: &mut Ui, spare: f32) -> Rect {
+    /// its edge, or to a line of its own if the buttons leave no room. `before` are for what is in
+    /// front of it.
+    fn order_place(&mut self, ui: &mut Ui, before: f32, spare: f32) -> Rect {
         const W: f32 = 176.;
         let free = self.v.head_actions;
-        if free.width() >= W + spare {
+        if free.width() >= before + W + spare {
             return sub(free, free.width() - W - spare, 11., W, 34.);
         }
         let a = row(ui, 46.);
         self.v.head_actions = a;
-        sub(a, 0., 2., W, 34.)
+        sub(a, before, 2., W, 34.)
     }
     /// Running text cut to a few lines, with a way to read the rest.
     fn blurb(&mut self, ui: &mut Ui, key: &str, s: &str, lines: usize) {

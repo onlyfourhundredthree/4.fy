@@ -18,6 +18,7 @@ mod css;
 mod debug_info;
 mod dj;
 mod equalizer;
+mod find;
 mod glass;
 mod history;
 mod hotkeys;

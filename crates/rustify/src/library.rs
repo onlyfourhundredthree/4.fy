@@ -756,10 +756,13 @@ impl Desk {
         if self.v.selected_tracks.is_empty() {
             return Vec::new();
         }
-        let len = list.order.map_or(list.tracks.len(), |o| o.len().min(list.tracks.len()));
+        // What was ticked before the search left it out is still ticked.
+        let whole = self.whole_order(list);
+        let order = whole.as_deref().or(list.order);
+        let len = order.map_or(list.tracks.len(), |o| o.len().min(list.tracks.len()));
         let mut out = Vec::new();
         for i in 0..len {
-            let src = list.order.map_or(i, |o| o.get(i).copied().unwrap_or(i));
+            let src = order.map_or(i, |o| o.get(i).copied().unwrap_or(i));
             if let Some(t) = list.tracks.get(src) {
                 if self.v.selected_tracks.contains(&t.uri) {
                     out.push(t.clone());
@@ -934,8 +937,9 @@ impl Desk {
         // Text next to and below the names of songs.
         let small = if flat { 12.2 } else { 13. };
         let n = list.limit.min(len);
-        // Between two songs there is their transition.
-        let step = h + if mix { mixer::GAP } else { 0. };
+        // Between two songs there is their transition, unless a search left out what is between them.
+        let chips = mix && !self.finding(list.uri);
+        let step = h + if chips { mixer::GAP } else { 0. };
         let area = row(ui, step * n as f32);
         // Only rows in view are laid out, so three thousand cost the same as twenty.
         let first = ((ui.clip.top() - area.top()) / step).floor().max(0.) as usize;
@@ -1032,7 +1036,7 @@ impl Desk {
                 mixer::key_chip(ui, mid(tempo_x + 76., 60.), &tempo)
             }
             // The player passes over what it cannot play.
-            let later = (i + 1..n).filter(|_| mix && t.is_playable()).filter_map(|n| ts.get(list.order.map_or(n, |o| o[n])));
+            let later = (i + 1..n).filter(|_| chips && t.is_playable()).filter_map(|n| ts.get(list.order.map_or(n, |o| o[n])));
             if let Some(next) = later.into_iter().find(|t| t.is_playable() && !self.track_blocked(t)) {
                 self.transition_chip(ui, id.with("transition"), sub(area, if flat { 46. } else { 42. }, step * i as f32 + h, w - 46., mixer::GAP), list.uri, [t, next])
             }
@@ -1085,13 +1089,16 @@ impl Desk {
                         self.extra.remember(&q);
                         self.remember_history(recent_item_from_track(t));
                     }
+                    // After a song that was searched for, the list goes on from there.
+                    let whole = self.whole_order(&list);
                     let ordered: Vec<Track>;
-                    let play_ts: &[Track] = if let Some(o) = list.order {
+                    let play_ts: &[Track] = if let Some(o) = whole.as_deref().or(list.order) {
                         ordered = o.iter().filter_map(|&j| ts.get(j).cloned()).collect();
                         &ordered
                     } else {
                         ts
                     };
+                    let i = whole.and_then(|o| o.iter().position(|&j| j == src)).unwrap_or(i);
                     self.play_index(list.name, list.uri, play_ts, i, ui.ctx.time)
                 }
             }
