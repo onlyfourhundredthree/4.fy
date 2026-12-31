@@ -1,6 +1,7 @@
 //! Playback reporting so Spotify sees listening history, stats and presence.
 use super::*;
 use ring::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
+use rustify_core::access_point::send;
 use rustify_core::user_data::data_dir;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -241,24 +242,21 @@ impl Sender {
             .bearer_auth(&token)
             .header("Content-Type", "application/x-protobuf")
             .header("Accept", "application/x-protobuf")
-            .body(body)
-            .send();
+            .body(body);
         let social = self
             .http
             .put(presence_url)
             .bearer_auth(&token)
             .header("Content-Type", "application/x-protobuf")
-            .body(presence)
-            .send();
+            .body(presence);
         let revision = self
             .http
             .post(RESUME)
             .bearer_auth(&token)
             .header("Content-Type", "application/x-protobuf")
             .header("Accept", "application/x-protobuf")
-            .body(resume)
-            .send();
-        let (history, social, revision) = tokio::join!(history, social, revision);
+            .body(resume);
+        let (history, social, revision) = tokio::join!(send(history), send(social), send(revision));
         report_http("History HTTP", &history);
         report_http("Presence HTTP", &social);
         report_http("Resume HTTP", &revision);

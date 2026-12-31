@@ -1,6 +1,7 @@
 //! Core transport/client layer for the Rust Spotify engine.
 //! Phase 0: token loading, spclient REST, pathfinder persisted GraphQL.
 
+pub mod access_point;
 pub mod actions;
 pub mod auth;
 pub mod blend;

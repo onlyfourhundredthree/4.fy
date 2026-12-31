@@ -1,3 +1,4 @@
+use crate::access_point;
 use crate::auth::AuthSession;
 use crate::error::SpotifyError;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, RANGE, USER_AGENT};
@@ -80,12 +81,12 @@ impl ApiClient {
         F: Fn(&str) -> reqwest::RequestBuilder,
     {
         let token = self.bearer().await?;
-        let resp = build(&token).send().await?;
+        let resp = access_point::send(build(&token)).await?;
         if resp.status().as_u16() == 401 {
             if let Some(session) = &self.session {
                 if let Ok(new_token) = session.refresh_after_unauthorized(&token).await {
                     if new_token != token {
-                        return Ok(build(&new_token).send().await?);
+                        return Ok(access_point::send(build(&new_token)).await?);
                     }
                 }
             }
@@ -291,7 +292,7 @@ impl ApiClient {
 }
 
 fn build_http() -> reqwest::Client {
-    crate::proxy::client_builder()
+    access_point::client_builder(std::time::Duration::from_secs(8))
         .user_agent(SPOTIFY_UA)
         .build()
         .expect("build reqwest client")

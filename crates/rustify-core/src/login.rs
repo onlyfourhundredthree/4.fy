@@ -487,7 +487,7 @@ mod tests {
 /// The fallback keeps library loading working with desktop/device tokens even
 /// when `api.spotify.com` rate-limits this client.
 pub async fn fetch_current_username(access_token: &str) -> Option<String> {
-    let client = crate::proxy::client_builder()
+    let client = crate::access_point::client_builder(std::time::Duration::from_secs(8))
         .user_agent(SPOTIFY_USER_AGENT)
         .build()
         .ok()?;
@@ -507,14 +507,12 @@ pub async fn fetch_current_username(access_token: &str) -> Option<String> {
             }
         }
     }
-    let resp = client
+    let request = client
         .get("https://spclient.wg.spotify.com/playlist/v2/playlist/37i9dQZF1F5p3rmiWPIYgZ?format=json")
         .bearer_auth(access_token)
         .header("Accept", "application/json")
-        .header("App-Platform", "Win32")
-        .send()
-        .await
-        .ok()?;
+        .header("App-Platform", "Win32");
+    let resp = crate::access_point::send(request).await.ok()?;
     if !resp.status().is_success() {
         return None;
     }

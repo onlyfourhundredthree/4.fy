@@ -9,6 +9,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{SinkExt, StreamExt};
 include!(concat!(env!("OUT_DIR"), "/connect/mod.rs"));
 use protobuf::{Message, MessageField};
+use rustify_core::access_point;
 use serde_json::{json, Value};
 use std::future::Future;
 use std::io::Read;
@@ -611,7 +612,8 @@ impl Link {
             .ok_or("Missing connection ID")?;
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert("app-platform", HeaderValue::from_static("Win32"));
-        let http = rustify_core::proxy::client_builder()
+        // The connection gets a part of the time, so that another server still has a chance.
+        let http = access_point::client_builder(Duration::from_secs(4))
             .timeout(Duration::from_secs(8))
             .pool_idle_timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
@@ -663,7 +665,7 @@ impl Client {
             "DELETE" => "Delete HTTP",
             _ => "Cluster HTTP",
         };
-        let resp = self
+        let request = self
             .http
             .request(method, format!("{BASE}/{path}"))
             .bearer_auth(&token)
@@ -671,8 +673,8 @@ impl Client {
             .header("Content-Type", "application/x-protobuf")
             .header("Accept", "application/x-protobuf")
             .header(reqwest::header::CONTENT_LENGTH, body.len())
-            .body(body)
-            .send()
+            .body(body);
+        let resp = access_point::send(request)
             .await
             .map_err(|e| {
                 if e.is_timeout() {
@@ -726,15 +728,15 @@ impl Client {
         body: &Value,
     ) -> Result<Vec<u8>> {
         let token = token(&self.session).await?;
-        let resp = self
+        let request = self
             .http
             .request(method, format!("{BASE}/{path}"))
             .bearer_auth(&token)
             .header("X-Spotify-Connection-Id", &self.connection)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
-            .json(body)
-            .send()
+            .json(body);
+        let resp = access_point::send(request)
             .await
             .map_err(|e| {
                 if e.is_timeout() {
