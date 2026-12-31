@@ -805,8 +805,10 @@ impl Desk {
     pub fn more_button(&mut self, ui: &mut Ui, a: Rect, volume: bool) {
         self.v.more = a;
         self.v.more_has_volume = volume;
-        let on = ui.ctx.popup_open(Self::more_id());
+        // It stays lit while songs are slowed or sped up, as nothing else says why they sound so.
+        let on = ui.ctx.popup_open(Self::more_id()) || !self.extra.pace.usual();
         if icon(ui, "more", a, Icon::Ellipsis, tr("More controls"), on) {
+            self.v.more_pace = false;
             ui.ctx.toggle_popup(Self::more_id())
         }
     }
@@ -817,6 +819,9 @@ impl Desk {
         let volume = self.v.more_has_volume;
         let [mini, full] = [shortcuts::Action::MiniPlayer, shortcuts::Action::FullScreen].map(|a| self.extra.shortcuts.label(a));
         rust_glass::widgets::popup::popup(ctx, id, self.v.more, 232., |ui| {
+            if self.v.more_pace {
+                return self.pace_page(ui);
+            }
             if !volume {
                 let a = row(ui, 40.);
                 self.volume(ui, sub(a, 6., 3., a.width() - 16., 34.))
@@ -839,6 +844,7 @@ impl Desk {
             if audio.now_playing.as_ref().is_some_and(|t| t.narration.is_none()) && ui.add(MenuItem::new(tr("Song options")).icon(Icon::Music)).clicked() {
                 (close, song) = (true, true)
             }
+            self.pace_line(ui);
             if width < SMALL_BAR {
                 for (i, label, pane) in [(Icon::Lyrics, "Lyrics", Pane::Lyrics), (Icon::MusicQueue, "Queue", Pane::Queue)] {
                     if ui.add(MenuItem::new(tr(label)).icon(i).checked(self.v.pane == pane)).clicked() {

@@ -283,7 +283,7 @@ impl Publisher {
         let elapsed = self.sent.elapsed().as_millis() as u64;
         let expected = old
             .position_ms
-            .saturating_add(if old.is_playing() { elapsed } else { 0 });
+            .saturating_add(if old.is_playing() { old.gets_on(elapsed) } else { 0 });
         let changed_track = old.now_playing.as_ref().map(|t| &t.uri)
             != s.now_playing.as_ref().map(|t| &t.uri)
             || old.finished_serial != s.finished_serial
@@ -296,6 +296,7 @@ impl Publisher {
             || old.paused != s.paused
             || old.playing != s.playing
             || old.audio_loading != s.audio_loading
+            || old.speed != s.speed
             || s.position_ms.abs_diff(expected) > 800
             || (s.is_playing() && elapsed > 30000);
         if !self.dirty
@@ -358,7 +359,7 @@ impl Publisher {
                 track.metadata.insert("media.type".into(), "audio".into());
                 track
                     .metadata
-                    .insert("playback_speed".into(), "1.000000".into());
+                    .insert("playback_speed".into(), format!("{:.6}", s.speed));
                 if t.narration.is_some() {
                     track
                         .metadata
@@ -389,7 +390,7 @@ impl Publisher {
             p.position_as_of_timestamp = s.position_ms as i64;
             p.position = p.position_as_of_timestamp;
             p.duration = s.duration_ms as i64;
-            p.playback_speed = 1.;
+            p.playback_speed = f64::from(s.speed);
             p.is_playing = true;
             p.is_paused = s.paused;
             p.is_buffering = s.audio_loading;

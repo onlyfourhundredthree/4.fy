@@ -2,6 +2,7 @@ use crate::eq::{EqRuntime, EqShared, EQ_BANDS};
 use crate::mix::{Blend, Blender, Phrase, Tempo};
 #[cfg(target_os = "linux")]
 use crate::pulse;
+use crate::sound::{Hall, Sound};
 use crate::StreamDecoder;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 #[cfg(target_os = "linux")]
@@ -206,6 +207,9 @@ struct StreamQueue {
     eof: bool,
     error: Option<String>,
     generation: u64,
+    /// How many frames of the output a second of the song takes. Its rate, unless the song is
+    /// slowed or sped up. Every place in a song is counted in these.
+    clock: u32,
     tempo: Tempo,
     /// Frames since `tempo` began.
     played: u64,
@@ -258,6 +262,7 @@ impl Song {
                 eof: false,
                 error: None,
                 generation: 0,
+                clock: rate.max(1),
                 tempo: Tempo::normal(0),
                 played: 0,
                 retiming: false,
@@ -288,7 +293,7 @@ impl Song {
     }
 }
 
-/// The song that is mixed in next. Counted in frames of the output.
+/// The song that is mixed in next. Counted in frames of the clock.
 struct Next {
     song: Arc<Song>,
     blend: Blend,
@@ -305,6 +310,8 @@ struct Next {
 /// What the callback plays.
 struct Mix {
     channels: usize,
+    /// That of every song in it, see [`StreamQueue::clock`].
+    clock: u32,
     song: Arc<Song>,
     next: Option<Next>,
     /// Counts the times a blend handed over to the incoming song.
@@ -317,7 +324,8 @@ struct Mix {
 }
 impl Mix {
     fn new(song: Arc<Song>, channels: usize) -> Self {
-        Self { channels, song, next: None, handovers: 0, cuts: 0, edits: 0, reset_filters: false }
+        let clock = song.queue.lock().map_or(1, |q| q.clock);
+        Self { channels, clock, song, next: None, handovers: 0, cuts: 0, edits: 0, reset_filters: false }
     }
     fn is_mixing(&self) -> bool {
         self.next.as_ref().is_some_and(|next| next.at > 0)
@@ -332,6 +340,18 @@ impl Mix {
     }
     fn position(&self) -> u64 {
         self.shown().queue.lock().map_or(0, |q| q.tempo.position(q.played) as u64)
+    }
+    /// A place in microseconds, which mean the same at every speed.
+    fn micros(&self, frames: u64) -> u64 {
+        frames * 1_000_000 / u64::from(self.clock)
+    }
+    fn frames(&self, ms: u64) -> u64 {
+        ms * u64::from(self.clock) / 1000
+    }
+    /// The echo of a transition is told in time of the songs, and is made in time of the output.
+    fn in_beat(&self, blend: Blend, rate: u32) -> Blend {
+        let ms = u64::from(blend.echo_ms) * u64::from(self.clock) / u64::from(rate.max(1));
+        Blend { echo_ms: ms as u32, ..blend }
     }
     fn is_over(&self) -> bool {
         !self.is_mixing() && self.song.queue.lock().is_ok_and(|q| q.eof && q.samples.is_empty())
@@ -426,6 +446,7 @@ impl Mix {
 
 struct StreamShared {
     mix: Mutex<Mix>,
+    /// Microseconds of the song.
     position_out: AtomicU64,
     handovers: AtomicU64,
     mixing: AtomicBool,
@@ -433,6 +454,8 @@ struct StreamShared {
     finished: AtomicBool,
     volume: AtomicU32,
     gain: AtomicU32,
+    /// How much of the room is wanted.
+    hall: AtomicU32,
     eq: Arc<EqShared>,
 }
 
@@ -465,13 +488,13 @@ fn run_stream_producer(
     let src_rate = reader.rate as u64;
     let src_ch = reader.channels;
     let dst_ch = out_channels as usize;
-    let dst_rate = out_rate as u64;
     // Two seconds absorb CPU/disk stalls; refill in short slices so the queue
     // lock is never held across a large copy.
     let limit = (out_rate as usize * 2).max(1) * dst_ch;
     let max_chunk = (out_rate as usize / 10).max(1) * dst_ch;
+    let mut clock = song.queue.lock().unwrap().clock;
     // Fractions of a source frame are counted this finely, so the speed can change a little at a time.
-    let one = dst_rate << 16;
+    let mut one = u64::from(clock) << 16;
     let mut generation = 0;
     let mut tempo = Tempo::normal(0);
     let mut made = 0;
@@ -491,24 +514,25 @@ fn run_stream_producer(
             break;
         }
         let current = q.generation;
-        let wanted = q.tempo;
+        let wanted = (q.tempo, q.clock);
         let retiming = q.retiming;
         let rebuild = q.rebuild;
         let space = if retiming { max_chunk } else { (limit - q.samples.len()).min(max_chunk) };
         drop(q);
         if current != generation {
             generation = current;
-            tempo = wanted;
+            (tempo, clock) = wanted;
+            one = u64::from(clock) << 16;
             made = 0;
             buf.clear();
             phase = 0;
             if retiming {
                 staged.get_or_insert_with(|| SampleRing::with_capacity(limit)).clear();
             }
-            phrase = rebuild.map(|(_, period)| Phrase::new(out_rate, dst_ch, period));
+            phrase = rebuild.map(|(_, period)| Phrase::new(clock, dst_ch, period));
             rebuilding = phrase.is_some();
             let from = rebuild.map_or(tempo.from, |(leave, _)| leave);
-            packet = reader.seek(from.saturating_mul(src_rate) / dst_rate);
+            packet = reader.seek(from.saturating_mul(src_rate) / u64::from(clock));
         }
         // Carry the last source frame and fractional phase across packet boundaries.
         // Decode and resample outside the callback's queue lock.
@@ -550,7 +574,7 @@ fn run_stream_producer(
             made = 0;
             buf.clear();
             phase = 0;
-            packet = reader.seek(tempo.from.saturating_mul(src_rate) / dst_rate);
+            packet = reader.seek(tempo.from.saturating_mul(src_rate) / u64::from(clock));
             continue;
         }
         let mut q = song.queue.lock().unwrap();
@@ -1077,7 +1101,20 @@ impl Player {
         initial_volume: f32,
         title: &str,
     ) -> Result<Self, String> {
-        Self::open_decoder(reader, duration_ms, id, eq, initial_volume, title, true)
+        Self::play_as(reader, duration_ms, id, eq, initial_volume, title, Sound::default())
+    }
+
+    /// The same, slowed or sped up from its first frame on.
+    pub fn play_as(
+        reader: StreamDecoder,
+        duration_ms: u64,
+        id: Option<&str>,
+        eq: Arc<EqShared>,
+        initial_volume: f32,
+        title: &str,
+        sound: Sound,
+    ) -> Result<Self, String> {
+        Self::open_decoder(reader, duration_ms, id, eq, initial_volume, title, sound, true)
     }
 
     /// Cue the outgoing track without leaking its first frames before the preview seek.
@@ -1088,9 +1125,10 @@ impl Player {
         eq: Arc<EqShared>,
         initial_volume: f32,
     ) -> Result<Self, String> {
-        Self::open_decoder(reader, duration_ms, id, eq, initial_volume, "Fourify Mix", false)
+        Self::open_decoder(reader, duration_ms, id, eq, initial_volume, "Fourify Mix", Sound::default(), false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_decoder(
         reader: StreamDecoder,
         duration_ms: u64,
@@ -1098,6 +1136,7 @@ impl Player {
         eq: Arc<EqShared>,
         initial_volume: f32,
         title: &str,
+        sound: Sound,
         playing: bool,
     ) -> Result<Self, String> {
         let duration_ms = if duration_ms == 0 {
@@ -1109,6 +1148,9 @@ impl Player {
         let (out_rate, out_channels) = output.format(reader.rate);
         let out_ch = out_channels.max(1) as usize;
         let song = Arc::new(Song::new(out_rate, out_ch, duration_ms));
+        if let Ok(mut q) = song.queue.lock() {
+            q.clock = sound.clock(out_rate);
+        }
         let shared = Arc::new(StreamShared {
             mix: Mutex::new(Mix::new(song.clone(), out_ch)),
             position_out: AtomicU64::new(0),
@@ -1118,6 +1160,7 @@ impl Player {
             finished: AtomicBool::new(false),
             volume: AtomicU32::new(initial_volume.clamp(0., 1.5).to_bits()),
             gain: AtomicU32::new(0.0f32.to_bits()),
+            hall: AtomicU32::new(sound.clean().hall.to_bits()),
             eq,
         });
         let sh = shared.clone();
@@ -1127,6 +1170,7 @@ impl Player {
         let mut level = initial_volume.clamp(0., 1.5);
         let mut splice = Splice::new(out_ch, out_rate);
         let mut blender = Blender::new(out_rate, out_ch);
+        let mut hall = Hall::new(out_rate);
         let mut cuts = 0;
         let mut edits = 0;
         let lost = Arc::new(AtomicBool::new(false));
@@ -1159,13 +1203,14 @@ impl Player {
             let count = mix.fill(&mut output[..wanted * out_ch], &mut blender);
             let mut join = std::mem::replace(&mut edits, mix.edits) != mix.edits;
             // A handover publishes the incoming position and overlap together.
-            sh.position_out.store(mix.position(), Ordering::Release);
+            sh.position_out.store(mix.micros(mix.position()), Ordering::Release);
             sh.mixing.store(mix.is_mixing(), Ordering::Release);
             sh.handovers.store(mix.handovers, Ordering::Release);
             if playing_now && mix.is_over() {
                 sh.finished.store(true, Ordering::Relaxed);
             }
             drop(mix);
+            let room = f32::from_bits(sh.hall.load(Ordering::Relaxed));
             for frame in output[..count].chunks_exact_mut(out_ch) {
                 fade = if playing_now {
                     (fade + fade_step).min(target)
@@ -1173,6 +1218,7 @@ impl Player {
                     (fade - fade_step).max(target)
                 };
                 level += (volume - level).clamp(-fade_step, fade_step);
+                hall.frame(frame, room);
                 fx.frame(frame, level * fade);
                 if std::mem::take(&mut join) {
                     splice.join(frame);
@@ -1209,20 +1255,21 @@ impl Player {
         }
         let duration_ms = if duration_ms == 0 { reader.duration_ms } else { duration_ms };
         let Ok(mix) = s.shared.mix.lock() else { return false };
-        let (song_ms, channels) = (mix.song.duration_ms, mix.channels);
+        let (song_ms, channels, clock) = (mix.song.duration_ms, mix.channels, mix.clock);
+        let Some(blend) = blend.fit(song_ms, duration_ms).map(|b| mix.in_beat(b, s.out_rate)) else { return false };
         drop(mix);
-        let Some(blend) = blend.fit(song_ms, duration_ms) else { return false };
-        let frames = |ms: u64| ms * s.out_rate as u64 / 1000;
+        let frames = |ms: u64| ms * u64::from(clock) / 1000;
         let length = frames(blend.length_ms);
         let song = Arc::new(Song::new(s.out_rate, channels, duration_ms));
         if let Ok(mut q) = song.queue.lock() {
-            q.tempo = Tempo::matched(frames(blend.enter_ms), blend.speed, length, s.out_rate);
+            q.clock = clock;
+            q.tempo = Tempo::matched(frames(blend.enter_ms), blend.speed, length, clock);
             q.generation = 1;
         }
         // The longest menu choice is sixteen beats. Longer phrases at very
         // slow tempos can be requested later without reserving 35s for every pair.
-        let reserve = (u64::from(s.out_rate) * 16).max(frames(u64::from(blend.loop_ms)) + 1);
-        let phrase = Phrase::new(s.out_rate, channels, length.min(reserve));
+        let reserve = (u64::from(clock) * 16).max(frames(u64::from(blend.loop_ms)) + 1);
+        let phrase = Phrase::new(clock, channels, length.min(reserve));
         let next = Next { song: song.clone(), blend, leave: frames(blend.leave_ms), length, at: 0, wait_for_input: false, bypassed: false };
         let Ok(mut mix) = s.shared.mix.lock() else { return false };
         if mix.is_mixing() {
@@ -1256,10 +1303,11 @@ impl Player {
     pub fn update_blend(&self, blend: Blend, audition: bool) -> bool {
         let PlayerInner::Stream(s) = &self.inner else { return false };
         let Ok(mut mix) = s.shared.mix.lock() else { return false };
+        let Some(next_ms) = mix.next.as_ref().map(|next| next.song.duration_ms) else { return false };
+        let Some(blend) = blend.fit(mix.song.duration_ms, next_ms).map(|b| mix.in_beat(b, s.out_rate)) else { return false };
+        let rate = mix.clock;
         let Mix { song, next, edits, reset_filters, channels, .. } = &mut *mix;
         let Some(next) = next else { return false };
-        let Some(blend) = blend.fit(song.duration_ms, next.song.duration_ms) else { return false };
-        let rate = s.out_rate;
         let frames = |ms: u64| ms * u64::from(rate) / 1000;
         let length = frames(blend.length_ms);
         let leave = frames(blend.leave_ms);
@@ -1303,7 +1351,7 @@ impl Player {
             if live {
                 // Publish the new offset together with its new origin, even
                 // when several edits arrive between two callback buffers.
-                s.shared.position_out.store(enter, Ordering::Release);
+                s.shared.position_out.store(enter * 1_000_000 / u64::from(rate), Ordering::Release);
             }
             next.song.wake.notify_one();
         }
@@ -1359,6 +1407,39 @@ impl Player {
         mix.next.is_none()
     }
 
+    /// Goes on at another speed or in another room, from where the song is and without a gap. A
+    /// song that is being mixed in goes on by itself. One that waits for that is let go, as it was
+    /// made ready for the old speed: `true` tells so.
+    pub fn set_sound(&self, sound: Sound) -> bool {
+        let PlayerInner::Stream(s) = &self.inner else { return false };
+        s.shared.hall.store(sound.clean().hall.to_bits(), Ordering::Relaxed);
+        let clock = sound.clock(s.out_rate);
+        let Ok(mut mix) = s.shared.mix.lock() else { return false };
+        let old = std::mem::replace(&mut mix.clock, clock);
+        if old == clock {
+            return false;
+        }
+        let mut waited = false;
+        if let Some(next) = mix.next.take() {
+            if next.at > 0 {
+                std::mem::replace(&mut mix.song, next.song).stop();
+                mix.edits += 1;
+                s.shared.mixing.store(false, Ordering::Release);
+            } else {
+                next.song.stop();
+                waited = true;
+            }
+        }
+        if let Ok(mut q) = mix.song.queue.lock() {
+            q.phrase = None;
+            let at = q.tempo.position(q.played) * f64::from(clock) / f64::from(old);
+            q.clock = clock;
+            q.cue(Tempo::normal(at.round() as u64), true);
+            mix.song.wake.notify_one();
+        }
+        waited
+    }
+
     /// The output is within the overlap, including a temporarily bypassed one.
     pub fn is_mixing(&self) -> bool {
         matches!(&self.inner, PlayerInner::Stream(s) if s.shared.mixing.load(Ordering::Acquire))
@@ -1410,15 +1491,21 @@ impl Player {
     }
 
     pub fn position_ms(&self) -> u64 {
-        let (stream, frames, rate) = match &self.inner {
-            PlayerInner::Full(f) => (&f.stream, &*f.position, f.out_rate),
-            PlayerInner::Stream(s) => (&s.stream, &s.shared.position_out, s.out_rate),
+        let (stream, ms) = match &self.inner {
+            PlayerInner::Full(f) => (&f.stream, f.position.load(Ordering::Acquire) * 1000 / f.out_rate.max(1) as u64),
+            PlayerInner::Stream(s) => (&s.stream, s.shared.position_out.load(Ordering::Acquire) / 1000),
         };
-        let ms = frames.load(Ordering::Acquire) * 1000 / rate.max(1) as u64;
         match stream {
             // What the server still holds was not heard yet, and lyrics would run ahead of it.
             #[cfg(target_os = "linux")]
-            Stream::Server(_) => ms.saturating_sub(pulse::BUFFER.as_millis() as u64),
+            Stream::Server(_) => {
+                let held = pulse::BUFFER.as_millis() as u64;
+                let held = match &self.inner {
+                    PlayerInner::Full(_) => held,
+                    PlayerInner::Stream(s) => s.shared.mix.lock().map_or(held, |mix| held * u64::from(s.out_rate) / u64::from(mix.clock)),
+                };
+                ms.saturating_sub(held)
+            }
             _ => ms,
         }
     }
@@ -1522,15 +1609,13 @@ impl Player {
             }
             PlayerInner::Stream(s) => {
                 let mut mix = s.shared.mix.lock().map_err(|_| "audio queue unavailable")?;
-                let target = ms * s.out_rate as u64 / 1000;
-                let total = match mix.shown().duration_ms {
-                    0 => target,
-                    ms => ms * s.out_rate as u64 / 1000,
-                };
-                let target = target.min(total);
+                let target = mix.frames(match mix.shown().duration_ms {
+                    0 => ms,
+                    total => ms.min(total),
+                });
                 mix.seek(target)?;
                 s.shared.mixing.store(false, Ordering::Release);
-                s.shared.position_out.store(target, Ordering::Release);
+                s.shared.position_out.store(mix.micros(target), Ordering::Release);
                 s.shared.finished.store(false, Ordering::Relaxed);
                 Ok(())
             }
@@ -2008,6 +2093,131 @@ mod blends {
         mix.next = Some(next(Arc::new(Song::new(RATE, 1, 4000)), blend(VolumeBlend::Smooth)));
         play(&mut mix, &mut blender, 30_000);
         assert!(!mix.is_mixing() && mix.handovers == 0 && mix.position() == 70_000);
+    }
+}
+
+#[cfg(test)]
+mod speeds {
+    use super::clicks::{after, heard, wav};
+    use super::*;
+    use crate::{EqBlend, FilterBlend, VolumeBlend};
+
+    const RATE: u32 = 44_100;
+    const SLOW: Sound = Sound { speed: 0.8, hall: 0. };
+    const FAST: Sound = Sound { speed: 1.25, hall: 0. };
+
+    fn tone(hz: f32, secs: u32) -> impl Iterator<Item = f32> {
+        (0..RATE * secs).map(move |n| (n as f32 * std::f32::consts::TAU * hz / RATE as f32).sin() * 0.45)
+    }
+    fn play(title: &str, sound: Sound) -> Player {
+        Player::play_as(wav(RATE, 1, tone(400., 8)), 0, None, Default::default(), 1., title, sound).unwrap()
+    }
+    /// How high a tone is, from how often it goes up through zero.
+    fn pitch(x: &[f32]) -> f32 {
+        let ups: Vec<usize> = (1..x.len()).filter(|&n| x[n - 1] < 0. && x[n] >= 0.).collect();
+        (ups.len() - 1) as f32 * RATE as f32 / (ups[ups.len() - 1] - ups[0]) as f32
+    }
+    fn jump(x: &[f32]) -> f32 {
+        x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0., f32::max)
+    }
+
+    #[test]
+    fn a_slowed_song_is_lower_and_its_time_goes_by_slower() {
+        let title = "slowed from the start";
+        let player = play(title, SLOW);
+        let mut at = [0; 2];
+        after(title, 500, || at[0] = player.position_ms());
+        after(title, 1000, || at[1] = player.position_ms());
+        assert!((at[1] - at[0]).abs_diff(800) <= 9, "a second of it is {} ms of the song", at[1] - at[0]);
+        assert!((pitch(&heard(title)[RATE as usize / 2..]) - 320.).abs() < 2.);
+        // A place in the song stays the same place.
+        after(title, 50, || {
+            player.seek_ms(3_000).unwrap();
+            assert_eq!(player.position_ms(), 3_000);
+        });
+        assert_eq!(player.total_ms(), 8_000);
+    }
+
+    #[test]
+    fn the_speed_changes_in_the_middle_without_a_gap_a_click_or_a_leap() {
+        let title = "speeds";
+        let player = play(title, Sound::default());
+        for (sound, hz) in [(SLOW, 320.), (FAST, 500.), (Sound::default(), 400.)] {
+            let mut at = [0; 2];
+            let frame = after(title, 400, || {
+                at[0] = player.position_ms();
+                // A slider that is dragged sends more than one.
+                for part in [0.3, 0.6, 1.] {
+                    assert!(!player.set_sound(Sound { speed: 1. + (sound.speed - 1.) * part, hall: 0. }));
+                }
+            });
+            after(title, 400, || at[1] = player.position_ms());
+            let expected = (400. * sound.speed) as u64;
+            assert!((at[1] - at[0]).abs_diff(expected) <= 25, "{sound:?}: {} ms, not {expected}", at[1] - at[0]);
+            let tape = heard(title);
+            let new = pitch(&tape[frame + 8_000..frame + 17_000]);
+            assert!((new - hz).abs() < 4., "{sound:?} sounds like {new} Hz");
+            assert!(tape[frame..].chunks(441).all(|x| x.iter().any(|x| x.abs() > 0.3)), "{sound:?}: no gap");
+            assert!(jump(&tape[frame - 1000..]) < 0.05, "{sound:?}: a jump of {}", jump(&tape[frame - 1000..]));
+        }
+        // Paused, it waits where it is.
+        after(title, 50, || player.pause());
+        after(title, 250, || {});
+        let at = player.position_ms();
+        after(title, 60, || assert!(!player.set_sound(SLOW)));
+        after(title, 60, || {});
+        assert_eq!(player.position_ms(), at);
+        player.resume();
+        after(title, 400, || {});
+        assert!(player.position_ms().abs_diff(at + 320) <= 60, "{} after {at}", player.position_ms());
+    }
+
+    #[test]
+    fn a_slowed_mix_meets_where_it_was_meant_to_and_a_new_speed_ends_it() {
+        let blend = Blend { leave_ms: 1000, enter_ms: 500, length_ms: 600, speed: 1., volume: VolumeBlend::Smooth, eq: EqBlend::None, filter: FilterBlend::None, ..Default::default() };
+        let title = "slowed mix";
+        let player = play(title, SLOW);
+        assert!(player.blend_into(wav(RATE, 1, tone(800., 8)), 0, blend));
+        // It was made ready for another speed.
+        assert!(player.set_sound(FAST));
+        assert!(!player.set_sound(SLOW), "nothing waits any more");
+        assert!(player.blend_into(wav(RATE, 1, tone(800., 8)), 0, blend));
+        let start = Instant::now();
+        while !player.take_handover() {
+            assert!(player.position_ms() <= 1010, "at {} without the next song", player.position_ms());
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(player.position_ms().abs_diff(515) <= 20, "it begins at {}", player.position_ms());
+        assert!(player.is_mixing());
+        let mut at = 0;
+        let frame = after(title, 200, || {
+            assert!(player.is_mixing());
+            at = player.position_ms();
+            assert!(!player.set_sound(Sound::default()));
+            assert!(!player.is_mixing() && !player.take_handover());
+        });
+        after(title, 400, || {});
+        let tape = heard(title);
+        assert!((pitch(&tape[frame + 8_000..]) - 800.).abs() < 4., "only the second song");
+        assert!(player.position_ms().abs_diff(at + 400) <= 25);
+        assert!(jump(&tape) < 0.09, "a jump of {}", jump(&tape));
+    }
+
+    #[test]
+    fn a_room_is_heard_without_the_equalizer() {
+        let title = "room";
+        let clicks = (0..RATE * 4).map(|n| if n % RATE == RATE / 2 { 0.9 } else { 0. });
+        let player = Player::play_as(wav(RATE, 1, clicks), 0, None, Default::default(), 1., title, Sound { speed: 1., hall: 0.6 }).unwrap();
+        after(title, 1300, || assert!(!player.set_sound(Sound::default())));
+        after(title, 1200, || {});
+        let tape = heard(title);
+        let after_click = |n: usize| {
+            let at = RATE as usize * n + tape[RATE as usize * n..].iter().position(|x| *x > 0.4).unwrap();
+            tape[at + 4_000..at + 9_000].iter().fold(0f32, |m, x| m.max(x.abs()))
+        };
+        assert!(after_click(0) > 1e-3, "{}", after_click(0));
+        assert!(after_click(1) == 0., "{}", after_click(1));
     }
 }
 

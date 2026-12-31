@@ -9,6 +9,7 @@ pub mod ogg;
 pub mod playback;
 #[cfg(target_os = "linux")]
 mod pulse;
+mod sound;
 mod spectrum;
 pub mod text;
 pub use spectrum::Spectrum;
@@ -20,6 +21,7 @@ pub use local::{decode_file, decode_file_bytes, probe_info, AudioInfo, StreamDec
 pub use mix::{Blend, Curve, CurvePoint, EqBlend, FilterBlend, VolumeBlend};
 pub use ogg::{decode_ogg_vorbis, vorbis_info, DecodedAudio};
 pub use playback::Player;
+pub use sound::{Sound, SPEEDS};
 
 /// Detects Ogg/FLAC by magic and decodes into interleaved f32 PCM.
 pub fn decode_audio(data: &[u8]) -> Result<DecodedAudio, String> {

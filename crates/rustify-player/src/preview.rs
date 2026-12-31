@@ -27,6 +27,7 @@ impl Engine {
             PlayerCommand::Prefetch(_)
             | PlayerCommand::SetMix { .. }
             | PlayerCommand::SetEqualizer { .. }
+            | PlayerCommand::SetSound(_)
             | PlayerCommand::EditMix { .. }
             | PlayerCommand::PreviewMix { .. }
             | PlayerCommand::StopMixPreview

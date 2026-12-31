@@ -52,6 +52,11 @@
   - Şarkı tahmini, karşılaştırma ve "Tümünü göster" sayfaları uygulamayla birlikte biter; onların yerine bir önceki sayfa açılır. Açılan sayfadan Geri, ana sayfaya götürür. Oturum kapatılınca son sayfa unutulur.
   - Android'de yalnızca sayfa geri gelir. Panel orada bütün ekranı kapladığı için kapalı başlar.
   - Daha yeni bir sürümün yazdığı, bu sürümün tanımadığı bir görünüm ya da panel adı artık bütün ayarları sıfırlamaz (`or_usual`).
+- **Hız ve reverb (`pace.rs`, `rustify-audio/src/sound.rs`):** Çalan şarkı yavaşlatılır (slowed) ya da hızlandırılır (sped up), istenirse reverb eklenir. Oynatıcının üç nokta menüsünde "Hız ve reverb" satırındadır: dört hazır seçenek (Normal, Slowed, Slowed + reverb, Sped up), altında 0,5 ile 1,5 arasında hız ve reverb kaydırıcıları.
+  - Hızla birlikte sesin perdesi de değişir, slowed ve sped up kayıtlarındaki gibi. Ayar şarkı değişince de sürer ve hatırlanır (`Extras::pace`). Normal değilken üç nokta düğmesi yanar, menüdeki satırda hız yazar.
+  - Podcast'ler ve DJ'in konuşması her zaman kendi hızındadır. Jam'de herkes aynı anı duysun diye hız 1'de tutulur, reverb kalır (`settle_pace`). Başka bir cihazda çalan müziğe etkisi yoktur.
+  - İlerleme çubuğu ve sözler şarkının kendi zamanıyla gider. Discord kartı, medya tuşlarının ekranı ve Connect hızı bilir (`PlayerState::gets_on`, `takes`), böylece süreleri kaymaz.
+  - Testler: `cargo test -p rustify-audio --lib speeds`, `cargo test -p rustify --lib pace`.
 - **Discord:** Varsayılan olarak her zamanki Spotify kartı gösterilir. "Fourify" seçilirse kart "Fourify dinliyor" olur: şarkı, sanatçı, albüm kapağı (üstüne gelince albüm adı) ve ilerleme çubuğu. Bunun için `crates/rustify-core/src/discord.rs` içindeki `DEFAULT_CLIENT_ID`, adı "Fourify" olan Discord uygulamasının kimliği olmalı. GitHub butonu yok.
   - Spotify kartı seçiliyken, Spotify'ın göremediği şarkıları (YouTube Music ve bilgisayardaki dosyalar) Fourify kendi kartıyla gösterir. Connect bu şarkıları Spotify'a bildirmez, bu yüzden Spotify kartı boş kalırdı (`connect::reported`). Spotify şarkısı gelince Fourify'ın kartı kalkar, Spotify'ınki geri gelir.
   - YouTube Music şarkısının kartında YT kapağı, music.youtube.com linki ve "YouTube Music'te çal" butonu olur. Kapaklar yalnızca `i.scdn.co`, `*.googleusercontent.com` ve `i.ytimg.com` adreslerinden alınır (`public_cover`).

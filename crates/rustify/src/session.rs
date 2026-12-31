@@ -1562,16 +1562,14 @@ impl Desk {
             }
             return;
         };
+        // Discord counts by the clock, on which a slowed song takes longer.
+        let gone = a.takes(a.position_ms);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64
-            - a.position_ms as i64;
-        let duration = if a.duration_ms > 0 {
-            a.duration_ms
-        } else {
-            t.duration_ms
-        };
+            - gone as i64;
+        let duration = a.takes(if a.duration_ms > 0 { a.duration_ms } else { t.duration_ms });
         if !presence_stale(self.v.last_presence.as_ref(), &t.uri, stamp, duration) {
             return;
         }
@@ -1581,7 +1579,7 @@ impl Desk {
         let Some(p) = &self.presence else { return };
         self.v.last_presence = Some((t.uri.clone(), stamp, duration));
         let button = if youtube::is_track(&t.uri) { tr("Play on YouTube Music") } else { tr("Play on Spotify") };
-        p.set(discord::DiscordActivity::for_track(t, a.position_ms, duration).with_button(button));
+        p.set(discord::DiscordActivity::for_track(t, gone, duration).with_button(button));
     }
     pub fn sync_tray(&mut self) {
         let a = &self.audio;

@@ -182,6 +182,7 @@ impl Desk {
         }
         self.pump_compare(ctx);
         self.hold_advance();
+        self.settle_pace();
         if let Some(said) = self.v.jam_notice.take() {
             ctx.toast(Some(Icon::Info), tr(said))
         }

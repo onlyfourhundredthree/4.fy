@@ -47,6 +47,7 @@ mod library;
 mod menus;
 mod native;
 mod offline;
+mod pace;
 mod pages;
 mod phone;
 mod playback;

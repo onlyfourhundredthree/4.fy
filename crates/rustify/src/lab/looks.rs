@@ -71,7 +71,7 @@ async fn looks() {
             let name = |s: &str| format!("{tag}-{size}-{s}");
             let screens = [
                 "first", "home", "list", "listdown", "album", "artist", "search", "browse", "library", "stage", "lyrics", "stagelist", "queue", "played", "sidelyrics", "narrowpanel", "devices", "output", "details", "reopened", "themes", "themesdown", "thememenu", "themename", "theme",
-                "settings", "settingsdown", "menu", "under",
+                "settings", "settingsdown", "menu", "under", "more", "pace",
             ];
             if !screens.iter().any(|s| wanted(&name(s))) {
                 continue;
@@ -154,6 +154,8 @@ async fn looks() {
                         app.0.v.expanded = true;
                         app.0.v.stage.mode = ["stage", "lyrics", "stagelist"].iter().position(|n| *n == s).unwrap()
                     }
+                    // On a phone the menu is in the big player.
+                    "more" | "pace" => app.0.v.expanded = size == "phone",
                     "queue" => app.0.v.pane = Pane::Queue,
                     "played" => (app.0.v.pane, app.0.v.queue_tab) = (Pane::Queue, 1),
                     "sidelyrics" => app.0.v.pane = Pane::Lyrics,
@@ -179,6 +181,10 @@ async fn looks() {
                     host.step(&mut app, 1. / 60., &[E::Scroll(vec2(0., -scroll))]);
                 }
                 match s {
+                    "more" | "pace" => {
+                        app.0.v.more_pace = s == "pace";
+                        host.ctx.set_popup(Desk::more_id(), true)
+                    }
                     "menu" => host.step(&mut app, 1. / 60., &[E::SecondaryDown]),
                     // Of a theme that the folder below `LOCALAPPDATA` may have.
                     "thememenu" => app.0.popup(&mut host.ctx, menus::Menu::ThemeFile("my-colors".into())),
@@ -189,7 +195,8 @@ async fn looks() {
                 let away = if s == "under" { E::PointerMoved(vec2(w as f32 / ppp * 0.5 - 90., h as f32 / ppp - 40.)) } else { E::PointerLeft };
                 host.step(&mut app, 1. / 60., &[away]);
                 settle(&mut host, &mut app);
-                save(&host, &name(s))
+                save(&host, &name(s));
+                host.ctx.set_popup(Desk::more_id(), false)
             }
         }
     }

@@ -13,6 +13,7 @@ use loader::{Load, Loaded, Loader};
 use rustify_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder};
 pub use rustify_audio::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
 pub use rustify_audio::{Blend, Curve, CurvePoint, EqBlend, FilterBlend, VolumeBlend};
+pub use rustify_audio::{Sound, SPEEDS};
 pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
 use rustify_core::catalog::{self, Track};
 use rustify_core::youtube::{self, innertube::{self, Radio}};
@@ -138,6 +139,8 @@ pub struct PlayerState {
     /// Progress of a temporary editor audition, independent of the queue and seek bar.
     pub mix_preview: Option<f32>,
     pub position_ms: u64,
+    /// How fast `position_ms` goes by, 1 being the song as it was made.
+    pub speed: f32,
     /// Changes on every track start, even for two occurrences of the same URI.
     pub playback_generation: u64,
     pub ab_repeat: AbRepeat,
@@ -183,6 +186,7 @@ impl Default for PlayerState {
             mixing_from: None,
             mix_preview: None,
             position_ms: 0,
+            speed: 1.,
             playback_generation: 0,
             ab_repeat: AbRepeat::Off,
             ab_repeat_available: false,
@@ -206,6 +210,16 @@ impl Default for PlayerState {
 impl PlayerState {
     pub fn is_playing(&self) -> bool {
         self.playing && !self.paused && self.now_playing.is_some()
+    }
+
+    /// How far the song gets in `ms` on the clock, while it plays.
+    pub fn gets_on(&self, ms: u64) -> u64 {
+        (ms as f64 * f64::from(self.speed)).round() as u64
+    }
+
+    /// How long `ms` of the song take on the clock.
+    pub fn takes(&self, ms: u64) -> u64 {
+        (ms as f64 / f64::from(self.speed)).round() as u64
     }
 
     fn ab_output_available(&self, duration_ms: u64) -> bool {
@@ -244,6 +258,8 @@ pub enum PlayerCommand {
     SeekMs(u64),
     SetAbRepeat { generation: u64, action: AbRepeatAction },
     SetVolume(f32),
+    /// Slowed, sped up or in a room, from now on. Episodes and the voice of the DJ stay as they are.
+    SetSound(Sound),
     SetEqualizer {
         enabled: bool,
         gains: [f32; EQ_BANDS],
@@ -385,6 +401,10 @@ impl Player {
 
     pub fn set_volume(&self, volume: f32) {
         self.send(PlayerCommand::SetVolume(volume));
+    }
+
+    pub fn set_sound(&self, sound: Sound) {
+        self.send(PlayerCommand::SetSound(sound));
     }
 
     pub fn reload_audio(&self) {
@@ -1316,6 +1336,8 @@ enum ComingStage {
 
 struct Engine {
     output: Option<String>,
+    /// What songs are played like.
+    sound: Sound,
     shared: Arc<Mutex<Arc<PlayerState>>>,
     rx: Receiver<PlayerCommand>,
     loader: Loader,
@@ -1365,6 +1387,7 @@ impl Engine {
         };
         Self {
             output: None,
+            sound: Sound::default(),
             shared,
             rx,
             loader,
@@ -1789,6 +1812,25 @@ impl Engine {
         Some(next)
     }
 
+    /// What the current track is played like. Speech at another speed would only be odd.
+    fn sound(&self) -> Sound {
+        match &self.state.now_playing {
+            Some(t) if t.narration.is_none() && !t.uri.starts_with("spotify:episode:") => self.sound,
+            _ => Sound::default(),
+        }
+    }
+
+    fn set_sound(&mut self, sound: Sound) {
+        self.sound = sound.clean();
+        let sound = self.sound();
+        if self.player.as_ref().is_some_and(|player| player.set_sound(sound)) {
+            // It is made ready again for the new speed.
+            self.coming = None;
+        }
+        self.state.speed = sound.speed;
+        self.publish();
+    }
+
     /// Forgets the coming song once the output that was to play it is gone.
     fn end_blend(&mut self) {
         self.coming = None;
@@ -2105,8 +2147,8 @@ impl Engine {
             }
         }
         let sample_rate = audio.sample_rate();
-        let output = AudioOutput::play_decoder(
-            audio, track.duration_ms, self.output.as_deref(), self.eq.clone(), self.state.volume, &stream_title(&track),
+        let output = AudioOutput::play_as(
+            audio, track.duration_ms, self.output.as_deref(), self.eq.clone(), self.state.volume, &stream_title(&track), self.sound(),
         );
         self.start_output(output, track.duration_ms, format, sample_rate);
     }
@@ -2181,6 +2223,7 @@ impl Engine {
         self.state.playing = false;
         self.state.paused = false;
         self.state.position_ms = self.pending_seek.unwrap_or_default().min(track.duration_ms);
+        self.state.speed = self.sound().speed;
         self.state.duration_ms = self.display_duration(&track, track.duration_ms);
         self.state.error = None;
         self.state.format_label.clear();
@@ -2329,7 +2372,7 @@ impl Engine {
         // A snippet has nothing to do with what plays.
         if !matches!(
             &cmd,
-            PlayerCommand::Transfer { .. } | PlayerCommand::Audition { .. } | PlayerCommand::StopAudition
+            PlayerCommand::Transfer { .. } | PlayerCommand::Audition { .. } | PlayerCommand::StopAudition | PlayerCommand::SetSound(_)
         ) {
             self.transfer_sync = None;
         }
@@ -2379,6 +2422,7 @@ impl Engine {
                 self.state.volume = v.clamp(0.0, 1.5);
                 self.publish();
             }
+            PlayerCommand::SetSound(sound) => self.set_sound(sound),
             PlayerCommand::SetEqualizer { enabled, gains } => {
                 self.eq.set(enabled, &gains);
             }
@@ -3949,6 +3993,28 @@ mod blends {
         let load = engine.loader.stalled("spotify:track:a");
         engine.active = Some(load.clone());
         (engine, tx, load)
+    }
+
+    #[test]
+    fn songs_change_their_speed_and_speech_does_not() {
+        let slow = Sound { speed: 0.8, hall: 0.5 };
+        let (mut engine, _tx, _load) = loading();
+        assert_eq!((engine.state.speed, engine.state.gets_on(1000), engine.state.takes(1000)), (1., 1000, 1000));
+        engine.transfer_sync = Some((Instant::now(), 0, "spotify:track:a".into()));
+        engine.apply_meta_command(PlayerCommand::SetSound(slow));
+        assert!(engine.transfer_sync.is_some(), "a song that comes over from another device still finds its place");
+        assert_eq!((engine.state.speed, engine.sound()), (0.8, slow));
+        assert_eq!((engine.state.gets_on(1000), engine.state.takes(1000)), (800, 1250));
+
+        // A podcast stays as it is, and the song after it is slow again.
+        engine.begin_track(Track { uri: "spotify:episode:e".into(), ..track("e") });
+        assert_eq!((engine.state.speed, engine.sound()), (1., Sound::default()));
+        engine.begin_track(track("b"));
+        assert_eq!(engine.state.speed, 0.8);
+
+        // Nonsense out of a file does no harm.
+        engine.apply_meta_command(PlayerCommand::SetSound(Sound { speed: f32::NAN, hall: 9. }));
+        assert_eq!(engine.sound(), Sound { speed: 1., hall: 1. });
     }
 
     #[test]

@@ -195,7 +195,7 @@ mod linux {
         }
         #[zbus(property)]
         fn rate(&self) -> f64 {
-            1.0
+            f64::from(self.player.snapshot().speed)
         }
         #[zbus(property)]
         fn shuffle(&self) -> bool {
@@ -311,6 +311,7 @@ mod linux {
         state: Arc<Mutex<MprisState>>,
         last_uri: Option<String>,
         last_pos_ms: u64,
+        last_speed: f32,
         last_at: Instant,
         pub direction: Arc<AtomicI8>,
     }
@@ -345,6 +346,7 @@ mod linux {
                 state,
                 last_uri: None,
                 last_pos_ms: 0,
+                last_speed: 1.,
                 last_at: Instant::now(),
                 direction,
             })
@@ -370,6 +372,7 @@ mod linux {
                     }
                     "Shuffle" => zbus::block_on(iface.shuffle_changed(iface_ref.signal_emitter())),
                     "Volume" => zbus::block_on(iface.volume_changed(iface_ref.signal_emitter())),
+                    "Rate" => zbus::block_on(iface.rate_changed(iface_ref.signal_emitter())),
                     _ => Ok(()),
                 };
                 result.map_err(|_| ())?;
@@ -453,10 +456,14 @@ mod linux {
             }
             if seek_signal.is_none() && !track_changed {
                 let actual = a.position_ms as i64 - self.last_pos_ms as i64;
-                let expected = if a.is_playing() { elapsed_ms } else { 0 };
+                let expected = if a.is_playing() { a.gets_on(elapsed_ms as u64) as i64 } else { 0 };
                 if (actual - expected).abs() > 1500 {
                     seek_signal = Some(a.position_ms.saturating_mul(1000) as i64);
                 }
+            }
+            if self.last_speed != a.speed {
+                self.last_speed = a.speed;
+                changed.push("Rate");
             }
             self.last_uri = uri;
             self.last_pos_ms = a.position_ms;
@@ -698,7 +705,7 @@ mod macos {
         target: Retained<AnyObject>,
     }
 
-    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    #[derive(Clone, Debug, Default, PartialEq)]
     struct PublishedState {
         uri: Option<String>,
         title: String,
@@ -707,10 +714,11 @@ mod macos {
         duration_ms: u64,
         status: u8,
         pos_ms: u64,
+        speed: f32,
         at: Option<Instant>,
     }
 
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq)]
     struct TrackSnapshot<'a> {
         uri: &'a str,
         title: &'a str,
@@ -719,6 +727,7 @@ mod macos {
         duration_ms: u64,
         status: u8,
         position_ms: u64,
+        speed: f32,
     }
 
     fn playback_status(a: &PlayerState) -> u8 {
@@ -742,12 +751,12 @@ mod macos {
             || prev.artist != next.artist
             || prev.album != next.album
             || prev.duration_ms != next.duration_ms;
-        if metadata_changed || prev.status != next.status || artwork_changed {
+        if metadata_changed || prev.status != next.status || prev.speed != next.speed || artwork_changed {
             return true;
         }
         let elapsed_ms = prev
             .at
-            .map_or(0, |t| now.saturating_duration_since(t).as_millis() as i64);
+            .map_or(0, |t| (now.saturating_duration_since(t).as_millis() as f32 * prev.speed) as i64);
         let expected_delta = if prev.status == 1 { elapsed_ms } else { 0 };
         let actual_delta = next.position_ms as i64 - prev.pos_ms as i64;
         (actual_delta - expected_delta).abs() > SEEK_DRIFT_MS
@@ -1020,6 +1029,7 @@ mod macos {
                 duration_ms: a.duration_ms.max(song.duration_ms),
                 status,
                 position_ms: a.position_ms,
+                speed: a.speed,
             };
             let now = Instant::now();
             if should_push_update(&self.published, &next, now, artwork_changed) {
@@ -1030,7 +1040,7 @@ mod macos {
                 let elapsed = NSNumber::numberWithDouble(
                     next.position_ms.min(next.duration_ms) as f64 / 1000.0,
                 );
-                let rate = NSNumber::numberWithDouble(if playing { 1.0 } else { 0.0 });
+                let rate = NSNumber::numberWithDouble(if playing { f64::from(next.speed) } else { 0.0 });
                 let mut keys: Vec<&NSString> = unsafe {
                     vec![
                         &*MPMediaItemPropertyTitle,
@@ -1073,6 +1083,7 @@ mod macos {
                     duration_ms: next.duration_ms,
                     status,
                     pos_ms: next.position_ms,
+                    speed: next.speed,
                     at: Some(now),
                 };
             }
@@ -1093,6 +1104,7 @@ mod macos {
                 duration_ms: 180_000,
                 status: 1,
                 pos_ms: 10_000,
+                speed: 1.,
                 at: Some(at),
             }
         }
@@ -1106,6 +1118,7 @@ mod macos {
                 duration_ms: 180_000,
                 status,
                 position_ms,
+                speed: 1.,
             }
         }
 
@@ -1117,6 +1130,10 @@ mod macos {
             assert!(!should_push_update(&prev, &sample_next(1, 11_000), t1, false));
             let t2 = t0 + Duration::from_secs(45);
             assert!(!should_push_update(&prev, &sample_next(1, 55_200), t2, false));
+            // Half as fast again, and then only that.
+            assert!(should_push_update(&prev, &TrackSnapshot { speed: 1.5, ..sample_next(1, 11_000) }, t1, false));
+            let fast = PublishedState { speed: 1.5, ..sample_state(t0) };
+            assert!(!should_push_update(&fast, &TrackSnapshot { speed: 1.5, ..sample_next(1, 77_500) }, t2, false));
         }
 
         #[test]
@@ -1227,7 +1244,7 @@ mod shown {
     }
 
     /// The song as the player has it now.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Song<'a> {
         pub uri: &'a str,
         pub title: &'a str,
@@ -1236,6 +1253,8 @@ mod shown {
         pub duration_ms: u64,
         pub playing: bool,
         pub position_ms: u64,
+        /// How fast it goes on from there. 1 is the song as it was made.
+        pub speed: f32,
     }
 
     /// The song as the notification has shown it since `at`.
@@ -1247,6 +1266,7 @@ mod shown {
         duration_ms: u64,
         playing: bool,
         position_ms: u64,
+        speed: f32,
         at: Instant,
     }
 
@@ -1260,20 +1280,21 @@ mod shown {
                 duration_ms: s.duration_ms,
                 playing: s.playing,
                 position_ms: s.position_ms,
+                speed: s.speed,
                 at,
             }
         }
 
         /// Whether the notification has to show `s` at `now`: another song, a pause or a play,
-        /// or a time that playing on does not explain, after a seek.
+        /// another speed, or a time that playing on does not explain, after a seek.
         pub fn stale(&self, s: &Song, now: Instant) -> bool {
             let then = (self.uri.as_str(), self.title.as_str(), self.artist.as_str(), self.album.as_str());
             if then != (s.uri, s.title, s.artist, s.album)
-                || (self.duration_ms, self.playing) != (s.duration_ms, s.playing)
+                || (self.duration_ms, self.playing, self.speed) != (s.duration_ms, s.playing, s.speed)
             {
                 return true;
             }
-            let moved = if self.playing { now.saturating_duration_since(self.at).as_millis() as i64 } else { 0 };
+            let moved = if self.playing { (now.saturating_duration_since(self.at).as_millis() as f32 * self.speed) as i64 } else { 0 };
             (s.position_ms as i64 - self.position_ms as i64 - moved).abs() > DRIFT_MS
         }
     }
@@ -1292,6 +1313,7 @@ mod shown {
                 duration_ms: 180_000,
                 playing,
                 position_ms,
+                speed: 1.,
             }
         }
 
@@ -1316,6 +1338,16 @@ mod shown {
             assert!(shown.stale(&Song { duration_ms: 200_000, ..song(true, 11_000) }, later));
             let paused = Shown::new(&song(false, 10_000), t);
             assert!(paused.stale(&song(false, 12_000), later));
+        }
+
+        #[test]
+        fn a_slowed_song_is_shown_once_and_then_goes_on_slowly() {
+            let t = Instant::now();
+            let slow = |position_ms| Song { speed: 0.8, ..song(true, position_ms) };
+            assert!(Shown::new(&song(true, 10_000), t).stale(&slow(10_000), t));
+            let shown = Shown::new(&slow(10_000), t);
+            assert!(!shown.stale(&slow(26_000), t + Duration::from_secs(20)));
+            assert!(shown.stale(&slow(30_000), t + Duration::from_secs(20)));
         }
 
         #[test]
@@ -1472,6 +1504,7 @@ mod android {
                 duration_ms: a.duration_ms.max(song.duration_ms),
                 playing,
                 position_ms: a.position_ms,
+                speed: a.speed,
             };
             let now = Instant::now();
             if cover.is_none() && self.shown.as_ref().is_some_and(|s| !s.stale(&next, now)) {
@@ -1518,7 +1551,7 @@ mod android {
             env.call_static_method(
                 class,
                 "show",
-                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJZ[B)V",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJFZ[B)V",
                 &[
                     JValue::Object(app),
                     JValue::Object(&title),
@@ -1526,6 +1559,7 @@ mod android {
                     JValue::Object(&album),
                     JValue::Long(s.duration_ms as i64),
                     JValue::Long(position as i64),
+                    JValue::Float(s.speed),
                     JValue::Bool(s.playing.into()),
                     JValue::Object(picture),
                 ],

@@ -106,17 +106,20 @@ public class PlaybackService extends Service {
     private static final class Song {
         final String title, artist, album;
         final long durationMs, positionMs, at;
+        /** How fast it goes on from there. 1 is the song as it was made. */
+        final float speed;
         final boolean playing;
         final Bitmap cover;
 
         Song(String title, String artist, String album, long durationMs, long positionMs, long at,
-                boolean playing, Bitmap cover) {
+                float speed, boolean playing, Bitmap cover) {
             this.title = title;
             this.artist = artist;
             this.album = album;
             this.durationMs = durationMs;
             this.positionMs = positionMs;
             this.at = at;
+            this.speed = speed;
             this.playing = playing;
             this.cover = cover;
         }
@@ -127,14 +130,14 @@ public class PlaybackService extends Service {
      * a file: null keeps the one shown, and an empty one takes it away.
      */
     static void show(Context context, String title, String artist, String album, long durationMs,
-            long positionMs, boolean playing, byte[] cover) {
+            long positionMs, float speed, boolean playing, byte[] cover) {
         Context app = context.getApplicationContext();
         long at = SystemClock.elapsedRealtime();
         boolean same = cover == null;
         Bitmap picture = same || cover.length == 0 ? null : decode(cover);
         MAIN.post(() -> {
             Bitmap shown = same && song != null ? song.cover : picture;
-            song = new Song(title, artist, album, durationMs, positionMs, at, playing, shown);
+            song = new Song(title, artist, album, durationMs, positionMs, at, speed, playing, shown);
             if (running != null) {
                 running.update();
             } else {
@@ -367,7 +370,7 @@ public class PlaybackService extends Service {
                         | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                         | PlaybackState.ACTION_SEEK_TO)
                 .setState(s.playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
-                        s.positionMs, s.playing ? 1f : 0f, s.at)
+                        s.positionMs, s.playing ? s.speed : 0f, s.at)
                 .build());
         Notification notification = notification(s);
         if (inFront) {

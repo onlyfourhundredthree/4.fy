@@ -666,6 +666,9 @@ pub struct Extras {
     pub colors: crate::css::ThemeColors,
     pub glass: glass::GlassStyle,
     pub skip_dj_speech: bool,
+    /// How fast songs play, and in what room.
+    #[serde(deserialize_with = "or_usual")]
+    pub pace: pace::Pace,
     #[serde(default)]
     pub dj_access: Option<bool>,
     pub connect_id: String,
@@ -879,6 +882,10 @@ pub struct View {
     pub jam_invite: String,
     /// Auto-advance as the listener had it, while following a host keeps it off.
     pub jam_advance: Option<bool>,
+    /// What the player was last told about how songs sound.
+    pub sound: rustify_player::Sound,
+    /// The menu behind More shows the speed and the reverb.
+    pub more_pace: bool,
     /// What to tell a guest whose press the host does not let through.
     pub jam_notice: Option<&'static str>,
     /// The search field has it.
