@@ -788,6 +788,8 @@ mod frames {
             assert_eq!(app.0.v.pending_play.take(), Some(Route::item("spotify:playlist:m_road")), "{tag}");
             assert_eq!(app.0.route, Route::library(), "{tag}");
             run(&mut app, "", 40, &[]);
+            app.0.go(Route::item("spotify:show:pod_city"));
+            run(&mut app, "episodes", 90, &[]);
             // The song above the tabs, taken to the side.
             app.2 = Some(songs[1].clone());
             let mini = vec2(150., h as f32 / 2. - 90.);

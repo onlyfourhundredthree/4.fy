@@ -962,7 +962,7 @@ impl Desk {
             text(ui, sub(b, 76., 35., w, 20.), &self.episode_facts(e), 13., Weight::Regular, MUTED);
             let old = ui.opacity;
             if !on {
-                ui.opacity *= h
+                ui.opacity *= phone::shown(h)
             }
             let pressed = play(ui, ("play", i), sub(b, b.width() - 52., 14., 38., 38.), self.playing(&e.uri), on && self.audio.audio_loading);
             ui.opacity = old;
