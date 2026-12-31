@@ -44,10 +44,25 @@ pub fn official(skin: Skin) -> &'static str {
 fn is_official(id: &str) -> bool {
     OFFICIAL.iter().any(|o| o.0 == id)
 }
-/// The color themes that came with Fourify once.
-const PALETTES: [&str; 11] = [
-    "catppuccin-mocha", "deep-sea", "dracula", "ember", "everforest", "gruvbox", "nord", "rose-pine", "sakura", "tokyo-night", "true-black",
+/// The color themes that came with Fourify once, and the [`fingerprint`] of their files.
+const PALETTES: [(&str, u64); 11] = [
+    ("catppuccin-mocha", 0x2aa48513df5c2407),
+    ("deep-sea", 0x6496a7e4dad97f68),
+    ("dracula", 0xa82a0c5460d3936f),
+    ("ember", 0x58821638f3e053f9),
+    ("everforest", 0x2e8de255d3f1202a),
+    ("gruvbox", 0x049dc05a7ff42389),
+    ("nord", 0x7d0bc43048d01a14),
+    ("rose-pine", 0x1b2c97c47372375d),
+    ("sakura", 0x7a9283d1e7df3697),
+    ("tokyo-night", 0x11166b6f8f2827bc),
+    ("true-black", 0x7986f42505125521),
 ];
+/// The start of the SHA-256 of a file, by which one is known that nobody has changed.
+fn fingerprint(css: &str) -> u64 {
+    let all = ring::digest::digest(&ring::digest::SHA256, css.trim().as_bytes());
+    all.as_ref()[..8].iter().fold(0, |n, b| n << 8 | *b as u64)
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Theme {
@@ -282,13 +297,10 @@ fn settle_in(data: &Path, extra: &mut Extras) {
     if old.is_file() && !new.exists() && std::fs::create_dir_all(&folder).is_ok() {
         let _ = std::fs::rename(old, new);
     }
-    let known = std::fs::read(data.join("theme-gallery.json")).ok().and_then(|b| gallery(&b)).unwrap_or_default();
-    for id in PALETTES {
+    for (id, original) in PALETTES {
         let path = folder.join(format!("{id}.css"));
-        let Some(css) = text_of(&path) else { continue };
-        // The listener may have made something else of it.
-        let changed = known.iter().any(|t| t.id == id && t.css != css);
-        if !changed && css.contains("onlyfourhundredthree") && std::fs::create_dir_all(&aside).is_ok() {
+        // The listener may have made something else of it, which stays.
+        if text_of(&path).is_some_and(|css| fingerprint(&css) == original) && std::fs::create_dir_all(&aside).is_ok() {
             let _ = std::fs::rename(&path, aside.join(format!("{id}.css")));
         }
     }
@@ -478,7 +490,7 @@ impl Default for Themes {
     /// What others made and the listener does not have. The color themes of older versions of the
     /// gallery are not among them.
     fn others(&self) -> Vec<Rc<Theme>> {
-        self.shared.iter().filter(|t| self.mine(&t.id).is_none() && !PALETTES.contains(&t.id.as_str())).cloned().collect()
+        self.shared.iter().filter(|t| self.mine(&t.id).is_none() && !PALETTES.contains(&(t.id.as_str(), fingerprint(&t.css)))).cloned().collect()
     }
     fn state(&self, theme: &Theme, on: bool) -> State {
         let (fixed, shared) = (is_official(&theme.id), self.shared(&theme.id));
@@ -1699,14 +1711,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
         let folder = data.join("themes");
         std::fs::create_dir_all(&folder).unwrap();
-        let nord = "/**\n * @name Nord\n * @author onlyfourhundredthree\n */\n:root {\n  --bg-top: #2e3440;\n  --accent: #88c0d0;\n  --surface-bg: rgba(255, 255, 255, 0.5);\n}\n";
+        let nord = r#"/**
+ * @name Nord
+ * @author onlyfourhundredthree
+ * @description Cold blues of the far north, after the Nord palette. Calm and clear.
+ * @version 1.0.0
+ */
+:root {
+  --bg-top: #2e3440;
+  --bg-bottom: #242933;
+  --bg-glow: rgba(136, 192, 208, 0.16);
+
+  --accent: #88c0d0;
+  --text: #eceff4;
+  --muted: #b8c2d3;
+  --faint: #8b97ab;
+  --ink: #2e3440;
+
+  --surface-bg: rgba(76, 86, 106, 0.45);
+  --surface-border: rgba(216, 222, 233, 0.08);
+
+  --button-active-bg: #88c0d0;
+  --button-active-color: #2e3440;
+  --play-bg: #88c0d0;
+  --play-color: #2e3440;
+}
+"#;
         let write = |name: &str, css: &str| std::fs::write(folder.join(name), css).unwrap();
-        for id in ["nord", "ember", "dracula"] {
-            write(&format!("{id}.css"), nord)
-        }
-        // The gallery has another Dracula, so this one is the work of the listener.
-        let gallery = serde_json::json!({ "format": 1, "themes": [{ "id": "dracula", "css": ":root{--text:#fff}" }, { "id": "ember", "css": nord }] });
-        std::fs::write(data.join("theme-gallery.json"), gallery.to_string()).unwrap();
+        write("nord.css", nord);
+        // The listener has changed these two, or made one of their own with such a name.
+        write("dracula.css", &nord.replace("#88c0d0", "#ff79c6"));
+        write("ember.css", ":root { --accent: #ff8800 }");
         write("mine.css", "/**\n * @name Mine\n * @base glass\n * @colors nord\n */\n:root { --radius: 4px; --accent: #ff0000 }\n");
         std::fs::write(data.join("custom.css"), ":root { --text: #eeeeee }").unwrap();
         let old = || Extras { theme: Some("nord".into()), theme_background: true, ..Default::default() };
@@ -1719,10 +1754,10 @@ mod tests {
             results.push(extra.colors)
         }
         assert_eq!(results[0], results[1]);
-        assert_eq!((results[0].accent, results[0].background, results[0].panels), (Some(0x88c0d0), Some(0x2e3440), Some(0x979aa0)));
-        assert!(folder.join("removed/colors/nord.css").is_file() && folder.join("removed/colors/ember.css").is_file() && !folder.join("nord.css").exists());
-        assert!(folder.join("dracula.css").is_file() && folder.join("custom.css").is_file() && !data.join("custom.css").exists());
-        assert_eq!(files(&folder).iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["dracula", "mine"], "one's own style is no theme");
+        assert_eq!((results[0].accent, results[0].background, results[0].panels), (Some(0x88c0d0), Some(0x2e3440), Some(0x3c4353)));
+        assert!(folder.join("removed/colors/nord.css").is_file() && !folder.join("nord.css").exists());
+        assert!(folder.join("custom.css").is_file() && !data.join("custom.css").exists());
+        assert_eq!(files(&folder).iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["dracula", "ember", "mine"], "what is changed stays, and one's own style is no theme");
         let mine = Theme::read("mine", &std::fs::read_to_string(folder.join("mine.css")).unwrap());
         assert_eq!((mine.base, mine.colors.radius, mine.colors.accent, mine.colors.bg_top), (Some(Skin::Glass), Some(4.), Some(Color::hex(0xff0000)), Some(Color::hex(0x2e3440))));
         assert!(!mine.css.contains("@colors") && css::unknown(&mine.css).is_empty(), "{}", mine.css);
@@ -1732,7 +1767,11 @@ mod tests {
         assert!(extra.custom.as_deref() == Some("mine") && extra.colors.is_empty());
         let mut extra = Extras { theme_background: false, colors: css::ThemeColors { accent: Some(1), ..Default::default() }, ..old() };
         settle_in(&data, &mut extra);
-        assert_eq!((extra.colors.accent, extra.colors.background, extra.colors.panels), (Some(1), None, Some(0x979aa0)));
+        assert_eq!((extra.colors.accent, extra.colors.background, extra.colors.panels), (Some(1), None, Some(0x3c4353)));
+        // An older gallery still has them, and a new one may have another of that name.
+        let mut all = Themes::default();
+        all.fill(["nord", "dracula"].map(|id| Rc::new(Theme::read(id, nord))).to_vec());
+        assert_eq!(all.others().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["dracula"]);
         let _ = std::fs::remove_dir_all(&data);
     }
     /// Assistants and people only know what the guide says.
