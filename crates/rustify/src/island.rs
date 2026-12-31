@@ -618,7 +618,7 @@ impl Desk {
             ui.painter().gradient(b, corner, Color::black(0.), Color::black(0.74), vec2(0., 1.));
             ui.painter().fill(b, corner, Color::white(0.05 * h));
             let (z, side) = (46., 22.);
-            let shown = h.max(d.plays(c));
+            let shown = d.play_shown(c, h);
             let w = b.width() - 2. * side - (z + 12.) * shown;
             text(ui, sub(b, side, b.height() - 65., w, 28.), item_title(&c.uri, &c.title), 21., Weight::Bold, if on { accent_color() } else { Color::WHITE });
             text(ui, sub(b, side, b.height() - 38., w, 20.), &i18n::subtitle(&strip_html(&c.subtitle)), 14., Weight::Regular, Color::white(0.78));

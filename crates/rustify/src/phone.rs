@@ -138,6 +138,97 @@ fn pull_row(ui: &mut Ui, id: Id, b: Rect) -> (f32, bool) {
     (x, done)
 }
 
+/// How far the song above the tabs goes to a side before letting go of it changes the song, in points.
+const TURN: f32 = 52.;
+/// How far a song goes that was let go there, and from how far the next one comes.
+const TURN_AWAY: f32 = 140.;
+const TURN_IN: f32 = 60.;
+/// How long it stays away for the next one to come, in seconds. Another device may take a while.
+const TURN_WAIT: f64 = 1.;
+
+/// The song above the tabs under a finger that goes to a side.
+#[derive(Clone, Copy, Default)]
+struct Turn {
+    /// How far the finger has gone, to the left below 0.
+    far: f32,
+    /// Where the song is.
+    at: rust_glass::animation::Spring,
+    /// The side it was let go to, and until when it waits there.
+    away: Option<(f32, f64)>,
+    /// Until when the song that took its place comes in.
+    comes: f64,
+    song: Option<Id>,
+    /// The last frame it was drawn in, as in [`Pull`].
+    frame: u64,
+}
+/// What a [`Turn`] looks like in a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Turned {
+    x: f32,
+    /// 1 where letting go would change the song.
+    lit: f32,
+    /// This is the song that a swipe asked for, on its way in.
+    comes: bool,
+    /// The step to take, in the frame it was let go.
+    step: i8,
+}
+impl Turned {
+    /// How much of the song is seen.
+    fn seen(&self) -> f32 {
+        1. - (self.x / TURN_AWAY).powi(2).min(1.)
+    }
+    /// How much of the arrow is seen that it uncovers.
+    fn arrow(&self) -> f32 {
+        if self.comes { 0. } else { ((self.x.abs() - 16.) / (TURN - 16.)).clamp(0., 1.) }
+    }
+}
+/// Lets a finger take the song in `b` to a side, on to the next one or back to the one before, as far
+/// as `can` lets it. `song` tells when another one has come, and `still` leaves out what moves by itself.
+fn turn(ui: &mut Ui, id: Id, b: Rect, song: Id, can: impl Fn(i8) -> bool, still: bool) -> Turned {
+    let moved = ui.scroll_wheel(id, b, true, false).x;
+    let (frame, now, dt) = (ui.ctx.frame, ui.ctx.time, ui.ctx.dt);
+    let mut s = ui.ctx.try_get::<Turn>(id).filter(|s| s.frame + 1 >= frame).unwrap_or_default();
+    if moved != 0. && ui.ctx.input.swiped && !ui.ctx.input.glides {
+        s.far += moved;
+        s.away = None
+    }
+    // To the left is on, as with the pages of a book.
+    let way = if s.far < 0. { 1 } else { -1 };
+    let far_enough = s.far.abs() >= TURN && can(way);
+    let mut step = 0;
+    if s.far != 0. && !ui.ctx.input.swiping {
+        if far_enough && ui.ctx.input.swipe_done {
+            step = way;
+            s.away = Some((s.far.signum(), now + TURN_WAIT))
+        }
+        s.far = 0.
+    }
+    if s.song.replace(song) != Some(song) {
+        if let Some((side, _)) = s.away.take() {
+            s.at.set(-side * TURN_IN);
+            s.comes = now + 0.4
+        }
+    }
+    s.away = s.away.filter(|a| now < a.1);
+    if s.far != 0. {
+        s.at.set(if can(way) { s.far } else { rust_glass::widgets::press::rubber_band(s.far, 24.) })
+    } else {
+        let to = s.away.map_or(0., |a| a.0 * TURN_AWAY);
+        if !still && s.at.value != to && s.at.step_within(to, Tuning::SNAP, dt, 0.4) {
+            ui.ctx.request_repaint()
+        } else {
+            s.at.set(to)
+        }
+        if let Some((_, until)) = s.away {
+            ui.ctx.request_repaint_after(Duration::from_secs_f64((until - now).max(0.)))
+        }
+    }
+    s.frame = frame;
+    ui.ctx.set(id, s);
+    let lit = ui.ctx.animate_bool(id.with("far"), far_enough || s.away.is_some(), Tuning::SNAP).clamp(0., 1.);
+    Turned { x: s.at.value, lit, comes: now < s.comes, step }
+}
+
 /// A plain region in front of the page. In a `region`, which is on the layer of the page, whatever was
 /// pressed last is in front, and that would be the page.
 fn in_front(ctx: &mut Context, id: &str, a: Rect, f: impl FnOnce(&mut Ui)) {
@@ -402,7 +493,7 @@ impl Desk {
         if css::island() { self.now_cover_round(ui, art) } else { self.now_cover(ui, art) }
         let button = sub(m, m.width() - 50., (m.height() * 0.5 - 20.).round(), 40., 40.);
         let x = art.right() + 10. - m.left();
-        self.track_line(ui, sub(m, x, (m.height() * 0.5 - 20.).round(), button.left() - m.left() - x - 4., 40.), 14.);
+        self.turned_line(ui, m, sub(m, x, (m.height() * 0.5 - 20.).round(), button.left() - m.left() - x - 4., 40.));
         let (playing, busy) = (self.audio.is_playing(), self.audio.audio_loading || self.v.pending_play.is_some());
         let pressed = if css::spotify() {
             icon(ui, "phone-play", button, if playing { Icon::Pause } else { Icon::Play }, if playing { tr("Pause") } else { tr("Play") }, false)
@@ -425,6 +516,39 @@ impl Desk {
             if playing {
                 ui.ctx.request_repaint_after(Duration::from_millis(250))
             }
+        }
+    }
+    /// The names of the song in `line`. A finger anywhere on `m` takes them to a side, to change the song.
+    fn turned_line(&mut self, ui: &mut Ui, m: Rect, line: Rect) {
+        let song = self.audio.now_playing.as_ref().map(|t| Id::new((&t.uri, self.audio.playback_generation)));
+        let Some(song) = song.filter(|_| touch()) else {
+            return self.track_line(ui, line, 14.);
+        };
+        let can = [-1, 1].map(|step| self.can_skip(step));
+        let t = turn(ui, ui.make_id("turn"), m, song, |step| can[(step > 0) as usize], self.extra.reduce);
+        if t.step != 0 {
+            self.turn_to(t.step)
+        }
+        // It comes in from the side on its own, without what a song does otherwise.
+        let old = if t.comes { self.v.bar_old.take() } else { None };
+        let (opacity, mask) = (ui.opacity, ui.mask);
+        if t.x != 0. {
+            let (glyph, at) = if t.x < 0. { (Icon::SkipForward, line.right() - 14.) } else { (Icon::SkipBack, line.left() + 12.) };
+            let color = muted_color().lerp(text_color(), t.lit).fade(t.arrow());
+            ui.painter().icon(vec2(at, line.center().y), 17. + 3. * t.lit, glyph, color);
+            let soft = (t.x.abs() * 0.5).min(12.);
+            ui.mask = ui.painter().add_mask(line, 0., false, rust_glass::paint::Feather { left: soft, right: soft, ..Default::default() });
+            ui.opacity *= t.seen()
+        }
+        self.track_line(ui, line.translate(vec2(t.x, 0.)), 14.);
+        (ui.opacity, ui.mask) = (opacity, mask);
+        if t.x != 0. {
+            // It lies over the names, so that none lights up under the finger that takes them along.
+            let id = ui.make_id("taken");
+            ui.interact(id, line, rust_glass::context::Sense::Hover);
+        }
+        if t.comes {
+            self.v.bar_old = old
         }
     }
     /// Home, Search and the library, side by side.
@@ -512,6 +636,65 @@ mod tests {
         assert_eq!(ended(vec![vec![E::Scroll(vec2(90., 0.))]], E::PointerLeft), (0., 0), "nor does a wheel");
     }
 
+    /// The song above the tabs in each frame of `frames`, which are what comes in and which song plays.
+    /// The one with the name 9 is the last one.
+    fn turned(frames: &[(Vec<rust_glass::input::Event>, u32)]) -> Vec<Turned> {
+        let mut ctx = Context::new();
+        let start = (vec![rust_glass::input::Event::PointerMoved(vec2(120., 30.))], frames[0].1);
+        let mut out = Vec::new();
+        for (t, (ev, song)) in [&start, &start].into_iter().chain(frames).enumerate() {
+            ctx.begin_frame(vec2(400., 300.), 1., t as f64 / 60., ev);
+            region(&mut ctx, "mini", rect(0., 0., 400., 60.), |ui| {
+                let id = ui.make_id("turn");
+                out.push(turn(ui, id, rect(0., 0., 400., 60.), Id::new(song), |step| *song != 9 || step < 0, false))
+            });
+            ctx.end_frame()
+        }
+        out.split_off(2)
+    }
+
+    #[test]
+    fn a_swipe_turns_the_song_once_and_the_next_one_comes_from_the_other_side() {
+        use rust_glass::input::Event as E;
+        let go = |x: f32| (vec![E::Swipe(vec2(x, 0.))], 1);
+        let rest = |song: u32, frames: usize| vec![(vec![], song); frames];
+        let steps = |out: &[Turned]| out.iter().map(|t| t.step).filter(|s| *s != 0).collect::<Vec<_>>();
+        for side in [-1., 1.] {
+            let mut all = vec![go(side * 30.), go(side * 40.), (vec![E::SwipeEnd(true)], 1)];
+            all.extend(rest(1, 20));
+            all.extend(rest(2, 60));
+            let out = turned(&all);
+            assert_eq!((out[1].x, out[1].step), (side * 70., 0), "it follows the finger");
+            assert_eq!(steps(&out), [-side as i8], "to the left is on, and once");
+            assert!(out[22].x * side > TURN_AWAY - 5. && out[22].seen() < 0.1, "away until the next one is there: {:?}", out[22]);
+            assert!(out[23].x * side < -40. && out[23].comes, "from the other side: {:?}", out[23]);
+            assert!(out[23..].iter().all(|t| t.x * side < 3.), "and not past its place");
+            assert_eq!(out.last(), Some(&Turned::default()));
+            // Nothing comes, as after the last song of all: the old one is back.
+            all.truncate(3);
+            all.extend(rest(1, 120));
+            let out = turned(&all);
+            assert!(out[50].x * side > 100.);
+            assert_eq!((steps(&out).len(), out.last()), (1, Some(&Turned::default())));
+        }
+        let none = |mut frames: Vec<(Vec<E>, u32)>, end: E| {
+            let song = frames[0].1;
+            frames.push((vec![end], song));
+            frames.extend(rest(song, 60));
+            let out = turned(&frames);
+            assert_eq!((steps(&out), out.last()), (vec![], Some(&Turned::default())), "{frames:?}");
+            out[0].x
+        };
+        none(vec![go(-40.)], E::SwipeEnd(true));
+        none(vec![go(-90.), go(60.)], E::SwipeEnd(true));
+        none(vec![go(90.)], E::SwipeEnd(false));
+        let last = none(vec![(vec![E::Swipe(vec2(-90., 0.))], 9)], E::SwipeEnd(true));
+        assert!(last < 0. && last > -24., "there is nothing after it: {last}");
+        assert_eq!(none(vec![(vec![E::Swipe(vec2(0., 90.))], 1)], E::SwipeEnd(true)), 0.);
+        assert_eq!(none(vec![(vec![E::Glide(vec2(90., 0.))], 1)], E::PointerLeft), 0.);
+        assert_eq!(none(vec![(vec![E::Scroll(vec2(90., 0.))], 1)], E::PointerLeft), 0.);
+    }
+
     #[test]
     fn a_dense_phone_draws_with_fewer_pixels() {
         assert!((render_scale(2.75, false) - 2. / 2.75).abs() < 1e-6);
@@ -540,21 +723,28 @@ mod frames {
         fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
             self.0.tick(ctx);
             if self.2.is_some() {
-                Arc::make_mut(&mut self.0.audio).now_playing = self.2.clone()
+                let audio = Arc::make_mut(&mut self.0.audio);
+                audio.now_playing = self.2.clone();
+                (audio.position_ms, audio.duration_ms) = (74_000, 210_000);
+                self.0.v.bar_old = None
             }
             self.0.shell(ctx, self.1)
         }
     }
 
-    /// The window on a narrow phone, under a finger: a song pulled to the queue, a list that
-    /// scrolls, and what is open from a tap, as PNGs in `LAB_OUT`.
+    /// The window on a narrow phone, under a finger: a song taken to the side for the next one or
+    /// pulled to the queue, a list that scrolls, and what is open from a tap, as PNGs in `LAB_OUT`.
+    /// `LOOKS` names the versions of the interface that are drawn, such as `glass,island`.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
     async fn phone_frames() {
         assert!(crate::lab::fixture::active());
         std::env::set_var("SPOTIFY_ACCESS_TOKEN", "fixture");
         let out = PathBuf::from(std::env::var_os("LAB_OUT").unwrap());
-        for (tag, skin) in [("glass", Skin::Glass), ("spotify", Skin::Spotify)] {
+        for (tag, skin) in [("glass", Skin::Glass), ("spotify", Skin::Spotify), ("island", Skin::Island)] {
+            if std::env::var("LOOKS").is_ok_and(|only| !only.split(',').any(|o| o == tag)) {
+                continue;
+            }
             let (w, h) = (720u32, 1600u32);
             let mut host = Headless::new(w, h, 2.).unwrap();
             host.ctx.theme.dark = true;
@@ -588,6 +778,36 @@ mod frames {
             app.0.v.pane = Pane::Queue;
             run(&mut app, "queue-empty", 40, &[]);
             app.0.v.pane = Pane::None;
+            run(&mut app, "home", 60, &[]);
+            app.0.go(Route::library());
+            run(&mut app, "library", 90, &[]);
+            // The play button of the playlist in the second line plays it and does not open it.
+            let play = if css::spotify() { vec2(141., 475.) } else { vec2(141., 472.) };
+            run(&mut app, "", 2, &[E::PointerMoved(play), E::PointerDown]);
+            run(&mut app, "", 1, &[E::PointerUp, E::PointerLeft]);
+            assert_eq!(app.0.v.pending_play.take(), Some(Route::item("spotify:playlist:m_road")), "{tag}");
+            assert_eq!(app.0.route, Route::library(), "{tag}");
+            run(&mut app, "", 40, &[]);
+            // The song above the tabs, taken to the side.
+            app.2 = Some(songs[1].clone());
+            let mini = vec2(150., h as f32 / 2. - 90.);
+            run(&mut app, "mini", 30, &[]);
+            run(&mut app, "", 2, &[E::PointerMoved(mini), E::PointerDown]);
+            run(&mut app, "turn", 6, &[E::PointerCanceled, E::Swipe(vec2(-34., 0.))]);
+            run(&mut app, "turned", 20, &[E::Swipe(vec2(-30., 0.))]);
+            run(&mut app, "", 1, &[E::SwipeEnd(true), E::PointerLeft]);
+            assert_eq!(app.0.v.stage.requested, 1, "{tag}: on to the next song");
+            run(&mut app, "turn-away", 12, &[]);
+            app.2 = Some(songs[5].clone());
+            run(&mut app, "turn-in", 4, &[]);
+            run(&mut app, "turn-done", 40, &[]);
+            run(&mut app, "", 2, &[E::PointerMoved(mini), E::PointerDown]);
+            run(&mut app, "turn-back", 8, &[E::PointerCanceled, E::Swipe(vec2(64., 0.))]);
+            run(&mut app, "", 1, &[E::SwipeEnd(true), E::PointerLeft]);
+            assert_eq!(app.0.v.stage.requested, -1, "{tag}: and back to the one before");
+            assert!(!app.0.v.expanded, "a swipe is no press");
+            app.2 = None;
+            run(&mut app, "", 80, &[]);
             app.0.go(Route::item("spotify:playlist:m_road"));
             run(&mut app, "list", 120, &[]);
             let finger = vec2(150., 620.);
@@ -620,7 +840,7 @@ mod frames {
             assert!(matches!(app.0.route, Route::Home(_)), "{tag}: the tabs take the tap, not a song below them");
             app.0.v.pane = Pane::Queue;
             run(&mut app, "queue", 60, &[]);
-            let dots = if css::spotify() { vec2(right - 28., 138.) } else { vec2(right - 44., 128.) };
+            let dots = if css::spotify() { vec2(right - 30., 175.) } else { vec2(right - 44., 128.) };
             for (name, frames, events) in tap("queue-dots", dots) {
                 run(&mut app, name, frames, &events)
             }

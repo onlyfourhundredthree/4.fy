@@ -195,10 +195,21 @@ pub fn day(stamp: &str, year: bool) -> String {
 pub fn columns(ui: &Ui) -> usize {
     (ui.available_width() / 310.).floor().clamp(2., 4.) as usize
 }
+/// Where the play button of the compact card `b` is on a phone that has no room for it beside the
+/// name: in the corner of its cover.
+fn small_play(b: Rect, art: Rect) -> Option<Rect> {
+    let z = 22.;
+    (phone::touch() && b.width() < 220.).then(|| rect(art.right() - z + 2., art.bottom() - z + 2., z, z))
+}
 /// The room for the magnifier in front of the order of a playlist.
 const FIND: f32 = 38.;
 fn is_liked(uri: &str) -> bool {
     uri == LIKED || uri == LIKED_SONGS_URI
+}
+/// Whether the play button of a card plays it. People, authors and genres only have a page.
+fn plays_something(uri: &str) -> bool {
+    let person = uri.strip_prefix("spotify:user:").is_some_and(|rest| !rest.contains(':'));
+    !person && !["spotify:author:", "spotify:genre:"].iter().any(|p| uri.starts_with(p))
 }
 /// The pointer is in the visible part of `a`, whichever widget there takes the press.
 fn inside(ui: &Ui, a: Rect) -> bool {
@@ -1729,10 +1740,11 @@ impl Desk {
             let (corner, rest) = if css::spotify() { (20., 0.07) } else { (12., 0.055) };
             ui.painter().fill(b, corner, Color::white(rest + 0.05 * h));
             d.cover(ui, art, &c.art, c.round, fallback(c));
-            let (x, y, w) = if tall { (16., z + 24., b.width() - 32. - 52. * h) } else { (132., 34., b.width() - 148. - 60. * h) };
+            let room = phone::shown(h);
+            let (x, y, w) = if tall { (16., z + 24., b.width() - 32. - 52. * room) } else { (132., 34., b.width() - 148. - 60. * room) };
             text(ui, sub(b, x, y, w, 30.), item_title(&c.uri, &c.title), 22., Weight::Bold, WHITE);
             text(ui, sub(b, x, y + 30., w, 20.), &i18n::subtitle(&strip_html(&c.subtitle)), 14., Weight::Regular, MUTED);
-            d.card_play(ui, r.id, sub(b, b.width() - 60., if tall { b.height() - 60. } else { 42. }, 44., 44.), c, h.max(d.plays(c)))
+            d.card_play(ui, r.id, sub(b, b.width() - 60., if tall { b.height() - 60. } else { 42. }, 44., 44.), c, d.play_shown(c, h))
         })
     }
 
@@ -1770,7 +1782,7 @@ impl Desk {
             text(ui, sub(b, 1., w + 7., w - 2., 21.), item_title(&c.uri, &c.title), size, weight, if on { accent_color() } else { WHITE });
             text(ui, sub(b, 1., w + 27., w - 2., 19.), &i18n::subtitle(&strip_html(&c.subtitle)), small, Weight::Regular, MUTED);
             let z = (w * 0.26).clamp(36., 48.);
-            let shown = h.max(d.plays(c));
+            let shown = d.play_shown(c, h);
             // It rises into its place there.
             let rise = if flat { 8. * (1. - shown) } else { 0. };
             d.card_play(ui, r.id, sub(b, w - z - 9., w - z - 9. + rise, z, z), c, shown)
@@ -1791,10 +1803,16 @@ impl Desk {
             // In the history a song and its album may lie side by side.
             let line = matches!(d.route, Route::Recents(_));
             let x = 76.;
-            let w = b.width() - 10. - x - 44. * h.max(on as u8 as f32);
+            let small = small_play(b, art);
+            let h = if small.is_some() { 0. } else { phone::shown(h) };
+            let on_bars = on && small.is_none();
+            let w = b.width() - 10. - x - 44. * h.max(on_bars as u8 as f32);
             text(ui, sub(b, x, if line { 10. } else { 21. }, w, 22.), item_title(&c.uri, &c.title), 12.5, Weight::Bold, if on { accent_color() } else { WHITE });
             if line {
                 text(ui, sub(b, x, 33., w, 19.), &i18n::subtitle(&strip_html(&c.subtitle)), 11.5, Weight::Regular, MUTED)
+            }
+            if let Some(a) = small {
+                return d.small_card_play(ui, r.id, a, c);
             }
             let a = sub(b, b.width() - 48., (b.height() - 36.) * 0.5, 36., 36.);
             if on && h < 0.99 {
@@ -1817,6 +1835,8 @@ impl Desk {
             // On a phone nothing but the color of the name says what plays, or no room is left for it.
             let moves = on && !narrow;
             let x = z + 16.;
+            let small = small_play(b, art);
+            let h = if small.is_some() { 0. } else { phone::shown(h) };
             let w = b.width() - x - 10. - 44. * h.max(moves as u8 as f32);
             let (name, color) = (item_title(&c.uri, &c.title), if on { accent_color() } else { text_color() });
             // In the history a song and its album may lie side by side.
@@ -1828,6 +1848,9 @@ impl Desk {
             } else {
                 let l = clamp(ui, name, 13.5, Weight::Semibold, w, 2);
                 ui.painter().text(vec2(b.left() + x, (b.center().y - l.size.y * 0.5).round()), &l, color)
+            }
+            if let Some(a) = small {
+                return d.small_card_play(ui, r.id, a, c);
             }
             let a = sub(b, b.width() - 46., (b.height() - 36.) * 0.5, 36., 36.);
             if moves && h < 0.99 {
@@ -2431,8 +2454,17 @@ impl Desk {
     pub fn plays(&self, c: &Card) -> f32 {
         self.playing(if is_liked(&c.uri) { LIKED } else { &c.uri }) as u8 as f32
     }
+    /// How much of its play button a card shows that `h` of a pointer is on. A phone always shows
+    /// it on what plays something.
+    pub fn play_shown(&self, c: &Card, h: f32) -> f32 {
+        if plays_something(&c.uri) { phone::shown(h).max(self.plays(c)) } else { h }
+    }
     /// The play button of a card, as visible as `shown` says.
     pub fn card_play(&self, ui: &mut Ui, id: Id, b: Rect, c: &Card, shown: f32) -> bool {
+        if phone::touch() && !plays_something(&c.uri) {
+            // No finger should press what is not to be seen.
+            return false;
+        }
         // Register the same target on every frame, even when the overlay is transparent.
         let u = if is_liked(&c.uri) { LIKED } else { &c.uri };
         let busy = self.v.pending_play.as_ref().is_some_and(|r| r.uri() == u);
@@ -2444,6 +2476,11 @@ impl Desk {
         let clicked = play(ui, key, b, self.plays(c) > 0., busy);
         ui.opacity = old;
         clicked
+    }
+    /// The same on a card without room for a larger one. A finger may press beside it.
+    fn small_card_play(&self, ui: &mut Ui, id: Id, b: Rect, c: &Card) -> bool {
+        let beside = plays_something(&c.uri) && hit(ui, id.with("beside-play"), b.expand(9.), "").0.clicked();
+        self.card_play(ui, id, b, c, 1.) || beside
     }
     pub fn card_target(&self, c: &Card) -> Menu {
         if let Some(t) = &c.track {

@@ -13,7 +13,7 @@ pub struct Stage {
     /// 1 shows the lyrics next to the cover.
     pub mode: usize,
     /// Direction the listener skipped in, until the next track arrives.
-    requested: i8,
+    pub requested: i8,
     /// Where the player is once nothing around it moves, and the size of the window at that time.
     rest: (Rect, Vec2),
     /// The song of the lyrics, whether they are there, where, in which window, and since when.
@@ -93,6 +93,14 @@ fn draw_connect_active(
 }
 impl Desk {
     pub fn skip(&mut self, step: i8) {
+        self.skip_as(step, false)
+    }
+    /// The same for a swipe, which always goes to another song: Previous starts one over that has
+    /// played for a while. Other devices do as they do with that button.
+    pub fn turn_to(&mut self, step: i8) {
+        self.skip_as(step, true)
+    }
+    fn skip_as(&mut self, step: i8, turned: bool) {
         if self.jam_steer(jam::Steer::Skip(step)) {
             return;
         }
@@ -100,6 +108,8 @@ impl Desk {
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.v.remote_ab.clear();
             self.connect.skip(&id, step);
+        } else if step < 0 && turned {
+            self.player.previous_song()
         } else if step < 0 {
             self.player.previous()
         } else {

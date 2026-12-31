@@ -255,6 +255,8 @@ pub enum PlayerCommand {
     },
     Next,
     Previous,
+    /// The song before, however long the current one has played. Nothing where there is none.
+    PreviousSong,
     SeekMs(u64),
     SetAbRepeat { generation: u64, action: AbRepeatAction },
     SetVolume(f32),
@@ -391,8 +393,13 @@ impl Player {
         self.send(PlayerCommand::Next);
     }
 
+    /// Starts a song over that has played for a while, and goes to the one before otherwise.
     pub fn previous(&self) {
         self.send(PlayerCommand::Previous);
+    }
+
+    pub fn previous_song(&self) {
+        self.send(PlayerCommand::PreviousSong);
     }
 
     pub fn seek_ms(&self, ms: u64) {
@@ -2286,7 +2293,7 @@ impl Engine {
                         self.empty_next();
                     }
                 }
-                PlayerCommand::Previous => {
+                PlayerCommand::Previous | PlayerCommand::PreviousSong => {
                     if let Some(t) = self.queue.previous_track() {
                         self.sync_queue_state();
                         self.pending = Some(t);
@@ -2527,7 +2534,7 @@ impl Engine {
                     return true;
                 }
             }
-            PlayerCommand::Previous => {
+            PlayerCommand::Previous | PlayerCommand::PreviousSong => {
                 if let Some(t) = self.queue.previous_track() {
                     self.sync_queue_state();
                     self.pending = Some(t);
@@ -3736,6 +3743,9 @@ mod blends {
 
     /// Four local songs of three seconds. Outputs opened from now on are not heard.
     pub(crate) fn songs() -> Vec<Track> {
+        files()[..4].to_vec()
+    }
+    fn files() -> &'static [Track] {
         static SONGS: std::sync::LazyLock<Vec<Track>> = std::sync::LazyLock::new(|| {
             let dir = std::env::current_exe().unwrap().with_extension("songs");
             for name in ["HOME", "XDG_DATA_HOME", "LOCALAPPDATA", "SPOTIFY_DBRTS"] {
@@ -3744,22 +3754,24 @@ mod blends {
             std::env::set_var("SPOTIFY_ACCESS_TOKEN", "none");
             std::env::set_var("RUSTIFY_FIXTURE", &dir);
             std::fs::create_dir_all(&dir).unwrap();
-            let files: Vec<_> = ["a", "b", "c", "d"].map(|title| {
+            // One of six seconds comes after them.
+            let files: Vec<_> = [("a", 3u32), ("b", 3), ("c", 3), ("d", 3), ("long", 6)].map(|(title, seconds)| {
                 let path = dir.join(format!("{title}.wav"));
-                let mut wav = b"RIFF\xa4\xbb\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+                let bytes = seconds * 16_000;
+                let mut wav = [&b"RIFF"[..], &(bytes + 36).to_le_bytes(), b"WAVEfmt \x10\0\0\0\x01\0\x01\0"].concat();
                 wav.extend([8000u32, 16_000].map(u32::to_le_bytes).concat());
-                wav.extend(b"\x02\0\x10\0data\x80\xbb\0\0");
-                wav.extend((0..24_000).flat_map(|n| ((n % 80 - 40) as i16 * 200).to_le_bytes()));
+                wav.extend([&b"\x02\0\x10\0data"[..], &bytes.to_le_bytes()].concat());
+                wav.extend((0..bytes as i32 / 2).flat_map(|n| ((n % 80 - 40) as i16 * 200).to_le_bytes()));
                 std::fs::write(&path, wav).unwrap();
                 rustify_core::local_files::LocalFile {
-                    uri: format!("spotify:local:x:x:{title}:3"), path, title: title.into(),
-                    artist: String::new(), album: String::new(), duration_ms: 3000, playable: true, disk: None,
+                    uri: format!("spotify:local:x:x:{title}:{seconds}"), path, title: title.into(),
+                    artist: String::new(), album: String::new(), duration_ms: u64::from(seconds) * 1000, playable: true, disk: None,
                 }
             }).into();
             rustify_core::local_files::save_registry(&files).unwrap();
             files.iter().map(|f| f.as_track()).collect()
         });
-        SONGS.clone()
+        &SONGS
     }
 
     /// The songs, and a player that is neither heard nor signed in playing them.
@@ -3942,6 +3954,28 @@ mod blends {
         player.next();
         let state = until(&player, "next", |s| title(s) == "d" && s.playing);
         assert!(!state.mixing && state.position_ms < 1500);
+    }
+
+    #[test]
+    fn previous_starts_a_song_over_and_previous_song_leaves_it() {
+        let (player, tracks) = play(0);
+        player.play_context("Mix".into(), CONTEXT.into(), vec![tracks[0].clone(), files()[4].clone()], 1);
+        let late = |player: &Player| {
+            until(player, "the long song", |s| title(s) == "long" && s.playing);
+            player.seek_ms(3500);
+            until(player, "late in it", |s| s.position_ms > 3400);
+        };
+        late(&player);
+        player.previous();
+        let state = until(&player, "its start", |s| s.position_ms < 1000);
+        assert_eq!(title(&state), "long");
+        late(&player);
+        player.previous_song();
+        let first = until(&player, "the one before", |s| title(s) == "a" && s.playing);
+        // Nothing is before the first one, which plays on.
+        player.previous_song();
+        let state = until(&player, "a moment later", |s| s.position_ms > first.position_ms + 300);
+        assert_eq!((title(&state), state.playback_generation), ("a", first.playback_generation));
     }
 
     #[test]

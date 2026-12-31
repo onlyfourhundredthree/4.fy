@@ -930,6 +930,11 @@ impl Desk {
         // Leave provider loading/selection to the existing main player.
         !self.v.fullscreen && (self.audio.now_playing.is_some() || self.route==Route::Files)
     }
+    /// Whether what plays lets go to the song before (-1) or after it (1).
+    pub fn can_skip(&self, step: i8) -> bool {
+        let caps = self.mini_caps();
+        if step < 0 { caps.previous } else { caps.next }
+    }
     fn mini_caps(&self)->Caps {
         let has_track=self.audio.now_playing.is_some();
         if let Some(id)=self.remote_target() {

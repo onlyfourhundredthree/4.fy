@@ -118,6 +118,7 @@ impl Engine {
             | PlayerCommand::PlayTrack(_)
             | PlayerCommand::Next
             | PlayerCommand::Previous
+            | PlayerCommand::PreviousSong
             | PlayerCommand::PlayUpcoming(_)
             | PlayerCommand::Stop
             | PlayerCommand::PreviewMix { .. } => true,
