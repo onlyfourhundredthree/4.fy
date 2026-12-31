@@ -28,9 +28,11 @@ here=$(git tag -l --points-at "$sha" 'v*' | releases | tail -n 1)
 # themes and the page of Jam invites (site/). Themes that are built into the app are found from
 # the code that embeds them.
 app_changed() {
-  local embedded
+  local embedded changed
   embedded=$(grep -rhoE 'include_(str|bytes)!\("[./]*themes/[^"]+' crates | sed -E 's/^[^"]*"(\.\.\/)*//' | sort -u || true)
-  {
+  # All the names are read before the look at them. `| grep -q .` stopped at the first one, which
+  # ended the git that was still writing, and with pipefail that counted as nothing changed.
+  changed=$(
     git diff --name-only "$1" "$sha" -- . \
       ':(exclude)README.md' ':(exclude)CONTRIBUTING.md' ':(exclude)FOURIFY.md' ':(exclude)LICENSE' \
       ':(exclude).gitignore' ':(exclude).gitattributes' ':(exclude)skills-lock.json' \
@@ -39,7 +41,8 @@ app_changed() {
       # shellcheck disable=SC2086 # one path per word
       git diff --name-only "$1" "$sha" -- $embedded
     fi
-  } | grep -q .
+  )
+  [ -n "$changed" ]
 }
 
 needed=false
