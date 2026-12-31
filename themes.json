@@ -1,0 +1,44 @@
+{
+ "format": 1,
+ "themes": [
+  {
+   "id": "floating-island",
+   "css": "/**\n * @name Floating island\n * @author onlyfourhundredthree\n * @description The player is a piece of glass that floats at the bottom, and the song runs around it as light. It grows under the pointer. The rest is dark and calm.\n * @version 1.0.0\n * @base island\n */\n:root {\n  --radius: 28px;\n  --button-radius: 24px;\n  --cover-radius: 18px;\n  --gap: 18px;\n  --library-width: 340px;\n  --row-height: 56px;\n  --cover-size: 180px;\n  --cover-space: 20px;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-31",
+   "changed": "2026-12-31",
+   "pictures": [
+    "pictures/floating-island/1.jpg?8b67f29f",
+    "pictures/floating-island/2.jpg?e9e8977e",
+    "pictures/floating-island/3.jpg?73c9c54c",
+    "pictures/floating-island/4.jpg?2ddbcab2"
+   ]
+  },
+  {
+   "id": "liquid-glass",
+   "css": "/**\n * @name Liquid Glass\n * @author onlyfourhundredthree\n * @description One clear glass over the soft colors of the cover, and one color out of it. Nothing else.\n * @version 2.0.0\n * @base glass\n */\n:root {\n  --radius: 20px;\n  --button-radius: 24px;\n  --cover-radius: 8px;\n  --gap: 12px;\n  --library-width: 304px;\n  --row-height: 52px;\n  --cover-size: 155px;\n  --cover-space: 18px;\n\n  --blur: 28px;\n  --glass-tint: 0.22;\n  --refraction: 1;\n  --edge-light: 1;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-30",
+   "pictures": [
+    "pictures/liquid-glass/1.jpg?f96c64c0",
+    "pictures/liquid-glass/2.jpg?f56ca62b",
+    "pictures/liquid-glass/3.jpg?6c8f68fb",
+    "pictures/liquid-glass/4.jpg?fdb0e21f"
+   ]
+  },
+  {
+   "id": "spotify",
+   "css": "/**\n * @name Spotify\n * @author onlyfourhundredthree\n * @description Looks like the desktop app of Spotify: flat panels on black, green where something is on, and everything in the place you know. Lightest on the graphics card.\n * @version 1.0.0\n * @base spotify\n */\n:root {\n  --radius: 8px;\n  --button-radius: 24px;\n  --cover-radius: 6px;\n  --gap: 8px;\n  --library-width: 320px;\n  --row-height: 50px;\n  --cover-size: 155px;\n  --cover-space: 20px;\n}\n",
+   "avatar": "https://avatars.githubusercontent.com/u/175259539?v=4&s=96",
+   "created": "2026-12-25",
+   "changed": "2026-12-25",
+   "pictures": [
+    "pictures/spotify/1.jpg?3d062f61",
+    "pictures/spotify/2.jpg?053c6590",
+    "pictures/spotify/3.jpg?4e6d5ace",
+    "pictures/spotify/4.jpg?38069504"
+   ]
+  }
+ ]
+}
