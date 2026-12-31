@@ -148,13 +148,25 @@ fn playback_quality(
 
 /// How long Spotify sees a pause when a private session begins.
 const SWITCH_PAUSE: Duration = Duration::from_millis(1500);
+/// How long nothing may play before this device gives up its place: between two songs, or after
+/// one that failed. Given up at once, the place was free for another device at every song.
+const GAP: Duration = Duration::from_millis(1500);
+/// How long the player may take to get to a command.
+const TAKE_UP: Duration = Duration::from_secs(3);
+/// How long the music still counts as moved to a device that has stopped.
+const MOVED: Duration = Duration::from_secs(60);
 
 pub(super) struct Publisher {
     pub request: PutStateRequest,
     previous: Arc<PlayerState>,
     sent: Instant,
     dirty: bool,
-    activating: bool,
+    /// A command to play came: the player's `playback_generation` before it, and when.
+    activating: Option<(u64, Instant)>,
+    /// Since when nothing plays, while this device keeps its place.
+    gap: Option<Instant>,
+    /// The device the music was moved to from this one, and when it was last known to have it.
+    moved_to: Option<(String, Instant)>,
     pub yielding: bool,
     revision: i64,
     needs_state_updates: bool,
@@ -172,7 +184,9 @@ impl Publisher {
             previous: s,
             sent: Instant::now(),
             dirty: false,
-            activating: false,
+            activating: None,
+            gap: None,
+            moved_to: None,
             yielding: false,
             revision: 0,
             needs_state_updates: false,
@@ -205,9 +219,23 @@ impl Publisher {
         self.dirty = true;
     }
 
-    pub fn activate(&mut self) {
+    /// The player got a command to play, when its `playback_generation` was `before`. Until it
+    /// has changed, the player still tells of the song from before the command.
+    pub fn activate(&mut self, before: u64) {
         self.yielding = false;
-        self.activating = true;
+        self.moved_to = None;
+        self.activating = Some((before, Instant::now()));
+    }
+
+    /// The device that the listener moved the music to from this one, if `cluster` has it there
+    /// still, or it had it until a moment ago.
+    pub fn moved_to(&self, cluster: Option<&ClusterView>) -> Option<&str> {
+        let (id, seen) = self.moved_to.as_ref()?;
+        if self.request.is_active || self.activating.is_some() {
+            return None;
+        }
+        let active = cluster.map_or("", |c| c.active_device_id.as_str());
+        (active == id || active.is_empty() && seen.elapsed() < MOVED).then_some(id.as_str())
     }
 
     // Keep ownership across transport failures only. Registration is always
@@ -221,6 +249,11 @@ impl Publisher {
     }
 
     pub fn observe(&mut self, cluster: &Cluster) -> bool {
+        let active = cluster.active_device_id.as_str();
+        let elsewhere = !active.is_empty() && active != self.request.device.device_info.device_id;
+        if let Some((_, seen)) = self.moved_to.as_mut().filter(|(id, _)| id == active) {
+            *seen = Instant::now();
+        }
         if cluster.changed_timestamp_ms <= self.revision {
             return false;
         }
@@ -229,17 +262,16 @@ impl Publisher {
             self.dirty = true;
         }
         self.needs_state_updates = cluster.needs_state_updates;
-        if self.request.is_active
-            && !self.activating
-            && !self.yielding
-            && !cluster.active_device_id.is_empty()
-            && cluster.active_device_id != self.request.device.device_info.device_id
-        {
+        let yields = self.request.is_active && self.activating.is_none() && !self.yielding && elsewhere;
+        // From the device that took the music it may go on to a third one.
+        if yields || elsewhere && self.moved_to.is_some() {
+            self.moved_to = Some((active.into(), Instant::now()));
+        }
+        if yields {
             self.yielding = true;
             self.dirty = true;
-            return true;
         }
-        false
+        yields
     }
 
     /// Spotify tells Discord nothing about a private session, not even that one has begun. So the
@@ -273,13 +305,30 @@ impl Publisher {
         if self.yielding && active(&s) {
             return false;
         }
-        if self.activating && !active(&s) && !s.paused && s.error.is_none() {
-            return false;
+        if let Some((before, since)) = self.activating {
+            // The song from before would show up as paused here, and one that listens along with
+            // the listener would take that for the listener's own pause.
+            if s.playback_generation == before && since.elapsed() < TAKE_UP {
+                return false;
+            }
+            if !active(&s) && !s.paused && s.error.is_none() {
+                return false;
+            }
         }
         let is_active = !self.yielding
-            && (active(&s) || (s.paused && (was_active || self.activating) && controllable(&s)));
+            && (active(&s) || (s.paused && (was_active || self.activating.is_some()) && controllable(&s)));
+        let silent = !s.is_playing() && !s.audio_loading && !s.paused;
+        if was_active && !is_active && !self.yielding && silent
+            && self.gap.get_or_insert_with(Instant::now).elapsed() < GAP
+        {
+            return false;
+        }
+        self.gap = None;
         self.yielding = false;
-        self.activating = false;
+        self.activating = None;
+        if is_active {
+            self.moved_to = None;
+        }
         let elapsed = self.sent.elapsed().as_millis() as u64;
         let expected = old
             .position_ms
@@ -621,6 +670,120 @@ mod tests {
         assert!(!state.request.is_active);
         assert!(!state.registered(&Cluster::new()));
         assert!(!state.update(Arc::new(s)));
+        assert!(!state.request.is_active);
+    }
+
+    fn song(uri: &str) -> PlayerState {
+        PlayerState { now_playing: Some(Track { uri: uri.into(), ..Default::default() }), ..Default::default() }
+    }
+    const FIRST: &str = "spotify:track:3zOYmiNOuyDL0ClxJcEJ0T";
+    const SECOND: &str = "spotify:track:4zOYmiNOuyDL0ClxJcEJ0T";
+
+    #[test]
+    fn the_music_stays_on_the_device_it_was_moved_to() {
+        let seen = |active: &str, at| Cluster { active_device_id: active.into(), changed_timestamp_ms: at, ..Default::default() };
+        let view = |active: &str| ClusterView { active_device_id: active.into(), ..Default::default() };
+        let mut s = song(FIRST);
+        let mut phone = Publisher::new("phone", Arc::new(s.clone()));
+        // It never had the music: a song sent to it is for it.
+        phone.observe(&seen("pc", 1));
+        assert_eq!(phone.moved_to(Some(&view("pc"))), None);
+        s.playing = true;
+        assert!(phone.update(Arc::new(s.clone())));
+        assert_eq!(phone.moved_to(Some(&view("phone"))), None);
+
+        // The listener takes the music to the computer.
+        assert!(phone.observe(&seen("pc", 2)));
+        s.playing = false;
+        s.paused = true;
+        assert!(phone.update(Arc::new(s.clone())));
+        assert!(!phone.request.is_active);
+        assert_eq!(phone.moved_to(Some(&view("pc"))), Some("pc"));
+        // It has the music for a moment longer than Connect says, between two songs, say.
+        assert_eq!(phone.moved_to(Some(&view(""))), Some("pc"));
+        assert_eq!(phone.moved_to(None), Some("pc"));
+        assert_eq!(phone.moved_to(Some(&view("tv"))), None, "Connect knows nothing of the way there");
+        phone.moved_to.as_mut().unwrap().1 = Instant::now().checked_sub(MOVED).unwrap();
+        assert_eq!(phone.moved_to(Some(&view(""))), None);
+        assert_eq!(phone.moved_to(Some(&view("pc"))), Some("pc"), "a long song");
+        // The same news again tells that it still has it.
+        assert!(!phone.observe(&seen("pc", 2)));
+        assert_eq!(phone.moved_to(Some(&view(""))), Some("pc"));
+        // And on to a third one.
+        phone.observe(&seen("", 3));
+        phone.observe(&seen("tv", 4));
+        assert_eq!(phone.moved_to(Some(&view("tv"))), Some("tv"));
+
+        // Moved back, or played here again by hand, the music is here.
+        let mut by_hand = PlayerState { playing: true, paused: false, ..s.clone() };
+        assert!(phone.update(Arc::new(by_hand.clone())));
+        assert_eq!(phone.moved_to(Some(&view("tv"))), None);
+        assert!(phone.observe(&seen("tv", 5)));
+        by_hand.playing = false;
+        by_hand.paused = true;
+        assert!(phone.update(Arc::new(by_hand)));
+        assert_eq!(phone.moved_to(Some(&view("tv"))), Some("tv"));
+        phone.activate(0);
+        assert_eq!(phone.moved_to(Some(&view("tv"))), None);
+    }
+
+    #[test]
+    fn a_command_does_not_tell_of_the_song_from_before() {
+        let mut s = PlayerState { paused: true, playback_generation: 7, ..song(FIRST) };
+        let mut state = Publisher::new("desk", Arc::new(s.clone()));
+        state.acknowledge("phone".into(), 3);
+        state.activate(7);
+        assert!(!state.update(Arc::new(s.clone())), "still the song that was paused here");
+        assert!(!state.request.is_active);
+        s = PlayerState { audio_loading: true, playback_generation: 8, ..song(SECOND) };
+        assert!(state.update(Arc::new(s.clone())));
+        let p = &state.request.device.player_state;
+        assert_eq!((p.track.uri.as_str(), p.is_paused), (SECOND, false));
+        assert_eq!((state.request.is_active, state.request.last_command_message_id), (true, 3));
+
+        // Moved here paused, the new song shows up as paused.
+        let mut state = Publisher::new("desk", Arc::new(s.clone()));
+        state.activate(8);
+        s = PlayerState { paused: true, playback_generation: 9, ..song(FIRST) };
+        assert!(state.update(Arc::new(s.clone())));
+        assert!(state.request.is_active && state.request.device.player_state.is_paused);
+
+        // A player that does not get to it holds nothing up for long.
+        let mut state = Publisher::new("desk", Arc::new(s.clone()));
+        state.activate(9);
+        assert!(!state.update(Arc::new(s.clone())));
+        state.activating = Some((9, Instant::now().checked_sub(TAKE_UP).unwrap()));
+        assert!(state.update(Arc::new(s)));
+    }
+
+    #[test]
+    fn the_place_is_kept_between_two_songs() {
+        let mut s = PlayerState { playing: true, ..song(FIRST) };
+        let mut state = Publisher::new("desk", Arc::new(PlayerState::default()));
+        assert!(state.update(Arc::new(s.clone())));
+        s.playing = false;
+        s.finished_serial = 1;
+        assert!(!state.update(Arc::new(s.clone())));
+        assert!(state.request.is_active);
+        let next = PlayerState { audio_loading: true, finished_serial: 1, ..song(SECOND) };
+        assert!(state.update(Arc::new(next)));
+        assert!(state.request.is_active && state.gap.is_none());
+        assert_eq!(state.request.device.player_state.track.uri, SECOND);
+
+        // After the last song it is given up all the same.
+        s.finished_serial = 2;
+        assert!(!state.update(Arc::new(s.clone())));
+        state.gap = Instant::now().checked_sub(GAP);
+        assert!(state.update(Arc::new(s.clone())));
+        assert!(!state.request.is_active);
+        assert_eq!(state.request.put_state_reason, PutStateReason::BECAME_INACTIVE.into());
+        assert!(!state.update(Arc::new(s)));
+
+        // A device that takes the music gets the place at once.
+        let mut state = Publisher::new("desk", Arc::new(PlayerState::default()));
+        assert!(state.update(Arc::new(PlayerState { playing: true, ..song(FIRST) })));
+        assert!(state.observe(&Cluster { active_device_id: "phone".into(), changed_timestamp_ms: 1, ..Default::default() }));
+        assert!(state.update(Arc::new(PlayerState { finished_serial: 1, ..song(FIRST) })));
         assert!(!state.request.is_active);
     }
 

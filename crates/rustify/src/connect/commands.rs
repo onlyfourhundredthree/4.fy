@@ -33,6 +33,9 @@ fn route(uri: &str) -> Option<Route> {
     .then(|| Route::item(uri))
 }
 
+/// How many songs after the one that plays are asked for one by one.
+const NEXT: usize = 20;
+
 #[derive(Default)]
 struct Selection {
     context: String,
@@ -43,6 +46,8 @@ struct Selection {
     paused: bool,
     options: Value,
     queue: Vec<String>,
+    /// The songs that the other device had next in its list.
+    next: Vec<String>,
 }
 
 impl Selection {
@@ -102,6 +107,10 @@ impl Selection {
             position = position.saturating_add((elapsed as f64 * speed) as u64);
         }
         let opts = &data.options;
+        // The first page has the song itself too, and what comes after it is next.
+        let page = data.current_session.context.pages.first().map_or(&[][..], |p| &p.tracks[..]);
+        let after = page.iter().position(|t| t.uri == uri).map_or(0, |i| i + 1);
+        let next = page[after..].iter().filter(|t| item(&t.uri)).take(NEXT).map(|t| t.uri.clone()).collect();
         Some(Self {
             context: data.current_session.context.uri.clone(),
             uri,
@@ -118,29 +127,79 @@ impl Selection {
                 .take(20)
                 .map(|t| t.uri.clone())
                 .collect(),
+            next,
             ..Default::default()
         })
     }
 
-    fn cached_transfer(&self, jobs: &Jobs, cluster: Option<&ClusterView>) -> Option<PlayerCommand> {
-        let current = {
-            let cache = jobs.tracks.lock().ok()?;
-            cache.get(&self.uri).cloned()?
+    /// What plays after the song, each once, as `cluster` or the command itself tells it.
+    fn upcoming(&self, cluster: Option<&ClusterView>) -> Vec<String> {
+        // What Connect knew last may be of another song by now.
+        let told = cluster.filter(|c| c.player.track.uri == self.uri);
+        let told = told.into_iter().flat_map(|c| c.player.next.iter().map(|t| &t.uri));
+        let mut seen = std::collections::HashSet::from([&self.uri]);
+        told.chain(&self.queue).chain(&self.next).filter(|u| item(u) && seen.insert(u)).cloned().collect()
+    }
+
+    /// Asks Spotify for the songs `uris` that nobody asked for yet, as the window does ahead for
+    /// what plays on another device, while it is open.
+    async fn know(jobs: &Jobs, uris: &[String]) {
+        let unknown: Vec<String> = match jobs.tracks.lock() {
+            Ok(known) => uris.iter().filter(|u| u.starts_with("spotify:track:") && !known.contains_key(*u)).cloned().collect(),
+            Err(_) => return,
         };
-        let mut tracks = vec![current.clone()];
-        let mut seen = std::collections::HashSet::from([self.uri.clone()]);
-        let upcoming = cluster
-            .into_iter()
-            .flat_map(|c| c.player.next.iter().map(|t| t.uri.as_str()))
-            .chain(self.queue.iter().map(String::as_str));
-        let cache = jobs.tracks.lock().ok()?;
-        for uri in upcoming {
-            if item(uri) && seen.insert(uri.to_string()) {
-                if let Some(track) = cache.get(uri) {
-                    tracks.push(track.clone());
+        if unknown.is_empty() {
+            return;
+        }
+        let found = load_tracks(&jobs.api, &unknown).await;
+        if let Ok(mut known) = jobs.tracks.lock() {
+            for (uri, track) in unknown.into_iter().zip(found) {
+                if track.playable && track.title != "Unavailable track" {
+                    known.insert(uri, track);
                 }
             }
         }
+    }
+
+    /// Plays on after the song with the ones the other device had `next`, and then with the rest
+    /// of the list. The song itself does not wait for them.
+    async fn go_on(self, jobs: Jobs, player: Player, context: String, next: Vec<String>) {
+        let send = |tracks: Vec<Track>| {
+            if !tracks.is_empty() {
+                player.send(PlayerCommand::ExtendContext { uri: context.clone(), tracks })
+            }
+        };
+        let next = &next[..next.len().min(NEXT)];
+        Self::know(&jobs, next).await;
+        send(jobs.tracks.lock().map_or(Vec::new(), |known| next.iter().filter_map(|u| known.get(u).cloned()).collect()));
+        let Some(r) = route(&self.context).filter(|_| self.context != rustify_core::dj::URI) else { return };
+        if let Ok(page) = jobs.fetch(&r).await {
+            send(self.rest(&page, next))
+        }
+    }
+
+    /// The songs of the whole list `page` that are still to come. The ones before the song too,
+    /// where the list starts over or plays in any order.
+    fn rest(&self, page: &Page, next: &[String]) -> Vec<Track> {
+        let Some((_, _, tracks)) = page.playback() else { return Vec::new() };
+        let place = |uri: &String| tracks.iter().position(|t| t.uri == *uri);
+        let here = match self.select(page) {
+            Some(PlayerCommand::Transfer { index, .. }) => Some(index),
+            // A song from the queue is not in the list, but the ones after it are.
+            _ => next.iter().find_map(place),
+        };
+        let Some(here) = here else { return Vec::new() };
+        let around = ["shuffling_context", "repeating_context"].iter().any(|o| self.options[*o] == true);
+        let before = if around { &tracks[..here] } else { &[] };
+        [&tracks[here + 1..], before].concat()
+    }
+
+    fn cached_transfer(&self, jobs: &Jobs, cluster: Option<&ClusterView>) -> Option<PlayerCommand> {
+        let cache = jobs.tracks.lock().ok()?;
+        let current = cache.get(&self.uri).cloned()?;
+        let mut tracks = vec![current.clone()];
+        // Up to the first song that is not known yet: the ones after it come later, in order.
+        tracks.extend(self.upcoming(cluster).iter().map_while(|u| cache.get(u).cloned()));
         let label = cluster
             .and_then(|c| {
                 ["context_description", "context_title"]
@@ -239,6 +298,13 @@ impl Selection {
     }
 }
 
+/// Whether `c` plays songs by themselves through the web API of Spotify, as Discord does for the
+/// one who listens along with a friend: every song of the friend comes this way.
+pub(super) fn from_an_app(c: &Value) -> bool {
+    let kind = text(&c["context"]["uri"]).split(':').nth(1).unwrap_or_default();
+    c["endpoint"] == "play" && kind.replace('-', "") == "webapi"
+}
+
 /// What a command asks for, without telling what is played: for the log.
 pub(super) fn shape(c: &Value) -> String {
     let word = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(24).collect::<String>();
@@ -294,10 +360,20 @@ pub(super) async fn apply(
             } else {
                 Selection::play(c)
             };
+            // The sound of the song loads while Spotify is still asked for its name.
+            if !sel.paused && item(&sel.uri) {
+                player.prefetch(&sel.uri);
+            }
             if endpoint == "transfer" {
+                Selection::know(jobs, std::slice::from_ref(&sel.uri)).await;
                 if let Some(cmd) = sel.cached_transfer(jobs, cluster) {
                     options(&sel.options, player);
+                    let (next, context) = (sel.upcoming(cluster), match &cmd {
+                        PlayerCommand::Transfer { uri, .. } => uri.clone(),
+                        _ => String::new(),
+                    });
                     player.send(cmd);
+                    tokio::spawn(sel.go_on(jobs.clone(), player.clone(), context, next));
                     return Some(());
                 }
             }
@@ -427,6 +503,69 @@ mod tests {
         let c = json!({"endpoint":"play","context":{"uri":"spotify:album:secret","pages":[{"tracks":[{"uri":URI}]}]},"options":{"skip_to":{"track_uri":URI}}});
         assert_eq!(shape(&c), "play context=album pages=1 tracks=1 skip=track_uri track=track options=skip_to");
         assert_eq!(shape(&json!({})), " context=none pages=0 tracks=0 skip= track=none options=");
+    }
+
+    /// The address of a song with this number.
+    fn uri(n: usize) -> String {
+        format!("spotify:track:{n:022}")
+    }
+
+    #[test]
+    fn songs_from_an_outside_app_are_told_apart() {
+        let play = |context: &str| json!({"endpoint":"play","context":{"uri":context,"pages":[{"tracks":[{"uri":URI}]}]}});
+        assert!(from_an_app(&play("spotify:web-api:1234")) && from_an_app(&play("spotify:webapi")));
+        // Another Spotify that plays a list here, or moves the music here, means this device.
+        for context in ["spotify:playlist:3zOYmiNOuyDL0ClxJcEJ0T", URI, ""] {
+            assert!(!from_an_app(&play(context)), "{context}");
+        }
+        for endpoint in ["transfer", "pause", "resume", "add_to_queue"] {
+            assert!(!from_an_app(&json!({"endpoint":endpoint,"context":{"uri":"spotify:web-api:1234"}})), "{endpoint}");
+        }
+    }
+
+    #[test]
+    fn a_transfer_tells_what_comes_next() {
+        let mut data = TransferState::new();
+        data.playback.mut_or_insert_default().current_track.mut_or_insert_default().uri = uri(2);
+        let track = |uri: String| ContextTrack { uri, ..Default::default() };
+        data.queue.mut_or_insert_default().tracks = vec![track(uri(9))];
+        data.current_session.mut_or_insert_default().context.mut_or_insert_default().pages =
+            vec![ContextPage { tracks: vec![track(uri(1)), track(uri(2)), track(uri(3)), track("spotify:local:x".into()), track(uri(4))], ..Default::default() }];
+        let c = json!({"data":STANDARD.encode(data.write_to_bytes().unwrap())});
+        let sel = Selection::transfer(&c, 1).unwrap();
+        assert_eq!(sel.next, [uri(3), uri(4)]);
+        assert_eq!(sel.upcoming(None), [uri(9), uri(3), uri(4)]);
+
+        // What Connect tells comes first, if it is of this song.
+        let next = |n| connect_track(uri(n));
+        let mut cluster = ClusterView::default();
+        cluster.player.track = next(2);
+        cluster.player.next = vec![next(9), next(5), next(2), next(3)];
+        assert_eq!(sel.upcoming(Some(&cluster)), [uri(9), uri(5), uri(3), uri(4)]);
+        cluster.player.track = next(1);
+        assert_eq!(sel.upcoming(Some(&cluster)), [uri(9), uri(3), uri(4)]);
+    }
+    fn connect_track(uri: String) -> RemoteTrackView {
+        RemoteTrackView { uri, ..Default::default() }
+    }
+
+    #[test]
+    fn the_rest_of_the_list_follows_a_moved_song() {
+        let tracks = (0..6).map(|n| Track { uri: uri(n), playable: true, duration_ms: 90000, ..Default::default() }).collect();
+        let page = Page::List(PlaylistPage { tracks, ..Default::default() });
+        let rest = |song: usize, options: Value, next: &[String]| {
+            let sel = Selection { uri: uri(song), options, ..Default::default() };
+            sel.rest(&page, next).into_iter().map(|t| t.uri).collect::<Vec<_>>()
+        };
+        assert_eq!(rest(3, json!({}), &[]), [uri(4), uri(5)]);
+        assert_eq!(rest(5, json!({"repeating_context":false}), &[]), [""; 0]);
+        // Starting over, or in any order, the songs from before come too.
+        for option in ["repeating_context", "shuffling_context"] {
+            assert_eq!(rest(3, json!({option:true}), &[]), [uri(4), uri(5), uri(0), uri(1), uri(2)]);
+        }
+        // A song from the queue: the list goes on where the other device was in it.
+        assert_eq!(rest(8, json!({}), &[uri(9), uri(4)]), [uri(5)]);
+        assert_eq!(rest(8, json!({}), &[uri(9)]), [""; 0]);
     }
 
     #[test]

@@ -317,7 +317,7 @@ mod linux {
     }
 
     impl Media {
-        pub fn start(_w: &Window, player: &Player) -> Option<Self> {
+        pub fn start(_w: &Window, player: &Player, _remote: crate::connect::Remote) -> Option<Self> {
             Self::attach(player)
         }
 
@@ -900,7 +900,7 @@ mod macos {
             self.artwork = None;
         }
 
-        pub fn start(_w: &Window, player: &Player) -> Option<Self> {
+        pub fn start(_w: &Window, player: &Player, _remote: crate::connect::Remote) -> Option<Self> {
             let center = unsafe { MPRemoteCommandCenter::sharedCommandCenter() };
             let info = unsafe { MPNowPlayingInfoCenter::defaultCenter() };
             let (art_tx, art_rx) = spawn_art_worker();
@@ -1381,6 +1381,7 @@ mod shown {
 #[cfg(target_os = "android")]
 mod android {
     use super::shown::{playing, Shown, Song};
+    use crate::connect::Remote;
     use rust_glass::android::jni::{self, objects::{JClass, JObject, JValue}, JNIEnv};
     use rust_glass::winit::window::Window;
     use rustify_player::{Player, PlayerState};
@@ -1395,12 +1396,14 @@ mod android {
     const NEXT: i32 = 3;
     const PREVIOUS: i32 = 4;
     const SEEK: i32 = 5;
+    /// Android gives back the sound it took for a call, say, and the song plays on.
+    const RESUME: i32 = 6;
 
     const SERVICE: &str = "app.fourify.player.PlaybackService";
     const MAX_ART_BYTES: usize = 8 * 1024 * 1024;
 
     /// The player that the buttons are for, while there is a [`Media`].
-    static TARGET: Mutex<Option<(Player, Arc<AtomicI8>)>> = Mutex::new(None);
+    static TARGET: Mutex<Option<(Player, Arc<AtomicI8>, Remote)>> = Mutex::new(None);
 
     /// A button of the notification, the lock screen, a headset or a car. Java calls it on its
     /// main thread, where it must not wait: the player only gets a message.
@@ -1416,12 +1419,14 @@ mod android {
     }
 
     fn command(what: i32, arg: i64) {
-        let Some((p, direction)) = TARGET.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+        let Some((p, direction, remote)) = TARGET.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
             return;
         };
         let a = p.snapshot();
         match what {
-            PLAY if !a.is_playing() && !a.audio_loading && a.now_playing.is_some() => p.toggle_pause(),
+            // The listener has moved the music to another device meanwhile, where it stays.
+            RESUME if remote.other().is_some() => {}
+            PLAY | RESUME if !a.is_playing() && !a.audio_loading && a.now_playing.is_some() => p.toggle_pause(),
             PAUSE if a.is_playing() => p.toggle_pause(),
             NEXT => {
                 direction.store(1, Ordering::Relaxed);
@@ -1452,16 +1457,16 @@ mod android {
         fn drop(&mut self) {
             let _ = self.hide();
             let mut target = TARGET.lock().unwrap_or_else(|e| e.into_inner());
-            if target.as_ref().is_some_and(|(_, d)| Arc::ptr_eq(d, &self.direction)) {
+            if target.as_ref().is_some_and(|(_, d, _)| Arc::ptr_eq(d, &self.direction)) {
                 *target = None
             }
         }
     }
 
     impl Media {
-        pub fn start(_w: &Window, player: &Player) -> Option<Self> {
+        pub fn start(_w: &Window, player: &Player, remote: Remote) -> Option<Self> {
             let direction = Arc::new(AtomicI8::new(0));
-            *TARGET.lock().unwrap_or_else(|e| e.into_inner()) = Some((player.clone(), direction.clone()));
+            *TARGET.lock().unwrap_or_else(|e| e.into_inner()) = Some((player.clone(), direction.clone(), remote));
             let (art_tx, art_rx) = art_worker();
             Some(Self { shown: None, art_tx, art_rx, art: None, direction })
         }
@@ -1611,7 +1616,7 @@ pub struct Media {
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
 impl Media {
-    pub fn start(_w: &Window, _player: &Player) -> Option<Self> {
+    pub fn start(_w: &Window, _player: &Player, _remote: connect::Remote) -> Option<Self> {
         None
     }
     pub fn sync(&mut self, _a: &PlayerState) -> Result<(), ()> {
@@ -1703,13 +1708,13 @@ impl Drop for Media {
 }
 #[cfg(windows)]
 impl Media {
-    pub fn start(w: &Window, player: &Player) -> Option<Self> {
+    pub fn start(w: &Window, player: &Player, remote: connect::Remote) -> Option<Self> {
         let RawWindowHandle::Win32(handle) = w.window_handle().ok()?.as_raw() else {
             return None;
         };
-        Self::attach(HWND(handle.hwnd.get() as _), player).ok()
+        Self::attach(HWND(handle.hwnd.get() as _), player, remote).ok()
     }
-    fn attach(hwnd: HWND, player: &Player) -> Result<Self> {
+    fn attach(hwnd: HWND, player: &Player, remote: connect::Remote) -> Result<Self> {
         let api = factory::<Controls, ISystemMediaTransportControlsInterop>()?;
         // The winit host owns this HWND for the entire media session.
         let controls: Controls = unsafe { api.GetForWindow(hwnd)? };
@@ -1721,10 +1726,21 @@ impl Media {
         let p = player.clone();
         let direction = Arc::new(AtomicI8::new(0));
         let dir = direction.clone();
+        let away = remote.clone();
         let keys = controls.ButtonPressed(&TypedEventHandler::<Controls, Press>::new(
             move |_, args| {
                 if let Some(event) = args.as_ref() {
-                    if let Some(cmd) = command(event.Button()?, p.snapshot().is_playing()) {
+                    let a = p.snapshot();
+                    if let Some((id, playing)) = elsewhere(&away, &a) {
+                        if let Some(endpoint) = remote_command(event.Button()?, playing) {
+                            match endpoint {
+                                "skip_next" => dir.store(1, Ordering::Relaxed),
+                                "skip_prev" => dir.store(-1, Ordering::Relaxed),
+                                _ => (),
+                            }
+                            away.send(&id, serde_json::json!({ "endpoint": endpoint }))
+                        }
+                    } else if let Some(cmd) = command(event.Button()?, a.is_playing()) {
                         match cmd {
                             PlayerCommand::Next => dir.store(1, Ordering::Relaxed),
                             PlayerCommand::Previous => dir.store(-1, Ordering::Relaxed),
@@ -1741,10 +1757,13 @@ impl Media {
             .PlaybackPositionChangeRequested(&TypedEventHandler::<Controls, Seek>::new(
                 move |_, args| {
                     if let Some(e) = args.as_ref() {
-                        p.seek_ms(
-                            (e.RequestedPlaybackPosition()?.Duration.max(0) as u64 / 10000)
-                                .min(p.snapshot().duration_ms),
-                        )
+                        let to = e.RequestedPlaybackPosition()?.Duration.max(0) as u64 / 10000;
+                        let a = p.snapshot();
+                        if let Some((id, _)) = elsewhere(&remote, &a) {
+                            remote.send(&id, serde_json::json!({ "endpoint": "seek_to", "value": to, "position": to }))
+                        } else {
+                            p.seek_ms(to.min(a.duration_ms))
+                        }
                     }
                     Ok(())
                 },
@@ -1895,6 +1914,38 @@ fn command(button: Button, running: bool) -> Option<PlayerCommand> {
         Button::Stop => PlayerCommand::Stop,
         _ => return None,
     })
+}
+/// The device that the media keys are for when it is not this one, and whether it plays: the one
+/// that has the music, as for the buttons in the window. Without it a key for the next song took
+/// the music away from there.
+#[cfg(windows)]
+fn elsewhere(remote: &connect::Remote, local: &PlayerState) -> Option<(String, bool)> {
+    if local.is_playing() || local.audio_loading {
+        return None;
+    }
+    remote.other()
+}
+/// What a media key asks of another device, in the words of Connect. The key for play and pause
+/// comes as `Play` while the window is hidden, since Windows then knows of the song here only.
+#[cfg(windows)]
+fn remote_command(button: Button, playing: bool) -> Option<&'static str> {
+    Some(match button {
+        Button::Play if !playing => "resume",
+        Button::Play | Button::Pause | Button::Stop if playing => "pause",
+        Button::Next => "skip_next",
+        Button::Previous => "skip_prev",
+        _ => return None,
+    })
+}
+#[cfg(windows)]
+#[test]
+fn media_keys_steer_the_device_that_plays() {
+    let asks = |button, playing| remote_command(button, playing);
+    assert_eq!((asks(Button::Play, false), asks(Button::Play, true)), (Some("resume"), Some("pause")));
+    // A pause never starts anything.
+    assert_eq!((asks(Button::Pause, true), asks(Button::Pause, false)), (Some("pause"), None));
+    assert_eq!((asks(Button::Stop, true), asks(Button::Stop, false)), (Some("pause"), None));
+    assert_eq!((asks(Button::Next, true), asks(Button::Previous, false)), (Some("skip_next"), Some("skip_prev")));
 }
 #[cfg(windows)]
 #[test]

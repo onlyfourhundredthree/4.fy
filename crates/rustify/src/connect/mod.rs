@@ -69,6 +69,10 @@ fn diagnostic(event: &str, detail: u64) {
 /// How long Connect waits for the access token, and for Spotify to take this device.
 const TOKEN_WAIT: Duration = Duration::from_secs(10);
 const REGISTER_WAIT: Duration = Duration::from_secs(20);
+/// How long another device may take to answer a command that came here and is for it.
+const PASS_WAIT: Duration = Duration::from_secs(5);
+/// How long after a move of the music that failed it is tried once more.
+const AGAIN: Duration = Duration::from_millis(600);
 
 /// The access token, without cutting off a refresh that is under way: that goes on by itself,
 /// since a refresh stopped halfway may lose the token Spotify has just handed out instead.
@@ -890,6 +894,27 @@ pub struct Receiver {
     seen: bool,
 }
 
+/// The other device that has the music, for what works away from the window: the media keys, and
+/// Android.
+#[derive(Clone)]
+pub struct Remote {
+    commands: tokio::sync::mpsc::UnboundedSender<Request>,
+    state: watch::Receiver<ConnectState>,
+}
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Remote {
+    /// Its id, and whether it plays now. None while this device has the music, or nobody.
+    pub fn other(&self) -> Option<(String, bool)> {
+        let s = self.state.borrow();
+        let c = s.cluster.as_ref().filter(|c| s.enabled && s.connected && c.active_is_remote(&s.local_id))?;
+        c.active().filter(|d| !d.is_offline)?;
+        Some((c.active_device_id.clone(), c.player.is_active_playing()))
+    }
+    pub fn send(&self, target: &str, command: Value) {
+        let _ = self.commands.send(Request::Command { target: target.into(), command });
+    }
+}
+
 fn set_status(tx: &watch::Sender<ConnectState>, status: &str) {
     if tx.borrow().status != status {
         tx.send_modify(|s| s.status = status.into());
@@ -1139,6 +1164,9 @@ impl Receiver {
         }
         self.seen = true;
         Some(self.state.borrow_and_update().clone())
+    }
+    pub fn remote(&self) -> Remote {
+        Remote { commands: self.commands.clone(), state: self.state.clone() }
     }
     fn command(&self, target: &str, command: Value) {
         if target.is_empty() {
@@ -1418,7 +1446,18 @@ impl Link {
                                 matches!(cmd["endpoint"].as_str(), Some("transfer" | "play"));
                             let cluster = view.borrow().cluster.clone();
                             let began = Instant::now();
-                            if (start || (state.request.is_active && !state.yielding))
+                            // Discord goes on telling the device it knows to play every new song,
+                            // also when the listener has moved the music to another one.
+                            let there = state.moved_to(cluster.as_ref()).filter(|_| commands::from_an_app(cmd));
+                            let passed = match there {
+                                Some(id) => matches!(timeout(PASS_WAIT, self.client.send_command(id, cmd)).await, Ok(Ok(()))),
+                                None => false,
+                            };
+                            let before = player.snapshot().playback_generation;
+                            if passed {
+                                last_key = key.into();
+                                success = true;
+                            } else if (start || (state.request.is_active && !state.yielding))
                                 && timeout(
                                     Duration::from_secs(8),
                                     commands::apply(cmd, jobs, player, cluster.as_ref()),
@@ -1436,13 +1475,14 @@ impl Link {
                                     body["message_id"].as_u64().unwrap_or_default() as u32,
                                 );
                                 if start {
-                                    state.activate();
+                                    state.activate(before);
                                 }
                                 last_key = key.into();
                                 success = true;
                             }
                             if start || !success {
-                                let event = format!("{} {}", if success { "Command" } else { "Refused" }, commands::shape(cmd));
+                                let done = if passed { "Passed on" } else if success { "Command" } else { "Refused" };
+                                let event = format!("{done} {}", commands::shape(cmd));
                                 diagnostic(&event, began.elapsed().as_millis() as u64);
                             }
                         }
@@ -1490,14 +1530,22 @@ async fn handle_request(req: Request, client: &Client, view: &watch::Sender<Conn
             }
             let _ = completion.send(ack);
         }
-        Request::Transfer { from, to, paused } => match client.transfer(&from, &to, paused).await {
-            Ok(()) => {
-                if let Ok(cluster) = client.cluster().await {
-                    publish_cluster(view, &cluster, &client.id, None);
-                }
+        Request::Transfer { from, to, paused } => {
+            let mut moved = client.transfer(&from, &to, paused).await;
+            // Such as an access token that has just run out, or a phone that was asleep.
+            if moved.is_err_and(|e| !matches!(e, "Rate limited" | "Connect access denied")) {
+                tokio::time::sleep(AGAIN).await;
+                moved = client.transfer(&from, &to, paused).await;
             }
-            Err(e) => set_error(view, e),
-        },
+            match moved {
+                Ok(()) => {
+                    if let Ok(cluster) = client.cluster().await {
+                        publish_cluster(view, &cluster, &client.id, None);
+                    }
+                }
+                Err(e) => set_error(view, e),
+            }
+        }
         Request::Volume { target, raw } => match client.set_volume(&target, raw).await {
             Ok(()) => optimistic_volume(view, &target, raw),
             Err("Volume is controlled on the device") => {}

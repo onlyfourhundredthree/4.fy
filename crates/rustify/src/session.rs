@@ -2483,10 +2483,14 @@ impl Desk {
             self.v.media_tried = false
         } else if !self.v.media_tried {
             self.v.media_tried = true;
-            self.media = media::Media::start(w, &self.player)
+            self.media = media::Media::start(w, &self.player, self.connect.remote())
         }
         if let Some(m) = &mut self.media {
-            self.v.media_error = m.sync(&self.audio).is_err()
+            // The notification of a phone is for the sound of the phone itself. With the song of
+            // another device in it, the phone took the sound away from its other apps, and started
+            // to play by itself after a call.
+            let shown = if cfg!(target_os = "android") { &self.local } else { &self.audio };
+            self.v.media_error = m.sync(shown).is_err()
         }
         if self.v.fullscreen != w.fullscreen().is_some() {
             chrome::native_frame(w, !self.v.fullscreen);

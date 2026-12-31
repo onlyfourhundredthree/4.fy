@@ -2377,10 +2377,11 @@ impl Engine {
     /// Applies commands that don't need an active audio stream. Returns true if
     /// the command changed playback context / requested a new track.
     fn apply_meta_command(&mut self, cmd: PlayerCommand) -> bool {
-        // A snippet has nothing to do with what plays.
+        // A snippet has nothing to do with what plays, nor do the songs that come after it.
         if !matches!(
             &cmd,
             PlayerCommand::Transfer { .. } | PlayerCommand::Audition { .. } | PlayerCommand::StopAudition | PlayerCommand::SetSound(_)
+                | PlayerCommand::Prefetch(_) | PlayerCommand::ExtendContext { .. }
         ) {
             self.transfer_sync = None;
         }
@@ -4053,6 +4054,27 @@ mod blends {
         // Nonsense out of a file does no harm.
         engine.apply_meta_command(PlayerCommand::SetSound(Sound { speed: f32::NAN, hall: 9. }));
         assert_eq!(engine.sound(), Sound { speed: 1., hall: 1. });
+    }
+
+    #[test]
+    fn the_rest_of_the_list_comes_while_a_moved_song_loads() {
+        let (mut engine, _tx, _load) = loading();
+        let list = "spotify:album:x";
+        let moved = PlayerCommand::Transfer {
+            label: "list".into(), uri: list.into(), tracks: vec![track("b")], index: 0, position_ms: 90_000, paused: false,
+        };
+        assert!(engine.apply_meta_command(moved));
+        let generation = engine.state.playback_generation;
+        let rest = |uri: &str, songs: &[&str]| PlayerCommand::ExtendContext { uri: uri.into(), tracks: songs.iter().map(|s| track(s)).collect() };
+        engine.apply_meta_command(PlayerCommand::Prefetch(String::new()));
+        engine.apply_meta_command(rest(list, &["c"]));
+        engine.apply_meta_command(rest(list, &["c", "d", "b"]));
+        engine.apply_meta_command(rest("spotify:album:other", &["e"]));
+        let songs: Vec<&str> = engine.queue.context_tracks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(songs, ["b", "c", "d"], "each once, and only for this list");
+        assert_eq!((engine.state.playback_generation, engine.pending_seek), (generation, Some(90_000)));
+        assert!(engine.transfer_sync.is_some(), "it still catches up with the time it took to load");
+        assert_eq!(engine.pending.as_ref().map(|t| t.title.as_str()), Some("b"));
     }
 
     #[test]

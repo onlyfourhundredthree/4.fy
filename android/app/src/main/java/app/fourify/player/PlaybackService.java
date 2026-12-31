@@ -45,6 +45,8 @@ import android.util.Log;
 public class PlaybackService extends Service {
     /** What a button asks of the player. media.rs has the same numbers. */
     static final int PLAY = 1, PAUSE = 2, NEXT = 3, PREVIOUS = 4, SEEK = 5;
+    /** The sound is back after a call, say. The player stays quiet if the music moved meanwhile. */
+    static final int RESUME = 6;
 
     static {
         // GameActivity has loaded the library already. This ties command() to it all the same.
@@ -259,7 +261,7 @@ public class PlaybackService extends Service {
                 lostForNow = false;
                 if (resumeOnGain) {
                     resumeOnGain = false;
-                    command(PLAY, 0);
+                    command(RESUME, 0);
                 }
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
