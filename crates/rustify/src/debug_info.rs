@@ -2,7 +2,7 @@
 //!
 //! The text ends up in public issues, so every field is listed here by hand: no account, paths,
 //! host, device or song names, and no raw error texts.
-use crate::{model::*, updater::CURRENT_VERSION, Desk};
+use crate::{check::Check, model::*, trouble, updater::CURRENT_VERSION, Desk};
 use rust_glass::{prelude::*, winit::{raw_window_handle::{HasWindowHandle, RawWindowHandle}, window::Window}, FrameTimes};
 use rustify_player::PlayerState;
 use std::collections::VecDeque;
@@ -81,7 +81,7 @@ fn known(fact: Option<impl ToString>) -> String {
 }
 
 /// Everything a bug report needs, as a Markdown list. Reads the system, so call it on a click only.
-pub fn text(ctx: &Context, window: Option<&Window>, frame: &FrameInfo, frames: &Frames, extra: &Extras, audio: &PlayerState) -> String {
+pub fn text(ctx: &Context, window: Option<&Window>, frame: &FrameInfo, frames: &Frames, extra: &Extras, audio: &PlayerState, check: &Check) -> String {
     let s = system();
     let gib = |bytes: Option<u64>| known(bytes.map(|b| format!("{:.1} GiB", b as f64 / (1u64 << 30) as f64)));
     let ms = |t: f32| format!("{t:.1} ms");
@@ -135,6 +135,16 @@ pub fn text(ctx: &Context, window: Option<&Window>, frame: &FrameInfo, frames: &
     let minutes = ctx.time as u64 / 60;
     line("Uptime", format!("{} h {} min", minutes / 60, minutes % 60));
     line("Playback errors", format!("{} since the start, now {}", audio.error_serial, audio.error.as_deref().map_or("none", friendly)));
+    let last = trouble::last();
+    line("Last errors", if last.is_empty() { "none".into() } else { last.join("; ") });
+    #[cfg(not(target_os = "android"))]
+    line("Last crash", crate::crash::last(&rustify_core::user_data::data_dir()).unwrap_or_else(|| "none".into()));
+    line("Songs come from", rustify_core::access_point::host());
+    line("Connection", match check {
+        Check::Not => "not checked".into(),
+        Check::Running(_) => "being checked".into(),
+        Check::Done(report) => format!("checked, proxy {:?}\n{}", report.proxy, report.text().trim_end()),
+    });
     out
 }
 
@@ -143,10 +153,10 @@ impl Desk {
     /// Takes the timings of the frame too, every frame.
     pub fn copy_debug_info(&mut self, ctx: &mut Context, window: Option<&Window>, frame: &FrameInfo) {
         self.v.frames.add(ctx.time, frame);
-        if std::mem::take(&mut self.v.copy_debug_info) {
-            let text = text(ctx, window, frame, &self.v.frames, &self.extra, &self.local);
+        if let Some(said) = self.v.copy_debug_info.take() {
+            let text = text(ctx, window, frame, &self.v.frames, &self.extra, &self.local, &self.v.check);
             ctx.copy_text(text);
-            ctx.toast(Some(Icon::Copy), crate::i18n::tr("Debug info copied"))
+            ctx.toast(Some(Icon::Copy), crate::i18n::tr(said))
         }
     }
 }
@@ -233,12 +243,15 @@ mod tests {
     fn debug_info_names_nobody() {
         let extra = Extras { output: Some("pulseaudio:Zebediah's AirPods".into()), ..Default::default() };
         let audio = PlayerState { error: Some("local file /home/zebediah/Music/Secret.flac: not found".into()), error_serial: 1, ..Default::default() };
-        let text = text(&Context::new(), None, &FrameInfo::default(), &Frames::default(), &extra, &audio);
+        let check = Check::Done(crate::check::tests::report(&[("spclient.wg.spotify.com", rustify_core::reach::Reason::Filtered)]));
+        let text = text(&Context::new(), None, &FrameInfo::default(), &Frames::default(), &extra, &audio, &check);
         println!("{text}");
         for private in ["zebediah", "airpods", "/home", "secret"] {
             assert!(!text.to_lowercase().contains(private), "{private} in\n{text}");
         }
         assert!(text.contains("chosen device") && text.contains(friendly("local file")), "{text}");
+        assert!(text.contains("- Songs come from: spclient.wg.spotify.com\n- Connection: checked, proxy Auto\n  - api-partner.spotify.com: answers (403)"), "{text}");
+        assert!(text.contains("  - spclient.wg.spotify.com: its address answers, but the secure connection is cut off"), "{text}");
     }
 
     #[test]

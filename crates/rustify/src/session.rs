@@ -1948,6 +1948,7 @@ impl Desk {
                         self.jobs.dj_access()
                     }
                 }
+                Event::Checked(report) => self.checked(report),
                 Event::DjAccess(value) => {
                     if let Some(allowed) = value {
                         self.set_dj_access(allowed);
@@ -2412,7 +2413,7 @@ impl Desk {
             self.v.error_serial = self.local.error_serial;
             ctx.toast(
                 Some(Icon::Warning),
-                friendly(self.local.error.as_deref().unwrap_or_default()),
+                trouble::told(self.local.error.as_deref().unwrap_or_default()),
             );
         }
         if self.local.finished_serial != self.v.finished {

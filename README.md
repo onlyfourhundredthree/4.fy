@@ -39,6 +39,7 @@ Fourify yalnızca kurulduğu yerden çalışır; kurulumsuz (portable) kullanım
 - Spotify Connect (beta) ile telefondan kontrol ve cihaz değiştirme
 - İsteğe bağlı YouTube Music: hesapsız arama, listeler, albümler ve çalma ([yt-dlp](https://github.com/yt-dlp/yt-dlp) ile; Ayarlar'da Spotify Connect'in altında)
 - Jam: diğer Fourify kullanıcılarıyla aynı şarkıyı aynı anda dinleme, davet koduyla ya da `fourify://jam/...` linkiyle ve sunucusuz ([iroh](https://github.com/n0-computer/iroh) ile; cihazlar panelinde)
+- Bağlantı denetimi: bir şey açılmıyorsa hangi sunucuya ulaşılamadığını ve ne yapılacağını söyler (Ayarlar'ın en altında)
 - Tek kopya: Fourify'ı yeniden açmak, açık pencereyi öne getirir
 
 ## Discord

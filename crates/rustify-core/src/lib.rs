@@ -22,6 +22,7 @@ pub mod playlist_extras;
 pub mod playplay;
 pub mod podcast;
 pub mod proxy;
+pub mod reach;
 pub mod releases;
 pub mod short_link;
 pub mod spclient;

@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use tokio::task::JoinSet;
 
 /// Where the requests go as long as nothing is wrong.
-const MAIN: &str = rustify_proto::endpoints::SPCLIENT_BASE;
+pub(crate) const MAIN: &str = rustify_proto::endpoints::SPCLIENT_BASE;
 /// From `https://apresolve.spotify.com/?type=spclient`, for Europe, America and Asia.
-const OTHERS: [&str; 5] = [
+pub(crate) const OTHERS: [&str; 5] = [
     "https://gew1-spclient.spotify.com",
     "https://gew4-spclient.spotify.com",
     "https://gue1-spclient.spotify.com",
@@ -23,7 +23,7 @@ const OTHERS: [&str; 5] = [
 ];
 /// Asks for a list without a sign-in. The refusal comes from the service itself, so the nearest
 /// server is the first to answer.
-const QUESTION: &str = "/playlist/v2/playlist/x";
+pub(crate) const QUESTION: &str = "/playlist/v2/playlist/x";
 /// How long the servers have to answer the question.
 const ANSWER: Duration = Duration::from_secs(6);
 /// With no answer from any server the network is down. The next search waits this long.
@@ -39,6 +39,11 @@ static SERVERS: LazyLock<Servers> = LazyLock::new(|| Servers::new(MAIN, &OTHERS)
 /// the first try.
 pub async fn send(request: RequestBuilder) -> reqwest::Result<Response> {
     SERVERS.send(request).await
+}
+
+/// The host that gets the requests now.
+pub fn host() -> String {
+    SERVERS.now().host_str().unwrap_or_default().to_owned()
 }
 
 /// Starts an HTTP client that waits no longer than `wait` for a connection. Systems give up on a

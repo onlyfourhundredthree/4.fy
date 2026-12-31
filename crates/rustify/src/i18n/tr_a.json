@@ -153,7 +153,6 @@
  "Couldn’t download the update": "Güncelleme indirilemedi",
  "Couldn’t install the update": "Güncelleme yüklenemedi",
  "Install zenity or kdialog to choose files.": "Dosya seçmek için zenity veya kdialog yükleyin.",
- "Couldn’t load this item. Check your connection and try again.": "Bu öğe yüklenemedi. Bağlantınızı kontrol edip tekrar deneyin.",
  "Couldn’t open Setup.": "Kurulum açılamadı.",
  "Couldn’t open this page": "Bu sayfa açılamadı",
  "Couldn’t reach Spotify DJ. Try again.": "Spotify DJ'e ulaşılamadı. Tekrar deneyin.",

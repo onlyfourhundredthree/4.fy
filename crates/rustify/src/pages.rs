@@ -377,6 +377,13 @@ impl Desk {
                 ui.ctx.request_repaint()
             }
             position = scroll_position(ui, "page").y;
+            // The connection check is at the end of Settings, and what it finds comes below that.
+            if let Some(end) = self.v.check_end.take() {
+                let below = end - (area.bottom() - insets.1);
+                if below > 0. {
+                    scroll_to(ui, "page", vec2(0., position + below))
+                }
+            }
             if search && p.is_some() && !self.v.rendering_old {
                 let y = scroll_offset(ui, "page").y;
                 if y > 0.5 {

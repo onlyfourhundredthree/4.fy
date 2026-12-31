@@ -1015,8 +1015,13 @@ pub struct View {
     pub proxy: proxy::Form,
     /// The proxy changed, so the session has to be built again.
     pub reconnect: bool,
-    /// Settings asked for it. `Fourify::update` has the window and the timings it needs.
-    pub copy_debug_info: bool,
+    /// Settings asked for it, and says this once it is done. `Fourify::update` has the window and
+    /// the timings it needs.
+    pub copy_debug_info: Option<&'static str>,
+    pub check: crate::check::Check,
+    /// The check has more to show than before, and where that ends on the screen.
+    pub check_new: bool,
+    pub check_end: Option<f32>,
     /// The timings of the last frames, for that.
     pub frames: crate::debug_info::Frames,
     pub cache_bytes: Option<u64>,
@@ -1266,8 +1271,18 @@ pub fn friendly(e: &str) -> &'static str {
         tr("Check your audio output device and try again.")
     } else if e.contains("local file") {
         tr("File unavailable. Rescan your music folders.")
+    } else if e.contains("http error") {
+        tr("Couldn’t connect. “Check connection” at the end of Settings says why.")
+    } else if e.contains("http status 404") {
+        tr("Spotify doesn’t have this any more, or it is private.")
+    } else if e.contains("yt-dlp") || e.contains("YouTube") {
+        tr("YouTube Music didn’t answer as expected. Try again later.")
+    } else if e.contains("Decode error") {
+        tr("The audio of this song couldn’t be read. Play it again.")
+    } else if e.contains("cannot be played") {
+        tr("This song can’t be played.")
     } else {
-        tr("Couldn’t load this item. Check your connection and try again.")
+        tr("Something unexpected went wrong. Try again, and update Fourify if it stays.")
     }
 }
 /// Order of the places in the library column. Pages slide in from the side they are on.

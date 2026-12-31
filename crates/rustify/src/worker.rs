@@ -52,6 +52,8 @@ pub enum Event {
     Cache(Option<u64>),
     ArtistYear(String, Option<u32>),
     DjAccess(Option<bool>),
+    /// Which servers can be reached.
+    Checked(rustify_core::reach::Report),
     Radio(String, String, u64, Result<Vec<Track>, &'static str>),
     LibraryFolder(String, u64, Result<Vec<LibraryItem>, &'static str>),
     Credits(String, Result<TrackCredits, &'static str>),
@@ -381,7 +383,7 @@ impl Jobs {
             let data = tokio::time::timeout(Duration::from_secs(40), j.fetch(&r))
                 .await
                 .map_err(|_| tr("Request timed out. Try again."))
-                .and_then(|x| x.map(Arc::new).map_err(|e| friendly(&e.to_string())));
+                .and_then(|x| x.map(Arc::new).map_err(|e| trouble::told(&e.to_string())));
             j.send(Event::Page(r, id, data));
         });
     }
@@ -395,7 +397,7 @@ impl Jobs {
             )
             .await
             .map_err(|_| tr("Request timed out. Try again."))
-            .and_then(|x| x.map_err(|e| friendly(&e.to_string())));
+            .and_then(|x| x.map_err(|e| trouble::told(&e.to_string())));
             j.send(Event::SearchMore(r, group, offset, data));
         });
     }
@@ -1104,7 +1106,7 @@ fn export_error(e: &SpotifyError) -> String {
     } else if s.contains("http status 403") {
         tr("Some tracks can't be downloaded on your account.").into()
     } else {
-        tr("Couldn't download this track. Check your connection and try again.").into()
+        trouble::told(&s).into()
     }
 }
 
@@ -1136,7 +1138,7 @@ fn download_error(e: &SpotifyError) -> String {
     } else if s.contains("http status 403") {
         tr("Some tracks can’t be downloaded on your account.").into()
     } else {
-        tr("Couldn't download this playlist. Check your connection and try again.").into()
+        trouble::told(&s).into()
     }
 }
 

@@ -71,7 +71,7 @@ async fn looks() {
             let name = |s: &str| format!("{tag}-{size}-{s}");
             let screens = [
                 "first", "home", "list", "listdown", "album", "artist", "search", "browse", "library", "stage", "lyrics", "stagelist", "queue", "played", "sidelyrics", "narrowpanel", "devices", "output", "details", "reopened", "themes", "themesdown", "thememenu", "themename", "theme",
-                "settings", "settingsdown", "menu", "under", "weekly", "week", "more", "pace", "find", "findnone",
+                "settings", "settingsdown", "menu", "under", "weekly", "week", "more", "pace", "find", "findnone", "check", "checkbad", "checking",
             ];
             if !screens.iter().any(|s| wanted(&name(s))) {
                 continue;
@@ -148,6 +148,16 @@ async fn looks() {
                         scroll = 720.;
                         Route::Settings
                     }
+                    "check" | "checkbad" | "checking" => {
+                        use check::{tests::report, Check};
+                        use rustify_core::reach::Reason;
+                        app.0.v.check = match s {
+                            "check" => Check::Done(report(&[("spclient.wg.spotify.com", Reason::Filtered)])),
+                            "checkbad" => Check::Done(report(&[("clienttoken.spotify.com", Reason::Silent), ("i.scdn.co", Reason::Sunk)])),
+                            _ => Check::Running(true),
+                        };
+                        Route::Settings
+                    }
                     _ => Route::home(),
                 };
                 app.0.go(route);
@@ -190,6 +200,8 @@ async fn looks() {
                         host.ctx.set_popup(Desk::more_id(), true)
                     }
                     "menu" => host.step(&mut app, 1. / 60., &[E::SecondaryDown]),
+                    // The page scrolls there by itself.
+                    "check" | "checkbad" | "checking" => app.0.v.check_new = true,
                     // Of a theme that the folder below `LOCALAPPDATA` may have.
                     "thememenu" => app.0.popup(&mut host.ctx, menus::Menu::ThemeFile("my-colors".into())),
                     "themename" => app.0.popup(&mut host.ctx, menus::Menu::ThemeName(themes::Naming::Colors, tr("My colors").into())),

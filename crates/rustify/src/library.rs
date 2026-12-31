@@ -1919,7 +1919,7 @@ impl Desk {
             let u = row(ui, 42.);
             text(ui, sub(u, 0., 0., u.width() - 200., 42.), &version, 14., Weight::Medium, MUTED);
             if pill(ui, "copy-debug-info", sub(u, u.width() - 176., 2., 176., 38.), tr("Copy debug info"), Some(Icon::Copy), false) {
-                self.v.copy_debug_info = true
+                self.v.copy_debug_info = Some("Debug info copied")
             }
             if youtube::PLAYS {
                 if let youtube::ytdlp::Status::Ready(v) = youtube::ytdlp::status() {
@@ -1953,6 +1953,12 @@ impl Desk {
             {
                 self.updater.check_now();
             }
+        }
+        if !searching || settings_hit_any(&q, &["Check connection", "Something doesn’t load or play?", "internet", "server", "error"]) {
+            if searching {
+                settings_mark();
+            }
+            self.connection_check(ui)
         }
         if searching && SETTINGS_FOUND.get() == 0 {
             let a = row(ui, 132.);
@@ -2295,7 +2301,7 @@ fn control_width(ui: &Ui) -> f32 {
     (ui.available_width() * 0.47).clamp(190., 266.)
 }
 /// A settings line with a control of `size` points at its end.
-fn setting_row(ui: &mut Ui, label: &str, size: f32) -> Rect {
+pub fn setting_row(ui: &mut Ui, label: &str, size: f32) -> Rect {
     let w = ui.available_width();
     let l = ui.layout_text(label, &TextStyle::new(15.).weight(Weight::Medium).wrap(w - size - 35.));
     let a = row(ui, (l.size.y + 24.).max(48.).round());

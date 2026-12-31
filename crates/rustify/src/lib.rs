@@ -5,6 +5,7 @@ mod artist_modal;
 mod concerts;
 #[cfg(windows)]
 mod autostart;
+mod check;
 mod chrome;
 mod cleanup;
 mod new_releases;
@@ -13,6 +14,8 @@ mod clipboard;
 mod compare;
 mod connect;
 mod cover_cache;
+#[cfg(not(target_os = "android"))]
+mod crash;
 mod credits;
 mod css;
 mod debug_info;
@@ -71,6 +74,7 @@ mod sync;
 mod themes;
 mod toolbar;
 mod tray;
+mod trouble;
 mod ui_kit;
 mod updater;
 mod worker;
@@ -831,6 +835,8 @@ fn run_app() -> Result<(), String> {
             return Ok(());
         }
     };
+    #[cfg(not(target_os = "android"))]
+    crash::keep(&user_data::data_dir());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
