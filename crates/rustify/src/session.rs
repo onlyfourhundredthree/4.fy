@@ -1187,7 +1187,11 @@ impl Desk {
     pub fn queue_track_active(&mut self, track: &Track, next: bool) -> &'static str {
         if let Some(jam) = self.jam_guest() {
             if !jam::shareable(&track.uri) {
-                return "Songs from your computer can’t be shared in a Jam";
+                return if connect::PHONE {
+                    "Songs from your phone can’t be shared in a Jam"
+                } else {
+                    "Songs from your computer can’t be shared in a Jam"
+                };
             }
             if !jam.may.queue {
                 return "The host doesn’t let you add songs";
@@ -1285,7 +1289,7 @@ impl Desk {
             .or_else(|| {
                 device.map(|d| {
                     if d.is_self {
-                        tr("This computer").into()
+                        connect::this_device().into()
                     } else {
                         tf("Playing on {device}", &[("device", &d.name)])
                     }

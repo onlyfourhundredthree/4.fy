@@ -839,7 +839,7 @@
  "Listening along": "Birlikte dinleniyor",
  "Waiting for the host…": "Jam sahibi bekleniyor…",
  "{name} isn’t playing anything": "{name} şu an bir şey çalmıyor",
- "{name} is playing a file from their computer": "{name} bilgisayarındaki bir dosyayı çalıyor",
+ "{name} is playing a file from their computer": "{name} kendi cihazındaki bir dosyayı çalıyor",
  "This song couldn’t be played here": "Bu şarkı burada çalınamadı",
  "You’re listening on your own": "Kendi başınıza dinliyorsunuz",
  "{name}’s Jam": "Jam: {name}",
@@ -1306,5 +1306,10 @@
  "YouTube Music didn’t answer as expected. Try again later.": "YouTube Music beklendiği gibi cevap vermedi. Daha sonra yeniden deneyin.",
  "The audio of this song couldn’t be read. Play it again.": "Bu şarkının sesi okunamadı. Yeniden çalmayı deneyin.",
  "This song can’t be played.": "Bu şarkı çalınamıyor.",
- "Something unexpected went wrong. Try again, and update Fourify if it stays.": "Beklenmedik bir sorun çıktı. Yeniden deneyin, düzelmezse Fourify'ı güncelleyin."
+ "Something unexpected went wrong. Try again, and update Fourify if it stays.": "Beklenmedik bir sorun çıktı. Yeniden deneyin, düzelmezse Fourify'ı güncelleyin.",
+ "This phone": "Bu telefon",
+ "The Jam shares what plays on this phone": "Jam, bu telefonda çalanı paylaşır",
+ "Songs from your phone can’t be shared in a Jam": "Telefonunuzdaki şarkılar Jam'de paylaşılamaz",
+ "Songs of your phone and of YouTube Music can be added to playlists only": "Telefonunuzdaki ve YouTube Music'teki şarkılar yalnızca çalma listelerine eklenebilir",
+ "Spotify’s server has a problem right now. Try again later. Songs saved on this phone still play.": "Spotify sunucusunda şu anda bir sorun var. Daha sonra tekrar deneyin. Bu telefona kayıtlı şarkılar yine çalar."
 }

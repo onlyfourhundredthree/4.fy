@@ -368,7 +368,12 @@ impl Desk {
     /// Adds a song of this computer or of YouTube Music to a playlist, in Fourify.
     fn add_extra(&mut self, ctx: &mut Context, list: String, track: Track) {
         if !playlist_extras::applies(&list) {
-            ctx.toast(Some(Icon::Info), tr("Songs of your computer and of YouTube Music can be added to playlists only"));
+            let why = if connect::PHONE {
+                tr("Songs of your phone and of YouTube Music can be added to playlists only")
+            } else {
+                tr("Songs of your computer and of YouTube Music can be added to playlists only")
+            };
+            ctx.toast(Some(Icon::Info), why);
             return;
         }
         let j = self.jobs.clone();

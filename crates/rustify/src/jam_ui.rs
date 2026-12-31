@@ -447,7 +447,8 @@ impl Desk {
             text(ui, sub(card, 14., 152. + list + 4., w, 18.), tr("Choose who can add songs and control playback"), 12., Weight::Medium, MUTED);
         }
         if remote {
-            text(ui, sub(card, 14., 152. + list + hint + 4., w, 20.), tr("The Jam shares what plays on this computer"), 12., Weight::Medium, MUTED);
+            let what = if connect::PHONE { tr("The Jam shares what plays on this phone") } else { tr("The Jam shares what plays on this computer") };
+            text(ui, sub(card, 14., 152. + list + hint + 4., w, 20.), what, 12., Weight::Medium, MUTED);
         }
         if compare > 0. {
             self.jam_compare(ui, sub(card, 14., tail + 4., w, 36.))

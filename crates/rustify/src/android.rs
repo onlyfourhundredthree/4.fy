@@ -104,6 +104,37 @@ fn app_class<'a>(env: &mut JNIEnv<'a>, app: &JObject, name: &str) -> jni::errors
     Ok(JClass::from(class))
 }
 
+/// What the phone is called in its settings, or else its model.
+pub fn device_name() -> Option<String> {
+    fn text(env: &mut JNIEnv, text: JObject) -> jni::errors::Result<Option<String>> {
+        if text.is_null() {
+            return Ok(None);
+        }
+        let text = String::from(env.get_string(&JString::from(text))?);
+        Ok(Some(text.trim().to_owned()).filter(|t| !t.is_empty()))
+    }
+    let named = rust_glass::android::with_context(|env, app| {
+        let resolver = env.call_method(app, "getContentResolver", "()Landroid/content/ContentResolver;", &[])?.l()?;
+        let key = env.new_string("device_name")?;
+        let name = env
+            .call_static_method(
+                "android/provider/Settings$Global",
+                "getString",
+                "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&resolver), JValue::Object(&key)],
+            )?
+            .l()?;
+        text(env, name)
+    });
+    named.flatten().or_else(|| {
+        rust_glass::android::with_context(|env, _| {
+            let model = env.get_static_field("android/os/Build", "MODEL", "Ljava/lang/String;")?.l()?;
+            text(env, model)
+        })
+        .flatten()
+    })
+}
+
 /// Opens the installer of Android for the APK at `path`, which the updater downloaded and checked
 /// (Updates.java). It asks, and ends Fourify to install the new version.
 pub fn install_apk(path: &Path) -> Result<(), String> {

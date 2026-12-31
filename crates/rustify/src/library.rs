@@ -144,6 +144,14 @@ pub fn readable(name: &str) -> bool {
     let generated = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     !(name.len() >= 20 && name.bytes().all(generated) && name.bytes().any(|b| b.is_ascii_digit()))
 }
+/// What to do about a page of local files without any.
+fn add_songs_words() -> &'static str {
+    if connect::PHONE {
+        tr("Choose songs on your phone: MP3, M4A, AAC, FLAC, Ogg, WAV")
+    } else {
+        tr("Choose songs on your computer or drop them here: MP3, M4A, AAC, FLAC, Ogg, WAV")
+    }
+}
 fn item_icon(i: &LibraryItem) -> Icon {
     match i.kind {
         LibraryKind::LikedSongs => Icon::Heart,
@@ -1124,12 +1132,7 @@ impl Desk {
         let scanned = !folders.is_empty() || files > 0;
         let adding = if self.v.importing { tr("Adding…") } else { tr("Add songs") };
         if !scanned && ts.is_empty() {
-            let hint = if cfg!(target_os = "android") {
-                tr("Choose songs on your phone: MP3, M4A, AAC, FLAC, Ogg, WAV")
-            } else {
-                tr("Choose songs on your computer or drop them here: MP3, M4A, AAC, FLAC, Ogg, WAV")
-            };
-            if state(ui, Icon::Music, tr("No songs yet"), hint, Some((adding, Icon::Plus))) && !self.v.importing && self.can_pick(ui.ctx) {
+            if state(ui, Icon::Music, tr("No songs yet"), add_songs_words(), Some((adding, Icon::Plus))) && !self.v.importing && self.can_pick(ui.ctx) {
                 self.jobs.pick_songs()
             }
             return;
@@ -1191,7 +1194,7 @@ impl Desk {
         let songs = if q.is_empty() { ts } else { &filter };
         if songs.is_empty() {
             let (title, hint) = if q.is_empty() {
-                (tr("No songs yet"), tr("Choose songs on your computer or drop them here: MP3, M4A, AAC, FLAC, Ogg, WAV"))
+                (tr("No songs yet"), add_songs_words())
             } else {
                 (tr("No songs match the filter"), tr("Try part of a title or an artist"))
             };

@@ -155,7 +155,7 @@ impl Desk {
         text(
             ui,
             sub(a, 47., 0., a.width() - 96., 54.),
-            tr("This computer"),
+            connect::this_device(),
             16.,
             Weight::Bold,
             WHITE,
@@ -278,7 +278,7 @@ impl Desk {
                 Some(connect::DeviceView {
                     id: local_id.clone(),
                     name: "Fourify".into(),
-                    kind: connect::DeviceKind::Computer,
+                    kind: if connect::PHONE { connect::DeviceKind::Phone } else { connect::DeviceKind::Computer },
                     is_self: true,
                     can_play: true,
                     ..Default::default()

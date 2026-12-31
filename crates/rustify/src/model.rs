@@ -1266,7 +1266,11 @@ pub fn friendly(e: &str) -> &'static str {
     {
         tr("Session expired. Sign in again from Settings.")
     } else if e.contains("http status 5") {
-        tr("Spotify’s server has a problem right now. Try again later. Songs saved on this computer still play.")
+        if connect::PHONE {
+            tr("Spotify’s server has a problem right now. Try again later. Songs saved on this phone still play.")
+        } else {
+            tr("Spotify’s server has a problem right now. Try again later. Songs saved on this computer still play.")
+        }
     } else if e.contains("output") {
         tr("Check your audio output device and try again.")
     } else if e.contains("local file") {

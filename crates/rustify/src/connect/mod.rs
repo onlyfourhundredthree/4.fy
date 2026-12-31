@@ -104,9 +104,21 @@ fn run_apart(name: &str, task: impl Future<Output = ()> + Send + 'static) {
     }
 }
 
+/// Whether this device is a phone, for Spotify and in the words of Fourify.
+pub const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+
+/// This device, as Fourify calls it on its own screen.
+pub fn this_device() -> &'static str {
+    if PHONE { tr("This phone") } else { tr("This computer") }
+}
+
 pub(super) fn device_name() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
+        #[cfg(target_os = "android")]
+        if let Some(name) = crate::android::device_name() {
+            return name;
+        }
         let env = std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
             .unwrap_or_default();
@@ -121,15 +133,20 @@ pub(super) fn device_name() -> &'static str {
                 return host.to_owned();
             }
         }
-        "PC".to_owned()
+        if PHONE { "Android" } else { "PC" }.to_owned()
     })
 }
 
 fn device(id: &str, volume: f32) -> DeviceInfo {
+    device_as(id, volume, PHONE)
+}
+/// How this device shows up in the lists of the others: as a phone or as a computer.
+fn device_as(id: &str, volume: f32, phone: bool) -> DeviceInfo {
+    let (kind, model) = if phone { (DeviceType::SMARTPHONE, "Android") } else { (DeviceType::COMPUTER, "PC desktop") };
     DeviceInfo {
         name: device_name().into(),
         device_id: id.into(),
-        device_type: DeviceType::COMPUTER.into(),
+        device_type: kind.into(),
         device_software_version: rustify_core::client::SPOTIFY_DESKTOP_VERSION.into(),
         spirc_version: "3.2.6".into(),
         volume: (volume.clamp(0., 1.) * 65535.).round() as u32,
@@ -140,7 +157,7 @@ fn device(id: &str, volume: f32) -> DeviceInfo {
         is_private_session: true,
         client_id: "65b708073fc0480ea92a077233ca87bd".into(),
         brand: "spotify".into(),
-        model: "PC desktop".into(),
+        model: model.into(),
         license: "premium".into(),
         capabilities: MessageField::some(Capabilities {
             can_be_player: true,
@@ -261,7 +278,7 @@ impl DeviceView {
     }
     pub fn subtitle(&self) -> String {
         if self.is_self {
-            return tr("This computer").into();
+            return this_device().into();
         }
         if self.is_offline {
             return tr("Offline").into();
@@ -1495,6 +1512,16 @@ mod tests {
     use rustify_core::proxy::{ProxyMode, ProxySettings};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn a_phone_is_a_phone_to_the_other_devices() {
+        let seen = |phone| device_view("a", &device_as("a", 1., phone), "", "b");
+        let (phone, pc) = (seen(true), seen(false));
+        assert_eq!((phone.kind, phone.model.as_str()), (DeviceKind::Phone, "Android"));
+        assert_eq!(phone.subtitle(), format!("{} · Android", tr("Phone")));
+        assert_eq!((pc.kind, pc.model.as_str()), (DeviceKind::Computer, "PC desktop"));
+        assert!(phone.can_play && phone.can_transfer && phone.can_be_controlled);
+    }
 
     #[test]
     fn dealer_gzip_and_invalid_request() {
