@@ -1,38 +1,54 @@
-//! The line above the page in the glass version: back and forward, Home next to the search, the
-//! places and the listener. Only the search is on glass, the rest are plain icons.
+//! The line on top of the window in the glass version, between the name and the window controls: back
+//! and forward, Home next to the search, the places and the listener. Only the search is on glass, the
+//! rest are plain icons.
 
 use super::*;
 use rust_glass::{context::Order, widgets::press::PressEffect};
 
-/// Between the parts of the line, and between Home and the search, which belong together.
+/// Between the parts of the line.
 const APART: f32 = 10.;
-const CLOSE: f32 = 6.;
-/// Room of one arrow and of one place, and height of the search.
+/// Room of one arrow and of one place.
 const ARROW: f32 = 36.;
 const PLACE: f32 = 40.;
-const FIELD: f32 = 40.;
 /// The search is at least this wide before all places get a button of their own.
 const SEARCH: f32 = 200.;
 /// Below this width only the arrow back is left.
 const NARROW: f32 = 320.;
 
-/// Where the parts are: the arrows, Home, the field, the places and the picture. Of `places` as many
-/// as the number says have a button, and the others share one more.
-fn parts(a: Rect, places: usize) -> ([Rect; 5], usize) {
+/// What the versions have different in that line.
+pub struct Sizes {
+    /// Between Home and the search, which belong together.
+    pub close: f32,
+    /// Height of the search, and how wide it gets.
+    pub field: (f32, f32),
+    /// Room left of the places for something that is none.
+    pub beside: f32,
+}
+const GLASS: Sizes = Sizes { close: 6., field: (40., 520.), beside: 0. };
+
+/// Where the parts are in the line `a`: the arrows, Home, the field, the places and the picture. Home
+/// and the field stand around `mid` where there is room for it. Of `places` as many as the number says
+/// have a button, and the others share one more.
+pub fn parts(a: Rect, mid: f32, places: usize, k: &Sizes) -> ([Rect; 5], usize) {
     let (w, h) = (a.width(), a.height());
-    // Next to a side panel in a small window the search needs the room more than they do.
+    // In a small window the search needs the room more than they do.
     let gap = if w < 430. { 4. } else { APART };
     let back = sub(a, 0., 0., if w < NARROW { ARROW } else { 2. * ARROW }, h);
     let me = sub(a, w - h, 0., h, h);
-    let free = me.left() - back.right() - 2. * gap - h - CLOSE;
+    let free = me.left() - back.right() - 2. * gap - h - k.close - k.beside;
     let fit = ((free - SEARCH) / PLACE).max(0.) as usize;
     let (own, all) = if places <= fit { (places, places) } else { (fit.saturating_sub(1), fit.max(1)) };
     let above = rect(me.left() - all as f32 * PLACE, a.top(), all as f32 * PLACE, h);
-    let (from, to) = (back.right() + gap, above.left() - gap);
-    let field = (to - from - h - CLOSE).clamp(40., 520.);
-    let whole = h + CLOSE + field;
-    let x = (a.center().x - whole * 0.5).clamp(from, (to - whole).max(from)).round();
-    ([back, rect(x, a.top(), h, h), rect(x + h + CLOSE, a.top() + (h - FIELD) * 0.5, field, FIELD), above, me], own)
+    let (from, to) = (back.right() + gap, above.left() - k.beside - gap);
+    let (high, most) = k.field;
+    let field = (to - from - h - k.close).clamp(40., most);
+    let whole = h + k.close + field;
+    let x = (mid - whole * 0.5).clamp(from, (to - whole).max(from)).round();
+    ([back, rect(x, a.top(), h, h), rect(x + h + k.close, a.top() + (h - high) * 0.5, field, high), above, me], own)
+}
+/// The place with this number of those above the page.
+pub fn slot(above: Rect, n: usize) -> Rect {
+    Rect::from_center_size(sub(above, n as f32 * PLACE, 0., PLACE, above.height()).center(), Vec2::splat(ARROW))
 }
 
 /// A layer above the page for something without a panel of its own.
@@ -66,7 +82,7 @@ impl Desk {
         let all = library::places();
         ["Recents", "Local files", "Stats", "Song quiz", "Themes"].iter().filter(|p| self.place_shown(p)).filter_map(|p| all.iter().find(|(_, label, _)| label == p).cloned()).collect()
     }
-    fn place_open(&self, route: &Route) -> bool {
+    pub fn place_open(&self, route: &Route) -> bool {
         sidebar_index(&self.route) == sidebar_index(route)
     }
     pub fn more_places_id() -> Id {
@@ -75,10 +91,8 @@ impl Desk {
     pub fn toolbar(&mut self, ctx: &mut Context, a: Rect, shown: f32, lang_alpha: f32) {
         let ppp = ctx.pixels_per_point;
         let places = self.places_above();
-        let (all, own) = parts(a, places.len());
+        let (all, own) = parts(a, ctx.screen.center().x, places.len(), &GLASS);
         let [back, home, field, above, me] = all.map(|r| r.snap(ppp));
-        // The strokes of the first arrow stand where the page below begins, not its button.
-        let back = back.translate(vec2(-8., 0.));
         self.v.floating[1..4].copy_from_slice(&[back, home.union(field), above.union(me)]);
         afloat(ctx, "history", back, shown, |ui| self.history_pair(ui, back));
         afloat(ctx, "home", home, shown, |ui| {
@@ -87,16 +101,16 @@ impl Desk {
             }
         });
         afloat(ctx, "places", above, shown, |ui| {
-            let slot = |n: usize| Rect::from_center_size(sub(above, n as f32 * PLACE, 0., PLACE, above.height()).center(), Vec2::splat(ARROW));
             let rest = places.len() > own;
             for (n, (glyph, label, route)) in places.into_iter().take(own).enumerate() {
-                if plain_icon(ui, label, slot(n), glyph, self.place_open(&route)) {
+                if plain_icon(ui, label, slot(above, n), glyph, self.place_open(&route)) {
                     self.visit(route)
                 }
             }
             if rest {
-                self.v.more_places = Some((slot(own), own));
-                if plain_icon(ui, "More pages", slot(own), Icon::Ellipsis, ui.ctx.popup_open(Self::more_places_id())) {
+                let b = slot(above, own);
+                self.v.more_places = Some((b, own));
+                if plain_icon(ui, "More pages", b, Icon::Ellipsis, ui.ctx.popup_open(Self::more_places_id())) {
                     ui.ctx.toggle_popup(Self::more_places_id())
                 }
             }
@@ -179,21 +193,29 @@ mod tests {
 
     #[test]
     fn the_parts_never_touch_and_the_search_keeps_its_room() {
+        let flat = Sizes { close: 8., field: (48., 474.), beside: 42. };
         for (w, places) in (286..1700).flat_map(|w| (0..6).map(move |n| (w, n))) {
-            let a = rect(20., 10., w as f32, 44.);
-            let ([back, home, field, above, me], own) = parts(a, places);
-            assert!(back.right() < home.left() && home.right() < field.left() && field.right() < above.left() && above.right() == me.left(), "{w} {places}");
-            assert!(back.left() == a.left() && me.right() == a.right());
-            assert!(field.width() >= 100. && field.width() <= 520., "{w} {places}: {field:?}");
-            // All have a button, or those left over share one.
-            let buttons = own + usize::from(own < places);
-            assert!(own <= places && above.width() == buttons as f32 * PLACE, "{w} {places}: {own}");
-            assert!(own == 0 || field.width() >= SEARCH, "{w} {places}: {field:?}");
-            if w >= 630 {
-                assert_eq!(own, places, "the smallest window has room for all")
-            }
-            if w > 1080 {
-                assert!((home.left() + field.right() - 2. * a.center().x).abs() <= 1.01, "in the middle together");
+            for (k, high) in [(&GLASS, 44.), (&flat, 48.)] {
+                if k.beside > 0. && w < 430 {
+                    continue;
+                }
+                // The name on the left and the controls on the right are not equally wide.
+                let (a, mid) = (rect(100., 4., w as f32, high), (w as f32 + 210.) * 0.5);
+                let ([back, home, field, above, me], own) = parts(a, mid, places, k);
+                assert!(back.right() < home.left() && home.right() < field.left() && field.right() < above.left() - k.beside && above.right() == me.left(), "{w} {places}");
+                assert!(back.left() == a.left() && me.right() == a.right());
+                assert!(field.width() >= 100. && field.width() <= k.field.1, "{w} {places}: {field:?}");
+                // All have a button, or those left over share one.
+                let buttons = own + usize::from(own < places);
+                assert!(own <= places && above.width() == buttons as f32 * PLACE, "{w} {places}: {own}");
+                assert!(own == 0 || field.width() >= SEARCH, "{w} {places}: {field:?}");
+                // The smallest window is 760 wide, of which the mark and the controls take their part.
+                if w >= 598 {
+                    assert!(own + if k.beside > 0. { 2 } else { 0 } >= places, "the smallest window has room for {own} of {places}")
+                }
+                if w > 1180 {
+                    assert!((home.left() + field.right() - 2. * mid).abs() <= 1.01, "in the middle of the window together");
+                }
             }
         }
     }

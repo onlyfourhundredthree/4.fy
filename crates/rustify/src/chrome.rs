@@ -1,10 +1,15 @@
 use super::*;
 use rust_glass::winit::window::ResizeDirection;
 
-/// Height of the strip that moves the window, in points.
+/// Height of the strip that moves the window, in points, where the page has no line in it.
 const STRIP: f32 = 36.;
 /// Width kept free for the window controls at the right end of the strip.
 const CONTROLS: f32 = 105.;
+/// Width of the name at its left end, and of the mark alone, which is left of it in a window narrower
+/// than the last number.
+const NAME: f32 = 100.;
+const MARK: f32 = 52.;
+const NAMED: f32 = 900.;
 pub const OWN_FRAME: bool = !cfg!(any(target_os = "macos", target_os = "android"));
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -65,6 +70,45 @@ pub fn top_inset(own: f32) -> f32 {
 pub fn top_inset(_own: f32) -> f32 {
     const TITLE_BAR: f32 = 38.;
     TITLE_BAR * 100. / ZOOM.load(std::sync::atomic::Ordering::Relaxed) as f32
+}
+
+/// The line on top of the window, `high` points high, in which the page has its search and its places:
+/// between the name and the window controls, which stand in the middle of its height from now on. In
+/// `full` screen they are not there. On macOS it lies below the title bar. Ask for it in every frame.
+pub fn line(ctx: &mut Context, high: f32, full: bool) -> Rect {
+    const MARGIN: f32 = 12.;
+    let w = ctx.screen.width();
+    if OWN_FRAME && !full {
+        ctx.set(Id::new("window-line"), (ctx.frame, high));
+        let left = if w < NAMED { MARK } else { NAME };
+        return rect(left, 0., w - left - CONTROLS - 5., high);
+    }
+    rect(MARGIN, if full { 0. } else { top_inset(0.) }, w - 2. * MARGIN, high)
+}
+/// How high the line of the page is, if it has asked for one in this frame.
+fn line_height(ctx: &mut Context) -> Option<f32> {
+    let (frame, high): (u64, f32) = ctx.get(Id::new("window-line"));
+    (frame == ctx.frame && high > 0.).then_some(high)
+}
+/// In this frame the strip does not move the window: something is open that closes with a press next to
+/// it, so the page has to hear of one there.
+pub fn hold(ctx: &mut Context) {
+    ctx.set(Id::new("window-hold"), ctx.frame)
+}
+/// What is in the strip of this height and reacts to a press, from the left. The window moves by
+/// everything else there.
+fn taken(ctx: &mut Context, high: f32) -> Vec<Rect> {
+    let w = ctx.screen.width();
+    if ctx.get::<u64>(Id::new("window-hold")) == ctx.frame {
+        return vec![rect(0., 0., w, high)];
+    }
+    let mut all = ctx.reacting(rect(0., 0., w, high));
+    // What a dialog lays over the whole window does not keep that from being moved.
+    all.retain(|r| r.width() < w - 1.);
+    // The little room between two buttons is theirs too.
+    all.iter_mut().for_each(|r| *r = r.expand(3.));
+    all.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    all
 }
 
 // Native non-client hit tests run before press/move events can be batched
@@ -180,6 +224,13 @@ unsafe extern "system" fn full_frame(
 #[cfg(windows)]
 static MAXIMIZE: std::sync::Mutex<RECT> = std::sync::Mutex::new(RECT { left: 0, top: 0, right: 0, bottom: 0 });
 
+/// How high the strip that moves the window is, in points, and what of it is not for that, in pixels
+/// of the page.
+#[cfg(windows)]
+static HIGH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(STRIP as u32);
+#[cfg(windows)]
+static TAKEN: std::sync::Mutex<Vec<RECT>> = std::sync::Mutex::new(Vec::new());
+
 /// The pointer is on that button.
 #[cfg(windows)]
 static ON_MAXIMIZE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -235,6 +286,14 @@ unsafe fn maximize_button(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Optio
     None
 }
 
+/// Whether a button of the page is at this place of the screen, within the strip.
+#[cfg(windows)]
+unsafe fn on_taken(hwnd: HWND, lp: LPARAM) -> bool {
+    let mut p = POINT { x: lp.0 as i16 as i32, y: (lp.0 >> 16) as i16 as i32 };
+    let taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+    ScreenToClient(hwnd, &mut p).as_bool() && taken.iter().any(|r| PtInRect(r, p).as_bool())
+}
+
 #[cfg(windows)]
 unsafe extern "system" fn test_frame(
     hwnd: HWND,
@@ -272,7 +331,8 @@ unsafe extern "system" fn test_frame(
                 } as isize);
             }
             let zoom = ZOOM.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.;
-            if y < STRIP * zoom && x < w - CONTROLS * zoom {
+            let high = HIGH.load(std::sync::atomic::Ordering::Relaxed) as f32;
+            if y < high * zoom && x < w - CONTROLS * zoom && !on_taken(hwnd, lp) {
                 return LRESULT(HTCAPTION as isize);
             }
         }
@@ -342,11 +402,21 @@ fn resize_cursor(d: ResizeDirection) -> rust_glass::context::Cursor {
 }
 
 /// Moving and resizing for a window without native hit tests.
-fn frame(ui: &mut Ui, maximized: bool) -> Option<Action> {
+fn frame(ui: &mut Ui, maximized: bool, high: f32) -> Option<Action> {
     let a = ui.ctx.screen;
     let size = vec2(a.width(), a.height());
     let id = ui.make_id("caption");
-    let bar = ui.interact(id, rect(0., 0., size.x - CONTROLS, STRIP), Sense::Drag);
+    // One handle in pieces, left and right of what the page has there.
+    let end = size.x - CONTROLS;
+    let (mut from, mut pieces) = (0f32, Vec::new());
+    for r in taken(ui.ctx, high) {
+        pieces.push((from, r.left().min(end)));
+        from = from.max(r.right())
+    }
+    for (from, to) in pieces {
+        ui.interact(id, Rect { min: vec2(from, 0.), max: vec2(to.max(from), high) }, Sense::Drag);
+    }
+    let bar = ui.interact(id, Rect { min: vec2(from, 0.), max: vec2(end.max(from), high) }, Sense::Drag);
     if bar.secondary_clicked {
         return bar.pointer.map(Action::Menu);
     }
@@ -389,15 +459,15 @@ fn frame(ui: &mut Ui, maximized: bool) -> Option<Action> {
     action
 }
 
-/// The place of a window button, from the left.
-fn button(screen: Rect, n: usize) -> Rect {
-    rect(screen.right() - 101. + n as f32 * 30., 8., 30., 26.)
+/// The place of a window button, from the left. `line` is the height of the line of the page.
+fn button(screen: Rect, line: Option<f32>, n: usize) -> Rect {
+    rect(screen.right() - 101. + n as f32 * 30., line.map_or(21., |h| h * 0.5) - 13., 30., 26.)
 }
 
 /// Title and window buttons. `native` leaves moving and resizing to the
 /// system.
 pub fn strip(ctx: &mut Context, maximized: bool, native: bool) -> Option<Action> {
-    let a = ctx.screen;
+    let (a, line) = (ctx.screen, line_height(ctx));
     let id = Id::new("chrome");
     // Above modal scrims, so an open dialog never traps the window.
     let layer = ctx.layer(id, Order::Popup);
@@ -405,19 +475,16 @@ pub fn strip(ctx: &mut Context, maximized: bool, native: bool) -> Option<Action>
     let mut action = if native {
         None
     } else {
-        frame(&mut ui, maximized)
+        frame(&mut ui, maximized, line.unwrap_or(STRIP))
     };
     // The mark with the name beside it.
-    fourify_mark(&mut ui, vec2(29., 20.), 16.);
-    text(
-        &mut ui,
-        rect(43., 7., 100., 26.),
-        "Fourify",
-        13.,
-        Weight::Bold,
-        text_color(),
-    );
-    let bar = rect(a.right() - 102., 8., 92., 26.);
+    let mid = line.map_or(20., |h| h * 0.5);
+    fourify_mark(&mut ui, vec2(29., mid), 16.);
+    if line.is_none() || a.width() >= NAMED {
+        text(&mut ui, rect(43., mid - 13., 100., 26.), "Fourify", 13., Weight::Bold, text_color());
+    }
+    let first = button(a, line, 0);
+    let bar = rect(first.left() - 1., first.top(), 92., first.height());
     let over = ui.interact(ui.make_id("bar"), bar, Sense::Hover).hovered;
     let theme = css::active();
     let idle = theme.icon_color.unwrap_or_else(muted_color);
@@ -437,7 +504,7 @@ pub fn strip(ctx: &mut Context, maximized: bool, native: bool) -> Option<Action>
     .into_iter()
     .enumerate()
     {
-        let b = button(a, n);
+        let b = button(a, line, n);
         let (r, h) = hit(&mut ui, n, b, label);
         let d = press(&mut ui, &r);
         if r.hovered {
@@ -508,6 +575,8 @@ pub fn no_controls() {
     #[cfg(windows)]
     {
         *MAXIMIZE.lock().unwrap_or_else(|e| e.into_inner()) = RECT::default();
+        TAKEN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        HIGH.store(STRIP as u32, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -524,10 +593,13 @@ pub fn controls(ctx: &mut Context, w: &Window) {
     }
     #[cfg(windows)]
     {
-        let (b, k) = (button(ctx.screen, 1), ctx.pixels_per_point);
+        let (line, k) = (line_height(ctx), ctx.pixels_per_point);
         let px = |v: f32| (v * k).round() as i32;
-        *MAXIMIZE.lock().unwrap_or_else(|e| e.into_inner()) =
-            RECT { left: px(b.left()), top: px(b.top()), right: px(b.right()), bottom: px(b.bottom()) };
+        let area = |b: Rect| RECT { left: px(b.left()), top: px(b.top()), right: px(b.right()), bottom: px(b.bottom()) };
+        *MAXIMIZE.lock().unwrap_or_else(|e| e.into_inner()) = area(button(ctx.screen, line, 1));
+        let high = line.unwrap_or(STRIP);
+        HIGH.store(high as u32, std::sync::atomic::Ordering::Relaxed);
+        *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = taken(ctx, high).into_iter().map(area).collect();
     }
     let Some(action) = strip(ctx, w.is_maximized(), cfg!(windows)) else {
         return;
@@ -710,6 +782,72 @@ mod tests {
         assert!(c.is_active(Id::new("menu-item")));
     }
 
+    /// A frame of a window whose page has a line on top with one button in it. Returns what the window
+    /// is asked for, and whether the button was clicked.
+    fn line_at(c: &mut Context, width: f32, time: f64, ev: &[E]) -> (Option<Action>, bool) {
+        c.begin_frame(vec2(width, 600.), 1., time, ev);
+        let a = line(c, 52., false);
+        let layer = c.layer(Id::new("bar"), Order::Bar);
+        let clicked = c.interact(Id::new("button"), rect(a.left() + 200., 8., 36., 36.), Rect::EVERYTHING, layer, Sense::Click).clicked;
+        let action = strip(c, false, false);
+        if action == Some(Action::Move) {
+            assert!(c.hand_off_press());
+        }
+        c.end_frame();
+        (action, clicked)
+    }
+
+    #[test]
+    fn the_line_of_the_page_shares_the_strip_with_the_window() {
+        let at = |x, y| E::PointerMoved(vec2(x, y));
+        for (width, left) in [(760., MARK), (1200., NAME)] {
+            let mut c = Context::new();
+            line_at(&mut c, width, 0., &[]);
+            let x = left + 218.;
+            // A press on the button is a click, even when the hand shakes a little.
+            assert_eq!(line_at(&mut c, width, 1., &[at(x, 26.), E::PointerDown]), (None, false));
+            assert_eq!(line_at(&mut c, width, 1.1, &[at(x + 8., 30.)]), (None, false));
+            assert_eq!(line_at(&mut c, width, 1.2, &[E::PointerUp]), (None, true));
+            // Everywhere else the line moves the window, all the way down.
+            for (n, (x, y)) in [(left + 20., 48.), (left + 300., 26.), (20., 10.)].into_iter().enumerate() {
+                let t = 2. + n as f64;
+                assert_eq!(line_at(&mut c, width, t, &[at(x, y), E::PointerDown]), (None, false));
+                assert_eq!(line_at(&mut c, width, t + 0.1, &[at(x + 9., y)]), (Some(Action::Move), false), "{width}: {x} {y}");
+                line_at(&mut c, width, t + 0.2, &[E::PointerUp, E::PointerLeft]);
+            }
+            // The window controls are in the middle of its height, and next to it.
+            let b = button(c.screen, Some(52.), 0);
+            assert_eq!(b.center().y, 26.);
+            line_at(&mut c, width, 6., &[at(b.center().x, 26.)]);
+            line_at(&mut c, width, 6.1, &[E::PointerDown]);
+            assert_eq!(line_at(&mut c, width, 6.2, &[E::PointerUp]).0, Some(Action::Minimize));
+            c.begin_frame(vec2(width, 600.), 1., 7., &[]);
+            let a = line(&mut c, 52., false);
+            assert!(a.left() == left && a.right() < b.left() && a.height() == 52., "{a:?}");
+            assert!(line(&mut c, 52., true).right() > b.right(), "in full screen all of it is for the page");
+            c.end_frame();
+        }
+    }
+    #[test]
+    fn a_dialog_over_the_window_does_not_hold_it() {
+        let mut c = Context::new();
+        c.begin_frame(vec2(800., 600.), 1., 0., &[]);
+        let layer = c.layer(Id::new("dialog"), Order::Modal);
+        c.interact(Id::new("scrim"), rect(0., 0., 800., 600.), Rect::EVERYTHING, layer, Sense::Click);
+        assert!(taken(&mut c, 52.).is_empty());
+        c.interact(Id::new("late"), rect(300., 20., 40., 40.), Rect::EVERYTHING, layer, Sense::Click);
+        c.interact(Id::new("early"), rect(100., 20., 40., 40.), Rect::EVERYTHING, layer, Sense::Click);
+        c.interact(Id::new("below"), rect(200., 80., 40., 40.), Rect::EVERYTHING, layer, Sense::Click);
+        assert_eq!(taken(&mut c, 52.), [rect(97., 17., 46., 38.), rect(297., 17., 46., 38.)]);
+        // A menu does, until the press that closes it.
+        hold(&mut c);
+        assert_eq!(taken(&mut c, 52.), [rect(0., 0., 800., 52.)]);
+        c.end_frame();
+        c.begin_frame(vec2(800., 600.), 1., 1., &[]);
+        assert!(taken(&mut c, 52.).is_empty());
+        c.end_frame();
+    }
+
     /// Only fails where a taskbar or a dock takes room from the work area.
     #[cfg(windows)]
     #[test]
@@ -797,7 +935,7 @@ mod tests {
             controls(&mut ctx, &w);
             ctx.end_frame();
             let hit = |n: usize| unsafe {
-                let c = button(ctx.screen, n).center() * scale;
+                let c = button(ctx.screen, None, n).center() * scale;
                 let mut p = POINT { x: c.x as i32, y: c.y as i32 };
                 assert!(ClientToScreen(hwnd, &mut p).as_bool());
                 let at = LPARAM((p.y << 16 | p.x & 0xffff) as isize);
@@ -806,6 +944,57 @@ mod tests {
             assert_eq!([hit(0), hit(1), hit(2)], [HTCLIENT, HTMAXBUTTON, HTCLIENT], "maximized: {maximized}");
             no_controls();
             assert_eq!(hit(1), HTCLIENT);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "creates a hidden Windows window, needs a run of its own"]
+    fn windows_leaves_the_buttons_of_the_line_to_the_page() {
+        use rust_glass::winit::{
+            dpi::LogicalSize, event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows,
+        };
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
+        #[allow(deprecated)]
+        let w = event_loop
+            .create_window(
+                Window::default_attributes()
+                    .with_title("Fourify line test")
+                    .with_visible(false)
+                    .with_decorations(false)
+                    .with_inner_size(LogicalSize::new(1000., 600.)),
+            )
+            .unwrap();
+        native_frame(&w, true);
+        let RawWindowHandle::Win32(raw) = w.window_handle().unwrap().as_raw() else { unreachable!() };
+        let hwnd = HWND(raw.hwnd.get() as _);
+        // As with a larger interface: a point of the page is more than one of Windows.
+        for zoom in [1., 1.2] {
+            let (size, scale) = (w.inner_size(), w.scale_factor() as f32 * zoom);
+            let mut ctx = Context::new();
+            ctx.begin_frame(vec2(size.width as f32 / scale, size.height as f32 / scale), scale, 0., &[]);
+            let a = line(&mut ctx, 64., false);
+            let layer = ctx.layer(Id::new("bar"), Order::Bar);
+            let b = rect(a.left() + 100., 14., 36., 36.);
+            ctx.interact(Id::new("button"), b, Rect::EVERYTHING, layer, Sense::Click);
+            let close = button(ctx.screen, Some(64.), 2).center();
+            controls(&mut ctx, &w);
+            ctx.end_frame();
+            let hit = |p: Vec2| unsafe {
+                let p = p * scale;
+                let mut p = POINT { x: p.x as i32, y: p.y as i32 };
+                assert!(ClientToScreen(hwnd, &mut p).as_bool());
+                let at = LPARAM((p.y << 16 | p.x & 0xffff) as isize);
+                SendMessageW(hwnd, WM_NCHITTEST, None, Some(at)).0 as u32
+            };
+            assert_eq!([hit(b.center()), hit(close)], [HTCLIENT; 2], "{zoom}");
+            for p in [vec2(b.right() + 20., 30.), vec2(b.left() - 30., 60.), vec2(30., 20.)] {
+                assert_eq!(hit(p), HTCAPTION, "{zoom}: {p:?}");
+            }
+            assert_eq!(hit(vec2(300., 70.)), HTCLIENT, "{zoom}: the page begins there");
+            no_controls();
+            assert_eq!([hit(b.center()), hit(vec2(b.center().x, 40.))], [HTCAPTION, HTCLIENT], "{zoom}: the strip alone");
         }
     }
 

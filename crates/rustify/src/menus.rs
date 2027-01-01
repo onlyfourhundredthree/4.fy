@@ -101,7 +101,7 @@ impl Menu {
     pub fn same_target(&self, other: &Self) -> bool {
         self.key() == other.key()
     }
-    fn dialog(&self) -> bool {
+    pub fn dialog(&self) -> bool {
         matches!(self, Edit { .. } | Delete(..) | Clear | Logout | ProfileEdit { .. } | Invite { .. } | ThemeName(..))
     }
 }

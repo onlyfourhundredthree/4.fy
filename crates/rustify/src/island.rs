@@ -4,7 +4,7 @@
 //! song is only seen as the light around the island.
 use super::*;
 use rust_glass::{context::Order, geometry::{lerp, smoothstep}, paint::{Feather, Painter}};
-use shell::SLIDE;
+use shell::{HEAD, SLIDE, TOOLBAR};
 use std::f32::consts::{FRAC_PI_2, PI};
 
 /// The island at rest, and with all of its buttons under the pointer. It grows upwards and to the sides.
@@ -27,12 +27,10 @@ const RAIL: f32 = 72.;
 pub const RAIL_ITEM: f32 = 61.;
 /// Between the rail and the page, on top of the gap.
 const GUTTER: f32 = 14.;
-/// Height of the line above the page.
-const HEAD: f32 = 44.;
 /// The page keeps this next to an open panel. With less the panel lies over it.
 const PAGE_MIN: f32 = 380.;
 /// The search is at least this wide before a word more has room, and at most this.
-const FIELD: (f32, f32) = (170., 330.);
+const FIELD: (f32, f32) = (156., 330.);
 /// On a phone: between the island above the tabs and the light around it.
 const PHONE_AROUND: f32 = 5.;
 
@@ -205,7 +203,7 @@ fn words() -> [(Icon, &'static str, Route); 3] {
 /// words, the menu with the rest, the search and the picture. Returns also how many words have room.
 fn head_parts(a: Rect, widths: &[f32]) -> ([Rect; 5], usize) {
     let (w, h) = (a.width(), a.height());
-    let back = rect(a.left() - 8., a.top(), if w < 460. { 36. } else { 72. }, h);
+    let back = rect(a.left(), a.top(), if w < 460. { 36. } else { 72. }, h);
     let me = sub(a, w - h, 0., h, h);
     let from = back.right() + if w < 460. { 2. } else { 10. };
     let room = me.left() - 10. - from - FIELD.0 - 14. - 36.;
@@ -277,7 +275,7 @@ impl Desk {
         // It is always folded to covers. The page of the library has everything else.
         self.v.rail = true;
         self.v.library_edge = Rect::default();
-        let top = if self.v.fullscreen { gap } else { chrome::top_inset(42.) };
+        let line = chrome::line(ctx, HEAD, self.v.fullscreen);
         let side_open = self.v.pane != Pane::None;
         if side_open {
             self.v.last_pane = self.v.pane;
@@ -301,6 +299,9 @@ impl Desk {
         let lang_alpha = lang_ease.unwrap_or(1.);
         let lang_slide = lang_ease.map_or(0., |e| 8. * (1. - e));
 
+        // The big player has no line, only the window controls are above it.
+        let high = if self.v.fullscreen { gap } else { chrome::top_inset(42.) };
+        let top = lerp(line.bottom(), high, expand);
         // The island ends before an open panel, unless too little of it would be left. It goes there
         // once the pointer is off it: a button that was pressed stays where it is.
         let edge = s.right() - t.side - gap;
@@ -320,10 +321,9 @@ impl Desk {
         let above = wide.top() - AROUND - gap;
         let bottom = s.bottom() - gap;
         let low = lerp(if beside { bottom } else { above }, bottom, expand);
-        // In a small window the panel lies over the page, below the search.
+        // In a small window the panel lies over the page.
         let covers = edge - gap - RAIL - gap - 2. * (gap + GUTTER) < PAGE_MIN;
-        let from = if covers { lerp(top + HEAD + 8., top, expand) } else { top };
-        let inspector = Rect { min: vec2(s.right() - (t.side + gap) * pane, from), max: vec2(s.right() - (t.side + gap) * pane + t.side, low) };
+        let inspector = Rect { min: vec2(s.right() - (t.side + gap) * pane, top), max: vec2(s.right() - (t.side + gap) * pane + t.side, low) };
         let count = self.found(true).map_or(3, |i| i.len().max(1));
         let floor = if wide.left() - AROUND - 6. < gap + RAIL + 6. { lerp(above, bottom, expand) } else { bottom };
         let tall = (count as f32 * RAIL_ITEM + 20.).min(floor - top);
@@ -358,19 +358,18 @@ impl Desk {
             self.v.floating[4] = inspector
         }
         if chrome > 0.001 {
-            let right = page.right().min(if editing { free - gap - GUTTER } else { page.right() });
-            self.island_head(ctx, rect(page.left(), top, right - page.left(), HEAD), chrome, lang_alpha)
+            self.island_head(ctx, line.shrink2(vec2(0., (HEAD - TOOLBAR) * 0.5)), chrome, lang_alpha)
         }
         if !alone {
             // The page dissolves before the island, whose light then lies on the bare ground.
-            let body = Rect { min: vec2(page.left(), top + HEAD), max: page.max };
+            let body = Rect { min: vec2(page.left(), line.bottom()), max: page.max };
             let insets = (16., s.bottom() - rest.top() + AROUND + 26.);
             self.content(ctx, body, chrome, insets, insets, (28., 176.), lang_alpha, lang_slide);
         }
         self.v.page_targets = self.v.right_targets.len();
         self.dj.anchor = dj::NOWHERE;
         if expand > 0.001 {
-            let area = |left: f32, right: f32| Rect { min: vec2(left, top), max: vec2(right, s.bottom() - gap) };
+            let area = |left: f32, right: f32| Rect { min: vec2(left, high), max: vec2(right, s.bottom() - gap) };
             let left = if self.v.fullscreen { 0. } else { gap + RAIL };
             let end = s.right() - if side_open { t.side + gap } else { 0. };
             let now = Rect { max: vec2(lerp(page.right(), inspector.left() - gap - GUTTER, if covers { pane } else { 1. }).min(page.right()), page.max.y), ..page };
@@ -500,7 +499,7 @@ impl Desk {
         ui.opacity = opacity
     }
 
-    /// The line above the page: back and forward, the places as words, the search and the listener.
+    /// The line on top of the window: back and forward, the places as words, the search and the listener.
     fn island_head(&mut self, ctx: &mut Context, a: Rect, shown: f32, lang_alpha: f32) {
         let ppp = ctx.pixels_per_point;
         let widths = words().map(|(_, label, _)| (ctx.measure(tr(label), 15., Weight::Bold).x + 24.).ceil());
@@ -707,7 +706,7 @@ mod tests {
         let widths = [99., 84., 72.];
         let mut most = 0;
         for w in 300..1500 {
-            let a = rect(122., 42., w as f32, HEAD);
+            let a = rect(100., 4., w as f32, TOOLBAR);
             let ([back, words, more, field, me], fit) = head_parts(a, &widths);
             assert!(back.right() <= words.left() && words.right() <= more.left() && me.right() == a.right(), "{w}");
             assert!(more.right() <= field.left() && field.right() < me.left(), "{w}: {more:?} {field:?}");
@@ -716,8 +715,8 @@ mod tests {
             most = fit
         }
         assert_eq!(most, 3);
-        // The smallest window has room for all of them.
-        assert_eq!(head_parts(rect(122., 42., 760. - 122. - 32., HEAD), &widths).1, 3);
+        // The smallest window has room for all of them, next to the mark and the window controls.
+        assert_eq!(head_parts(rect(52., 4., 598., TOOLBAR), &widths).1, 3);
     }
     #[test]
     fn home_greets_by_the_clock() {

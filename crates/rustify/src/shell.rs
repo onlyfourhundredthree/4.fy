@@ -14,8 +14,9 @@ const GUTTER: f32 = 12.;
 /// Narrower windows fold the library by themselves, and with the inspector open already these.
 const NARROW: f32 = 940.;
 const NARROW_WITH_PANE: f32 = 1100.;
-/// Height of the line above the page.
-const TOOLBAR: f32 = 44.;
+/// Height of the line on top of the window, and of what is in it.
+pub const HEAD: f32 = 52.;
+pub const TOOLBAR: f32 = 44.;
 pub const SLIDE: Tuning = Tuning::new(0.28, 1.);
 const ZOOM_NEEDS_ROOM: &str = "Make the window larger to zoom in further.";
 
@@ -253,8 +254,8 @@ impl Desk {
         let show_news = self.begin(ctx);
         self.apply_look(ctx);
         let phone = phone::begin(ctx.screen);
-        // On a phone the search and the profile are in the line on top, so toasts come below it.
-        ctx.toast_top = if phone { phone::TOAST_TOP } else { Context::TOAST_TOP };
+        // The search and the profile are in the line on top, so toasts come below it.
+        ctx.toast_top = if phone { phone::TOAST_TOP } else { HEAD + 6. };
         if css::spotify() {
             let all = ctx.screen;
             ctx.background().fill(all, 0., css::active().bg_top.unwrap_or(Color::BLACK));
@@ -275,7 +276,7 @@ impl Desk {
         let (t, s) = (self.look, ctx.screen);
         let gap = t.gap;
         self.v.library_typing = false;
-        let top = if self.v.fullscreen { gap } else { chrome::top_inset(42.) };
+        let line = chrome::line(ctx, HEAD, self.v.fullscreen);
         let side_open = self.v.pane != Pane::None;
         if side_open {
             self.v.last_pane = self.v.pane;
@@ -303,6 +304,9 @@ impl Desk {
         let lang_alpha = lang_ease.unwrap_or(1.);
         let lang_slide = lang_ease.map_or(0., |e| 8. * (1. - e));
 
+        // The big player has no line, only the window controls are above it.
+        let high = if self.v.fullscreen { gap } else { chrome::top_inset(42.) };
+        let top = lerp(line.bottom(), high, expand);
         // The player lies under everything, so its buttons stay where they are when a panel opens.
         let small = s.width() - 2. * gap < playback::SMALL_BAR;
         let bar_h = if small { 104. } else { 84. };
@@ -339,12 +343,11 @@ impl Desk {
             self.v.floating[4] = mix.now
         }
         if chrome > 0.001 {
-            let right = page.right().min(if editing { free - gap - GUTTER } else { page.right() });
-            self.toolbar(ctx, rect(page.left(), top, right - page.left(), TOOLBAR), chrome, lang_alpha)
+            self.toolbar(ctx, line.shrink2(vec2(0., (HEAD - TOOLBAR) * 0.5)), chrome, lang_alpha)
         }
         if !alone {
             // The page ends below that line and dissolves there, so nothing runs into the search.
-            let body = Rect { min: vec2(page.left(), top + TOOLBAR), max: page.max };
+            let body = Rect { min: vec2(page.left(), line.bottom()), max: page.max };
             let insets = (16., bar_h + gap + 20.);
             self.content(ctx, body, chrome, insets, insets, (28., 72.), lang_alpha, lang_slide);
         }
@@ -361,7 +364,7 @@ impl Desk {
             });
         }
         if expand > 0.001 {
-            let area = |left: f32, right: f32| Rect { min: vec2(left, top), max: vec2(right, s.bottom() - gap) };
+            let area = |left: f32, right: f32| Rect { min: vec2(left, high), max: vec2(right, s.bottom() - gap) };
             // The same once the library and the panel have come to rest.
             let left = if self.v.fullscreen { 0. } else { gap + if self.v.rail { RAIL } else { self.library_width(room) } };
             let right = s.right() - if side_open { t.side + gap } else { 0. };
@@ -509,6 +512,15 @@ impl Desk {
             self.updater.show(ctx, self.extra.reduce);
         }
         self.dj_dismiss(ctx);
+        // What closes with a press next to it does so on the line on top too, instead of moving the window.
+        let menu = self.v.menu.as_ref().is_some_and(|m| !m.dialog()) && !self.menu_leaves();
+        if menu || self.v.search_history_open || self.dj.open || ctx.any_popup_open() {
+            chrome::hold(ctx);
+            // Also a popup that is not drawn any more, or the window would never move again.
+            if ctx.input.pressed && !ctx.any_active() && ctx.input.pointer.is_some_and(|p| p.y < HEAD) {
+                ctx.close_popups();
+            }
+        }
     }
     /// The page of the current route with its transitions. `insets` keep room for bars that
     /// float over `body`, `fade` dissolves the edges.
@@ -528,6 +540,8 @@ impl Desk {
         let ppp = ctx.pixels_per_point;
         let whole = |v: f32| (v * ppp).round() / ppp;
         let body = body.snap(ppp);
+        #[cfg(feature = "lab")]
+        ctx.set(Id::new("page-area"), body);
         let p = self.pages.get(&self.route).cloned();
         if let Some(m) = self.v.cover_morph.clone() {
             let ready = p.is_some();

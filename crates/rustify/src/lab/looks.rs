@@ -20,7 +20,11 @@ impl App for Demo {
         if self.3 {
             ctx.quality = rust_glass::Quality::Plain
         }
-        self.0.shell(ctx, self.1)
+        self.0.shell(ctx, self.1);
+        // As in the window, where its controls share the line on top with the page.
+        if !phone::on() && !self.0.v.fullscreen {
+            chrome::strip(ctx, false, true);
+        }
     }
 }
 struct First(ImageId, bool);

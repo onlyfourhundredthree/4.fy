@@ -1477,8 +1477,7 @@ impl News {
         }
         let screen = ctx.screen;
         let layer = ctx.layer(Id::new("news-scrim"), Order::Modal);
-        let top = chrome::top_inset(36.);
-        let body = sub(screen, 0., top, screen.width(), screen.height() - top);
+        let body = screen;
         ctx.interact(Id::new("news-block"), body, screen, layer, Sense::Click);
         let blur = !ctx.theme.reduce_motion && !ctx.quality_in_effect().at_most_low();
         let mut p = ctx.painter(layer, screen);

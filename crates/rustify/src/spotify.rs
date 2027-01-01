@@ -56,6 +56,9 @@ impl Desk {
         let (t, s) = (self.look, ctx.screen);
         let gap = t.gap;
         self.v.library_typing = false;
+        let line = chrome::line(ctx, TOP, self.v.fullscreen);
+        ctx.toast_top = line.bottom() + 6.;
+        // The big player has no bar on top, only the window controls are above it.
         let strip = if self.v.fullscreen { 0. } else { chrome::top_inset(34.) };
         let song = self.audio.now_playing.clone();
         let mix_editor = self.mixer.editor.is_some();
@@ -80,7 +83,7 @@ impl Desk {
         let fold = slide(ctx, "library-fold", self.v.rail);
         let expand = slide(ctx, "expand", self.v.expanded);
 
-        let (top, bottom) = (strip + TOP, s.bottom() - BAR);
+        let (top, bottom) = (line.bottom(), s.bottom() - BAR);
         let h = bottom - top;
         let shelf = rect(gap, top, lerp(self.library_width(room), RAIL, fold), h);
         // Without room for a page next to it the side panel lies on top of the page.
@@ -106,7 +109,7 @@ impl Desk {
 
         self.dj.anchor = dj::NOWHERE;
         if expand < 0.999 {
-            self.top_bar(ctx, rect(0., strip, s.width(), TOP), 1. - expand);
+            self.top_bar(ctx, line, 1. - expand);
             if !full_page {
                 slab("library", shelf).presence(1. - expand).show(ctx, |ui| {
                     ui.clip = ui.clip.intersect(shelf);
@@ -180,6 +183,7 @@ impl Desk {
         }
         self.recent_searches(ctx);
         self.library_menu(ctx);
+        self.places_menu(ctx);
         self.more_menu(ctx, f32::MAX);
         self.leave_mix(ctx)
     }
@@ -289,14 +293,16 @@ impl Desk {
             }
         })
     }
+    /// The bar on top of the window, `a` being what the name and the window controls leave of it.
     fn top_bar(&mut self, ctx: &mut Context, a: Rect, shown: f32) {
         region(ctx, "top-bar", a, |ui| {
             ui.opacity = shown;
-            let w = a.width();
-            self.history_buttons(ui, sub(a, 12., 16., 72., 32.));
-            let field = (w * 0.36).clamp(220., 474.);
-            let x = ((w - field - 56.) * 0.5).max(96.);
-            let b = sub(a, x, 8., 48., 48.);
+            let places = self.places_above();
+            let s = ui.ctx.screen;
+            let sizes = toolbar::Sizes { close: 8., field: (48., (s.width() * 0.36).clamp(220., 474.)), beside: if self.dj_access == Some(true) { 42. } else { 0. } };
+            let (all, own) = toolbar::parts(a.shrink2(vec2(0., 8.)), s.center().x, places.len(), &sizes);
+            let [back, b, field, above, me] = all.map(|r| r.snap(ui.ctx.pixels_per_point));
+            self.history_buttons(ui, back.shrink2(vec2(0., 8.)));
             let (r, h) = hit(ui, "Home", b, tr("Home"));
             let on = matches!(self.route, Route::Home(_));
             ui.painter().fill(b.expand(h), button_corner(b.height()), card_color().lerp(WHITE, 0.05 * h));
@@ -304,26 +310,26 @@ impl Desk {
             if r.clicked() {
                 self.visit(Route::home())
             }
-            ui.in_rect("find", sub(a, x + 56., 8., field, 48.), |ui| {
-                let usual = std::mem::replace(&mut ui.ctx.theme.control_height, 48.);
-                self.search_box(ui, field, tr("What do you want to play?"));
+            ui.in_rect("find", field, |ui| {
+                let usual = std::mem::replace(&mut ui.ctx.theme.control_height, field.height());
+                self.search_box(ui, field.width(), tr("What do you want to play?"));
                 ui.ctx.theme.control_height = usual
             });
-            let mut places = self.places_above();
-            // The quiz comes only where it leaves the search field room.
-            if w - 44. - places.len() as f32 * 40. - 42. < x + 56. + field + 8. {
-                places.retain(|(_, _, r)| *r != Route::Quiz)
-            }
-            let mut x = w - 44.;
-            self.me(ui, sub(a, x, 16., 32., 32.));
-            for (i, label, route) in places.into_iter().rev() {
-                x -= 40.;
-                let on = self.route == route || route == Route::Themes && matches!(self.route, Route::Theme(_));
-                if icon(ui, label, sub(a, x, 14., 36., 36.), i, tr(label), on) {
+            self.dj_button(ui, toolbar::slot(above, 0).translate(vec2(-sizes.beside, 0.)));
+            let rest = places.len() > own;
+            for (n, (i, label, route)) in places.into_iter().take(own).enumerate() {
+                if icon(ui, label, toolbar::slot(above, n), i, tr(label), self.place_open(&route)) {
                     self.visit(route)
                 }
             }
-            self.dj_button(ui, sub(a, x - 42., 14., 36., 36.))
+            if rest {
+                let b = toolbar::slot(above, own);
+                self.v.more_places = Some((b, own));
+                if icon(ui, "More pages", b, Icon::Ellipsis, tr("More pages"), ui.ctx.popup_open(Self::more_places_id())) {
+                    ui.ctx.toggle_popup(Self::more_places_id())
+                }
+            }
+            self.me(ui, me.shrink(8.))
         })
     }
     fn spotify_shelf(&mut self, ui: &mut Ui) {

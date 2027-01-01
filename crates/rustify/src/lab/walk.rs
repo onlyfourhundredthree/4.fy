@@ -165,10 +165,9 @@ impl Walk {
         self.events(&[E::PointerUp]);
         self.wait().await;
     }
-    /// The width of the page, as the line above it.
-    fn page(&self) -> Rect {
-        let [_, back, _, me, _] = self.app.0.v.floating;
-        Rect { min: back.min, max: me.max }
+    /// Where the page is.
+    fn page(&mut self) -> Rect {
+        self.host.ctx.get(Id::new("page-area"))
     }
     /// Names in the library column, in reading order.
     fn shelf(&mut self) -> Vec<String> {
@@ -2112,7 +2111,7 @@ async fn settings_at_every_size() {
                 w.settings(tab).await;
                 w.save(&format!("90-{tag}{also}-{}", name.to_lowercase()));
                 let page = w.page();
-                let out: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.focusable && n.rect.left() < page.left() - 1. && n.rect.right() > page.left() + 1.).map(|n| n.label.clone()).collect();
+                let out: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.focusable && n.rect.top() > page.top() && n.rect.left() < page.left() - 1. && n.rect.right() > page.left() + 1.).map(|n| n.label.clone()).collect();
                 assert!(out.is_empty(), "{tag}{also}, {name}: {out:?} leave the page");
             }
         }
@@ -2305,7 +2304,7 @@ async fn glass_layout() {
         for (route, name) in [(Route::home(), "home"), (Route::Recents(0), "recents"), (Route::item("spotify:artist:juno"), "artist"), (Route::Settings, "settings")] {
             w.go(route).await;
             let field = w.desk().v.search_rect;
-            assert!(field.width() > 180. && w.page().contains(field.center()), "{tag} {name}: {field:?}");
+            assert!(field.width() > 180. && field.bottom() < w.page().top(), "{tag} {name}: {field:?}");
         }
         w.desk().v.pane = Pane::Queue;
         w.wait().await;
@@ -2334,10 +2333,8 @@ async fn glass_layout() {
         assert_eq!(model::sidebar_index(&w.desk().route), Some([0, 8, 2, 3, 4][n]), "{name}");
         w.save(&format!("86-place-{n}"));
     }
-    // Next to a side panel a small window has room for one button, which leads to all of them.
-    let mut w2 = Walk::playing(SMALL).await;
-    w2.desk().v.pane = Pane::Queue;
-    w2.wait().await;
+    // A tiled window can be smaller than the smallest one. It has one button that leads to the last.
+    let mut w2 = Walk::playing((620, 540)).await;
     assert!(w2.find("Themes").is_none());
     w2.click("More pages");
     w2.wait().await;
@@ -2525,7 +2522,8 @@ async fn keys_of_the_listener() {
     w.frames(2);
     assert!(w.desk().v.recording.is_none() && w.desk().route == route && w.node("Lyrics, L").is_some());
     w.click("Lyrics, L");
-    w.press(vec2(w.page().left() + 2., 300.));
+    let edge = w.page().left() + 2.;
+    w.press(vec2(edge, 300.));
     w.tap(Key::Char('j'));
     assert!(w.node("Lyrics, L").is_some());
     w.click("Lyrics, L");
@@ -3058,7 +3056,7 @@ async fn the_line_above_the_page() {
     w.events(&[E::PointerUp]);
     w.wait().await;
     assert_eq!(w.uri(), Route::home().uri());
-    // The narrowest page there is.
+    // The smallest window there is.
     let mut w = Walk::playing(SMALL).await;
     w.desk().v.pane = Pane::Queue;
     w.wait().await;

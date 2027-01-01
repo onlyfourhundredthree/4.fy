@@ -1027,6 +1027,17 @@ impl Context {
         )
     }
 
+    /// Where something that was drawn so far in this frame reacts to a press within `area`. A window
+    /// that is moved by a strip of its own leaves these parts of it to them.
+    pub fn reacting(&self, area: Rect) -> Vec<Rect> {
+        self.hits
+            .iter()
+            .filter(|h| h.sense != Sense::Hover)
+            .map(|h| h.rect.intersect(area))
+            .filter(Rect::is_positive)
+            .collect()
+    }
+
     /// Says that content moved with what is left of a swipe, see [`Input::glides`](crate::input::Input::glides).
     /// The glide ends when nothing does: at the end of a list, or where nothing scrolls.
     pub fn glide_on(&mut self) {
@@ -1495,6 +1506,10 @@ impl Context {
         self.open_popups.insert(id, open);
         self.repaint = true;
     }
+    /// Returns `true` if any popup is open.
+    pub fn any_popup_open(&self) -> bool {
+        self.open_popups.values().any(|open| *open)
+    }
     /// Closes every open popup. Returns whether any popup was open.
     pub fn close_popups(&mut self) -> bool {
         let mut any = false;
@@ -1594,6 +1609,20 @@ mod tests {
         run(&mut c, &[Event::PointerDown]);
         run(&mut c, &[Event::PointerUp]);
         assert_eq!(got, (false, true));
+    }
+
+    #[test]
+    fn only_what_takes_a_press_reacts() {
+        let mut c = Context::new();
+        frame(&mut c, &[], |c| {
+            let l = c.layer(Id::new("l"), Order::Bar);
+            for (n, x, sense) in [(0, 10., Sense::Click), (1, 60., Sense::Hover), (2, 110., Sense::Drag)] {
+                let r = rect(x, 20., 40., 40.);
+                c.interact(Id::new(n), r, Rect::EVERYTHING, l, sense);
+            }
+            c.interact(Id::new(3), rect(150., 90., 40., 40.), Rect::EVERYTHING, l, Sense::Click);
+            assert_eq!(c.reacting(rect(0., 0., 200., 50.)), [rect(10., 20., 40., 30.), rect(110., 20., 40., 30.)]);
+        });
     }
 
     #[test]
