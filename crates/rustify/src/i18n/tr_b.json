@@ -1352,5 +1352,16 @@
  "Debug info": "Hata ayıklama bilgisi",
  "Licenses": "Lisanslar",
  "Independent of Spotify AB": "Spotify AB'den bağımsız",
- "Source code": "Kaynak kod"
+ "Source code": "Kaynak kod",
+ "Send anonymous usage statistics": "Anonim kullanım istatistikleri gönder",
+ "Privacy": "Gizlilik",
+ "Community": "Topluluk",
+ "Online now": "Çevrimiçi",
+ "Listening to music": "Müzik dinliyor",
+ "{count} person": "{count} kişi",
+ "{count} people": "{count} kişi",
+ "What people listen to now": "Şu an dinlenenler",
+ "Nobody is listening right now": "Şu an müzik dinleyen yok",
+ "Couldn’t load the community stats": "Topluluk sayıları yüklenemedi",
+ "Check your connection.": "Bağlantınızı kontrol edin."
 }

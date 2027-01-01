@@ -9,7 +9,7 @@ use rust_glass::context::Sense;
 use stats::{date, stats_empty, stats_wait, RowLook, DAY, ROW};
 
 /// The size of a page that has room for two things next to each other.
-const WIDE: f32 = 760.;
+pub(crate) const WIDE: f32 = 760.;
 /// Nobody asks why song 400 is song 380 now. The places before that one tell how they changed.
 const MOVES: u32 = 100;
 const UP: Color = Color::hex(0x62d98b);
@@ -23,9 +23,11 @@ pub enum Tab {
     Artists,
     Albums,
     Habits,
+    /// Not of the listener: of everyone who uses Fourify.
+    Community,
 }
 impl Tab {
-    const ALL: [Tab; 5] = [Tab::Overview, Tab::Songs, Tab::Artists, Tab::Albums, Tab::Habits];
+    const ALL: [Tab; 6] = [Tab::Overview, Tab::Songs, Tab::Artists, Tab::Albums, Tab::Habits, Tab::Community];
     fn label(self) -> &'static str {
         match self {
             Tab::Overview => "Overview",
@@ -33,6 +35,7 @@ impl Tab {
             Tab::Artists => "Artists",
             Tab::Albums => "Albums",
             Tab::Habits => "Habits",
+            Tab::Community => "Community",
         }
     }
     /// The list of the tab, if it has one.
@@ -41,7 +44,7 @@ impl Tab {
             Tab::Songs => &l.songs,
             Tab::Artists => &l.artists,
             Tab::Albums => &l.albums,
-            Tab::Overview | Tab::Habits => &[],
+            Tab::Overview | Tab::Habits | Tab::Community => &[],
         }
     }
     /// "312 songs".
@@ -182,19 +185,23 @@ fn split(ui: &mut Ui, a: Rect, title: &str, parts: &[(String, Icon, Share)]) {
     for (n, (label, icon, share)) in parts.iter().enumerate() {
         let b = sub(a, 0., 40. + n as f32 * PART, a.width(), PART);
         ui.painter().icon(vec2(b.left() + 10., b.top() + 15.), 18., *icon, muted_color());
-        let value = part(*share, whole);
-        let w = ui.ctx.measure(&value, 13.5, Weight::Medium).x.ceil() + 2.;
-        text(ui, sub(b, 30., 4., b.width() - w - 42., 22.), label, 14.5, Weight::Medium, WHITE);
-        right(ui, sub(b, b.width() - w, 4., w, 22.), &value, 13.5, Weight::Medium, MUTED);
-        let track = sub(b, 30., 31., b.width() - 30., 6.);
-        let filled = (track.width() * (share.ms as f32 / whole.max(1) as f32)).max(6.).min(track.width());
-        let mut p = ui.painter();
-        p.fill(track, 3., Color::white(0.09));
-        p.fill(sub(track, 0., 0., filled, 6.), 3., accent_color())
+        bar_line(ui, b, label, &part(*share, whole), share.ms as f32 / whole.max(1) as f32)
     }
 }
-/// The height of a part of [`split`], and of all of it with `n` parts.
-const PART: f32 = 50.;
+/// A name with its `value`, over a bar that is filled up to `share`, in `b`. There is room for an
+/// icon or a number before them.
+pub(crate) fn bar_line(ui: &mut Ui, b: Rect, name: &str, value: &str, share: f32) {
+    let w = ui.ctx.measure(value, 13.5, Weight::Medium).x.ceil() + 2.;
+    text(ui, sub(b, 30., 4., b.width() - w - 42., 22.), name, 14.5, Weight::Medium, WHITE);
+    right(ui, sub(b, b.width() - w, 4., w, 22.), value, 13.5, Weight::Medium, MUTED);
+    let track = sub(b, 30., 31., b.width() - 30., 6.);
+    let filled = (track.width() * share).max(6.).min(track.width());
+    let mut p = ui.painter();
+    p.fill(track, 3., Color::white(0.09));
+    p.fill(sub(track, 0., 0., filled, 6.), 3., accent_color())
+}
+/// The height of a [`bar_line`], and of all of a [`split`] with `n` parts.
+pub(crate) const PART: f32 = 50.;
 fn split_height(n: usize) -> f32 {
     40. + n as f32 * PART
 }
@@ -716,6 +723,7 @@ mod frames {
             host.ctx.text.sans = "Spotify Mix UI".into();
             host.ctx.text.title = "Spotify Mix UI Title".into();
             i18n::set(lang);
+            community::put(Some(community::demo()), false);
             let g = glow(&mut host.ctx);
             let mut app = Demo(desk, g);
             let week = stats::Choice::of(stats::Span::Week, 0);
@@ -730,6 +738,7 @@ mod frames {
                 ("albums-none", Tab::Albums, week, Order::Plays, "zzz"),
                 ("habits", Tab::Habits, days, Order::Plays, ""),
                 ("habits-year", Tab::Habits, stats::Choice::of(stats::Span::Year, 0), Order::Plays, ""),
+                ("community", Tab::Community, week, Order::Plays, ""),
             ] {
                 if !format!("{name}-{tag}").contains(&only) {
                     continue;

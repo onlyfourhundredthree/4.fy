@@ -360,6 +360,11 @@ impl Desk {
                     self.save()
                 }
             }
+            if s.switch(ui, "Send anonymous usage statistics", &["Privacy", "analytics", "data"], !self.extra.no_counts) {
+                self.extra.no_counts ^= true;
+                self.save();
+                crate::pulse::set(!self.extra.no_counts)
+            }
         });
         s.card(ui, "Storage", |ui, s| self.storage_settings(ui, s));
         s.card(ui, "Internet", |ui, s| {

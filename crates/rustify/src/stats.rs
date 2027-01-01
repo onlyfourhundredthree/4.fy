@@ -1498,6 +1498,10 @@ impl Desk {
         ui.space(24.);
         let today = today();
         let tab = self.v.stats.tab;
+        if tab == insights::Tab::Community {
+            self.stats_community(ui);
+            return ui.space(12.);
+        }
         if tab == insights::Tab::Overview {
             // The year day by day. A day pressed there is the day shown below.
             let calendar = self.v.stats.index.calendar(ui.ctx);
@@ -1827,6 +1831,12 @@ pub(crate) fn stats_empty(ui: &mut Ui) {
     ui.space(24.);
     state(ui, Icon::Chart, tr("Nothing heard yet"), tr("Songs you listen to for at least 30 seconds show up here."), None);
 }
+/// A number and what it is of, 92 points high, `x` points from its edges.
+pub(crate) fn tile(ui: &mut Ui, b: Rect, x: f32, value: &str, label: &str) {
+    surface(ui, b, 16., 0.);
+    text(ui, sub(b, x, 14., b.width() - 2. * x, 40.), value, 28., Weight::Bold, WHITE);
+    text(ui, sub(b, x, 56., b.width() - 2. * x, 20.), label, 13.5, Weight::Medium, MUTED)
+}
 /// The time, the plays, the songs and the artists of the span.
 fn stats_tiles(ui: &mut Ui, s: &Summary) {
     let tiles = [
@@ -1838,9 +1848,7 @@ fn stats_tiles(ui: &mut Ui, s: &Summary) {
     let cols = if ui.available_width() < 560. { 2 } else { 4 };
     for (n, b) in cells(ui, tiles.len(), cols, vec2(12., 12.), 92.) {
         let (value, label) = &tiles[n];
-        surface(ui, b, 16., 0.);
-        text(ui, sub(b, 18., 14., b.width() - 36., 40.), value, 28., Weight::Bold, WHITE);
-        text(ui, sub(b, 18., 56., b.width() - 36., 20.), label, 13.5, Weight::Medium, MUTED)
+        tile(ui, b, 18., value, label)
     }
     let change = if s.before > 0 { (s.ms as f64 / s.before as f64 - 1.) * 100. } else { 0. };
     let n = change.abs().round() as u64;

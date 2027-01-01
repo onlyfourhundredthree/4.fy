@@ -684,6 +684,8 @@ pub struct Extras {
     pub translate_lyrics: bool,
     /// No notification of the system when an artist one follows puts out something new.
     pub no_release_alerts: bool,
+    /// This Fourify is not in the anonymous counts of [`crate::pulse`].
+    pub no_counts: bool,
     /// `spotify:` links, from a browser or Discord say, open the Spotify app and not Fourify.
     pub no_spotify_links: bool,
     /// Places taken out of the line above the page, by their English names. Settings lead to each.

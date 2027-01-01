@@ -41,6 +41,7 @@ Fourify yalnızca kurulduğu yerden çalışır; kurulumsuz (portable) kullanım
 - Jam: diğer Fourify kullanıcılarıyla aynı şarkıyı aynı anda dinleme, davet koduyla ya da `fourify://jam/...` linkiyle ve sunucusuz ([iroh](https://github.com/n0-computer/iroh) ile; cihazlar panelinde)
 - Bağlantı denetimi: bir şey açılmıyorsa hangi sunucuya ulaşılamadığını ve ne yapılacağını söyler (Ayarlar → Genel)
 - Tek kopya: Fourify'ı yeniden açmak, açık pencereyi öne getirir
+- Topluluk: şu an kaç kişinin Fourify kullandığı ve hangi sanatçıyı kaç kişinin dinlediği (İstatistikler → Topluluk), yalnızca sayı olarak
 
 ## Discord
 
@@ -75,6 +76,7 @@ YouTube Music açılırsa Fourify, yt-dlp'yi GitHub'dan indirip `%LOCALAPPDATA%\
 
 Jam sürerken Fourify'lar birbirine doğrudan ya da n0'ın genel relay sunucuları üzerinden, uçtan uca şifreli bağlanır. Karşıya yalnızca adınız (Spotify profil adı), çalan şarkı ve konumu, sıraya eklemek istediğiniz şarkılar gider. Doğrudan bağlantıda Jam'dekiler birbirinin IP adresini görebilir; kodu yalnızca tanıdıklarınızla paylaşın. Bir davet linki Fourify'ı açar ama Jam'e kendiliğinden katılmaz; katılmak için "Katıl"a basmanız gerekir. Kurulu Fourify, `fourify://` linklerini açabilmek için `HKCU\Software\Classes\fourify` kaydını tutar; kaldırınca silinir.
 
+İstatistikler → Topluluk herkese aynı anonim sayıları gösterir: şu an kaç kişinin Fourify'ı açık, kaçı müzik dinliyor, hangi sanatçıyı kaç kişi dinliyor; bugün, son 7 ve son 30 günde kaç kişi kullandı ve hangi tür cihazda. Bunun için Fourify açıkken birkaç dakikada bir Fourify'ın sitesine (`jam.4cord.com`) üç şey gönderir: cihaz türü (Windows, Android…), o an çalan şarkının sanatçısı ve bu kuruluma ait rastgele bir numara. Şarkı adı, Spotify hesabı ya da adınız gitmez; yerel dosyaların ve podcast'lerin adı da gitmez. Numara yalnızca aynı Fourify'ı iki kez saymamak içindir ve kimseye gösterilmez. Fourify kapanınca sanatçı en geç 12 dakikada sayılardan çıkar, sonra sunucudan da silinir; 30 gün açılmayan kurulum tamamen unutulur. Az kişi çevrimiçiyken sizi tanıyan biri sayılardan ne dinlediğinizi tahmin edebilir. Göndermeyi Ayarlar → Genel → **Anonim kullanım istatistikleri gönder** kapatır; kapatınca sitedeki kaydınız da hemen silinir.
 ## Sınırlamalar
 
 - Widevine / MP4 video içerikleri (müzik videoları, video podcast'ler) desteklenmez.

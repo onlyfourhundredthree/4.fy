@@ -11,6 +11,7 @@ mod cleanup;
 mod new_releases;
 #[cfg(windows)]
 mod clipboard;
+mod community;
 mod compare;
 mod connect;
 mod cover_cache;
@@ -56,6 +57,7 @@ mod pages;
 mod phone;
 mod playback;
 mod proxy;
+mod pulse;
 mod quiz;
 mod saving;
 mod session;
@@ -576,12 +578,14 @@ impl App for Fourify {
         self.measure_display();
         // The window is back: on Android, Fourify came to the front again.
         sync::back();
+        pulse::front(true);
     }
     fn window_dropped(&mut self) {
         self.window = None;
         self.css.clear_window();
         self.mini = mini::MiniWindow::default();
         tray::set_visible(false);
+        pulse::front(false);
     }
     fn woken(&mut self, ctx: &mut Context) {
         self.pump_tray(ctx);

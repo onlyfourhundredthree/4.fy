@@ -70,7 +70,7 @@ async fn looks() {
         for (size, w, h, ppp) in [("desk", 1440, 900, 1.), ("small", 760, 560, 1.), ("wide", 1904, 1026, 1.), ("phone", 720, 1600, 2.)] {
             let name = |s: &str| format!("{tag}-{size}-{s}");
             let screens = [
-                "first", "home", "list", "listdown", "album", "artist", "search", "browse", "library", "stage", "lyrics", "stagelist", "queue", "played", "sidelyrics", "narrowpanel", "devices", "output", "details", "reopened", "themes", "themesdown", "thememenu", "themename", "theme",
+                "first", "home", "list", "listdown", "album", "artist", "search", "browse", "library", "community", "stage", "lyrics", "stagelist", "queue", "played", "sidelyrics", "narrowpanel", "devices", "output", "details", "reopened", "themes", "themesdown", "thememenu", "themename", "theme",
                 "settings", "settings-sound", "settings-look", "settings-accounts", "settings-keys", "settings-about", "settings-search", "menu", "under", "weekly", "week", "more", "pace", "find", "findnone", "check", "checkbad", "checking",
             ];
             if !screens.iter().any(|s| wanted(&name(s))) {
@@ -137,6 +137,11 @@ async fn looks() {
                     "search" => Route::Search("vera".into()),
                     "browse" => Route::Search(String::new()),
                     "library" => Route::library(),
+                    "community" => {
+                        community::put(Some(community::demo()), false);
+                        app.0.v.stats.tab = insights::Tab::Community;
+                        Route::Stats
+                    }
                     "themes" | "thememenu" | "themename" => Route::Themes,
                     "themesdown" => {
                         scroll = 700.;
