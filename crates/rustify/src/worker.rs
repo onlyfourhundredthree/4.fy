@@ -812,8 +812,10 @@ impl Jobs {
         });
     }
     /// Gets yt-dlp ready before the first song of YouTube Music, so that the song does not wait
-    /// for the download. Settings shows how it went.
+    /// for the download. Settings shows how it went. On Android YouTube is asked directly, so
+    /// there is nothing to get ready.
     pub fn youtube_ready(&self) {
+        #[cfg(not(target_os = "android"))]
         tokio::spawn(async {
             let _ = youtube::ytdlp::ensure().await;
         });

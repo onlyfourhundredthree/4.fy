@@ -37,7 +37,7 @@ Fourify yalnızca kurulduğu yerden çalışır; kurulumsuz (portable) kullanım
 - Discord'da "Fourify dinliyor" kartı ya da her zamanki Spotify kartı
 - Medya tuşları, kulaklık kontrolleri ve sistem tepsisi
 - Spotify Connect (beta) ile telefondan kontrol ve cihaz değiştirme
-- İsteğe bağlı YouTube Music: hesapsız arama, listeler, albümler ve çalma ([yt-dlp](https://github.com/yt-dlp/yt-dlp) ile; sürümü Ayarlar → Hakkında'da)
+- İsteğe bağlı YouTube Music: hesapsız arama, listeler, albümler ve çalma (bilgisayarda [yt-dlp](https://github.com/yt-dlp/yt-dlp) ile, telefonda doğrudan YouTube'dan; sürümü Ayarlar → Hakkında'da)
 - Jam: diğer Fourify kullanıcılarıyla aynı şarkıyı aynı anda dinleme, davet koduyla ya da `fourify://jam/...` linkiyle ve sunucusuz ([iroh](https://github.com/n0-computer/iroh) ile; cihazlar panelinde)
 - Bağlantı denetimi: bir şey açılmıyorsa hangi sunucuya ulaşılamadığını ve ne yapılacağını söyler (Ayarlar → Genel)
 - Tek kopya: Fourify'ı yeniden açmak, açık pencereyi öne getirir
@@ -72,7 +72,7 @@ cargo test --locked --workspace
 
 Giriş bilgileri ve ayarlar yalnızca bu bilgisayarda, `%LOCALAPPDATA%\fourify` klasöründe tutulur. Spotify Connect açıkken çalınan şarkılar Spotify geçmişine işlenir. Sorun giderme için tutulan `connect.log` dosyası 64 KiB'de sıfırlanır; anahtar, cihaz kimliği ya da şarkı bilgisi içermez.
 
-YouTube Music açılırsa Fourify, yt-dlp'yi GitHub'dan indirip `%LOCALAPPDATA%\fourify\yt-dlp` klasörüne koyar. YouTube'a hesap bilgisi gönderilmez. YouTube Music resmî bir API sunmadığı için bu özellik her an çalışmaz hâle gelebilir.
+Bilgisayarda YouTube Music açılırsa Fourify, yt-dlp'yi GitHub'dan indirip `%LOCALAPPDATA%\fourify\yt-dlp` klasörüne koyar. Telefonda yt-dlp indirilmez; ses adresi doğrudan YouTube'dan istenir. YouTube'a hesap bilgisi gönderilmez. YouTube Music resmî bir API sunmadığı için bu özellik her an çalışmaz hâle gelebilir.
 
 Jam sürerken Fourify'lar birbirine doğrudan ya da n0'ın genel relay sunucuları üzerinden, uçtan uca şifreli bağlanır. Karşıya yalnızca adınız (Spotify profil adı), çalan şarkı ve konumu, sıraya eklemek istediğiniz şarkılar gider. Doğrudan bağlantıda Jam'dekiler birbirinin IP adresini görebilir; kodu yalnızca tanıdıklarınızla paylaşın. Bir davet linki Fourify'ı açar ama Jam'e kendiliğinden katılmaz; katılmak için "Katıl"a basmanız gerekir. Kurulu Fourify, `fourify://` linklerini açabilmek için `HKCU\Software\Classes\fourify` kaydını tutar; kaldırınca silinir.
 

@@ -2,8 +2,9 @@
 //!
 //! - What is on it (search, home, albums, playlists) comes from the web API of music.youtube.com,
 //!   see [`innertube`].
-//! - Where the audio of a track is comes from yt-dlp, see [`ytdlp`]. Fourify does not ship it: it
-//!   is downloaded from its GitHub releases the first time a track is played.
+//! - Where the audio of a track is comes from yt-dlp on the desktop, see [`ytdlp`]. Fourify does
+//!   not ship it: it is downloaded from its GitHub releases the first time a track is played.
+//!   On Android, which has no Python for yt-dlp, YouTube is asked directly, see [`native`].
 //! - The audio itself is an HLS playlist of AAC segments, see [`hls`]. They are joined into one
 //!   ADTS stream, which the player decodes like any other download and keeps in the audio cache.
 //!
@@ -12,6 +13,7 @@
 
 pub mod hls;
 pub mod innertube;
+pub mod native;
 pub mod ytdlp;
 
 use crate::cache::AudioCache;
@@ -25,9 +27,9 @@ pub const PREFIX: &str = "ytm:";
 /// The chip of the home page that shows YouTube Music instead of Spotify.
 pub const HOME: &str = "ytm";
 
-/// Whether its songs play here. yt-dlp is a Python program on Android, which has no Python, so
-/// Fourify leaves YouTube Music out there.
-pub const PLAYS: bool = !cfg!(target_os = "android");
+/// Whether its songs play here. They play on every platform: Android has no Python for yt-dlp,
+/// so there the audio address is asked of YouTube directly, see [`native`].
+pub const PLAYS: bool = true;
 
 /// The format of YouTube audio in the player and the audio cache: AAC in ADTS frames.
 pub const FORMAT: u32 = 102;

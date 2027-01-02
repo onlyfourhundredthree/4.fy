@@ -789,7 +789,9 @@ impl Desk {
             let build = [env!("RUSTIFY_BUILD"), std::env::consts::OS, std::env::consts::ARCH].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>();
             s.fact(ui, "Build", &build.join(" · "));
             s.fact(ui, "SpotiRip-Lossless", &tf("Spotify {version} for Linux", &[("version", rustify_core::spclient::PLAYPLAY_CLIENT)]));
-            if youtube::PLAYS {
+            // yt-dlp is the desktop's way to the audio of YouTube Music; Android asks YouTube
+            // itself (`youtube::native`), so there is no yt-dlp to show there.
+            if youtube::PLAYS && !cfg!(target_os = "android") {
                 use youtube::ytdlp::Status;
                 let said = match youtube::ytdlp::status() {
                     Status::Missing => tr("Downloaded before the first song").into(),

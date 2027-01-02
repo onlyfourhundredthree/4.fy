@@ -42,7 +42,7 @@ fn client() -> Result<reqwest::Client, SpotifyError> {
     Ok(client)
 }
 
-fn locale() -> (String, String) {
+pub(super) fn locale() -> (String, String) {
     let hl = crate::client::language_code().unwrap_or_else(|| "en".into());
     let gl = crate::client::region_code().unwrap_or_else(|| "US".into());
     (hl, gl)

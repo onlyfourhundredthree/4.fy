@@ -7,9 +7,13 @@
 //!
 //! The `visionos` client of YouTube gives HLS audio without a JavaScript runtime and without the
 //! wait of an ad, see `RESULTS.md` of the spike.
+//!
+//! Android has no Python, so yt-dlp cannot run there: [`resolve`] asks YouTube directly instead
+//! (see [`super::native`]), and the addresses it finds share the cache here.
 
 use crate::error::SpotifyError;
 use serde::Deserialize;
+#[cfg(any(not(target_os = "android"), test))]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,10 +24,12 @@ const RELEASES_API: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/
 const SUMS: &str = "SHA2-256SUMS";
 const MAX_BYTES: u64 = 96 * 1024 * 1024;
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+#[cfg(any(not(target_os = "android"), test))]
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
 /// YouTube's addresses are valid for about six hours.
 const KEEP_RESOLVED: Duration = Duration::from_secs(4 * 60 * 60);
 /// HLS audio in AAC, which the player decodes.
+#[cfg(any(not(target_os = "android"), test))]
 const FORMAT: &str = "bestaudio[protocol^=m3u8][acodec^=mp4a]/bestaudio[protocol^=m3u8]";
 
 /// The name of the program in a release.
@@ -320,12 +326,18 @@ pub async fn resolve(id: &str) -> Result<Source, SpotifyError> {
     if let Some(source) = remembered(id) {
         return Ok(source);
     }
-    let program = ensure().await?;
-    let source = run(&program, id).await?;
+    #[cfg(target_os = "android")]
+    let source = super::native::resolve(id).await?;
+    #[cfg(not(target_os = "android"))]
+    let source = {
+        let program = ensure().await?;
+        run(&program, id).await?
+    };
     remember(id, &source);
     Ok(source)
 }
 
+#[cfg(any(not(target_os = "android"), test))]
 fn arguments(id: &str, cache: &Path) -> Vec<std::ffi::OsString> {
     let mut args: Vec<std::ffi::OsString> = [
         "-j",
@@ -357,6 +369,7 @@ fn arguments(id: &str, cache: &Path) -> Vec<std::ffi::OsString> {
     args
 }
 
+#[cfg(any(not(target_os = "android"), test))]
 async fn run(program: &Path, id: &str) -> Result<Source, SpotifyError> {
     let mut command = tokio::process::Command::new(program);
     command
@@ -381,6 +394,7 @@ async fn run(program: &Path, id: &str) -> Result<Source, SpotifyError> {
 
 /// Why yt-dlp gave up. A track that YouTube does not play is refused like a track that Spotify
 /// does not play, so the queue goes on.
+#[cfg(any(not(target_os = "android"), test))]
 fn failure(stderr: &str) -> SpotifyError {
     let line = stderr.lines().rev().find_map(|l| l.trim().strip_prefix("ERROR:")).map(str::trim);
     let Some(line) = line else {
@@ -398,6 +412,7 @@ fn failure(stderr: &str) -> SpotifyError {
     }
 }
 
+#[cfg(any(not(target_os = "android"), test))]
 #[derive(Deserialize)]
 struct Info {
     url: String,
@@ -409,6 +424,7 @@ struct Info {
     duration: Option<f64>,
 }
 
+#[cfg(any(not(target_os = "android"), test))]
 fn parse(stdout: &str) -> Result<Source, SpotifyError> {
     let line = stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).ok_or_else(|| other("yt-dlp gave no answer"))?;
     let info: Info = serde_json::from_str(line)?;
