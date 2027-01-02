@@ -37,6 +37,7 @@ mod jam_ui;
 mod lab;
 mod lastfm;
 mod ledger;
+mod lyric_fx;
 mod media;
 mod memory;
 mod mini;

@@ -439,6 +439,17 @@ impl Desk {
             let (inks, since, span) = (picking.then(|| Inks::new(flat, dark, tint)), self.v.lyric_pick.as_ref().map_or(0, |p| p.since), (b.left(), b.right()));
             // The bar under picked lines is higher than the name of who wrote them down.
             let view = b.height() - if picking { BAR - 34. } else { 0. };
+            // Animation of the big (full screen) lyrics. While lines are picked they stand still,
+            // so that a card is made from still words.
+            let fx = if big && !self.extra.reduce && !picking { self.extra.lyric_fx } else { LyricFx::Classic };
+            let fx_area = rect(b.left(), b.top(), b.width(), view);
+            let active_sing = active.map_or(0., |n| {
+                let (from, until) = (laid[n].0.from, laid[n].0.until);
+                now.saturating_sub(from) as f32 / until.saturating_sub(from).max(1) as f32
+            }).clamp(0., 1.);
+            if lyric_fx::backdrop(ui, fx_area, fx, ui.ctx.time, active_sing, playing, size) {
+                ui.ctx.request_repaint_after(Duration::from_millis(if self.extra.eco { 34 } else { 16 }));
+            }
             ScrollArea::new().id("lines").height(view).fade(fade, fade).show(ui, |ui| {
                 ui.spacing = 0.;
                 ui.space(lead);
@@ -527,20 +538,54 @@ impl Desk {
                         let scale = 1. + if self.extra.reduce { 0. } else { lit * if flat { 0.07 } else if big { 0.12 } else { 0.065 } };
                         let dim = shade(active.is_some_and(|x| n < x), h);
                         let bright = dim.lerp(WHITE, if on { 1. } else { lit.max(if flat { 0. } else { h * 0.5 }) });
+                        let fx_sung = fx != LyricFx::Classic && synced;
+                        let time = ui.ctx.time as f32;
+                        if fx_sung && on {
+                            if fx == LyricFx::Echo {
+                                let mut p = ui.painter();
+                                lyric_fx::echoes(&mut p, at, &main, scale, origin, time, 1. - lit);
+                            }
+                            let mut p = ui.painter();
+                            lyric_fx::halo(&mut p, fx, at, &main, scale, origin, time, active_sing);
+                        }
                         // The last letters settle while the next line begins.
-                        if synced && mode != LyricMode::Line && (on || lit > 0.01) {
-                            let mut looks = looks(vwords, text, &main, now, l.is_rtl, mode == LyricMode::Word);
+                        if synced && (mode != LyricMode::Line || fx_sung) && (on || lit > 0.01) {
+                            let mut looks = if fx_sung && fx == LyricFx::Typewriter && on {
+                                lyric_fx::typed_looks(vwords, now)
+                            } else {
+                                looks(vwords, text, &main, now, l.is_rtl, mode == LyricMode::Word)
+                            };
+                            if fx_sung {
+                                lyric_fx::shape_looks(fx, &mut looks, vwords, text, &main, now, time, on, n);
+                            }
                             if !on {
                                 for l in &mut looks {
                                     (l.1.lift, l.1.grow) = (l.1.lift * lit, l.1.grow * lit)
                                 }
                             }
                             ui.painter().text_sung(at, &main, [dim, bright], scale, origin, |byte| look_of(&looks, byte));
+                            if fx_sung && fx == LyricFx::Shimmer && on {
+                                let (band, half) = lyric_fx::shower(fx_area, time);
+                                let shine = lyric_fx::shine_color();
+                                ui.painter().text_sung(at, &main, [Color::TRANSPARENT, shine], scale, origin, |byte| {
+                                    lyric_fx::shone(look_of(&looks, byte), lyric_fx::shine_amount(&main, at.x, text, byte, band, half))
+                                });
+                            }
                             if let Some(ms) = rest(vwords, now).filter(|_| on) {
                                 wake(ms)
                             }
                         } else {
                             ui.painter().text_scaled(at, &main, bright, scale, origin);
+                        }
+                        if fx_sung && on && j == i {
+                            if fx == LyricFx::Typewriter {
+                                let mut p = ui.painter();
+                                lyric_fx::caret(&mut p, vwords, &main, at, vr, l.is_rtl, now, time, vstyle.size, bright);
+                            }
+                            if fx == LyricFx::Neon {
+                                let mut p = ui.painter();
+                                lyric_fx::neon_underline(&mut p, at, &main, vr, vstyle.size, active_sing, time, l.is_rtl);
+                            }
                         }
                         if let Some((p, said)) = said_at {
                             ui.painter().text_scaled(p, said, bright.fade(0.72), scale, origin)

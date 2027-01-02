@@ -1363,5 +1363,15 @@
  "What people listen to now": "Şu an dinlenenler",
  "Nobody is listening right now": "Şu an müzik dinleyen yok",
  "Couldn’t load the community stats": "Topluluk sayıları yüklenemedi",
- "Check your connection.": "Bağlantınızı kontrol edin."
+ "Check your connection.": "Bağlantınızı kontrol edin.",
+ "Lyric animation": "Şarkı sözü animasyonu",
+ "Classic": "Klasik",
+ "Neon glow": "Neon parıltı",
+ "Aurora": "Kuzey ışıkları",
+ "Starfield": "Yıldız alanı",
+ "Shimmer": "Işıltı",
+ "Bounce": "Zıplama",
+ "Typewriter": "Daktilo",
+ "Spotlight": "Sahne ışığı",
+ "Embers": "Korlar"
 }

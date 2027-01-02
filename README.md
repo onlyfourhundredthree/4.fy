@@ -33,7 +33,7 @@ Fourify yalnızca kurulduğu yerden çalışır; kurulumsuz (portable) kullanım
 - Çalma listesinin içinde arama: şarkı, sanatçı ya da albüm adıyla
 - Tüm şarkılar aynı ses düzeyinde: biri bağırıp öbürü fısıldamaz (Ayarlar → Ses'ten kapatılır)
 - Liquid Glass, Yüzen ada ve Spotify görünümleri, tema galerisi ve kendi temanı canlı düzenleme
-- Kelime ya da satır vurgulu şarkı sözleri (Spotify ve LRCLIB)
+- Kelime ya da satır vurgulu şarkı sözleri (Spotify ve LRCLIB); tam ekranda 10 animasyonlu görünüm (neon, kuzey ışıkları, yıldızlar, dalga, ışıltı, zıplama, daktilo, sahne ışığı, korlar, yankı)
 - Discord'da "Fourify dinliyor" kartı ya da her zamanki Spotify kartı
 - Medya tuşları, kulaklık kontrolleri ve sistem tepsisi
 - Spotify Connect (beta) ile telefondan kontrol ve cihaz değiştirme

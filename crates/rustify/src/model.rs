@@ -415,6 +415,37 @@ pub enum LyricMode {
 impl LyricMode {
     pub const ALL: [(Self, &'static str); 3] = [(Self::Word, "By word"), (Self::Line, "By line"), (Self::Fill, "Fill")];
 }
+/// How the lyrics of the big player (full screen) move and glow while a song plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LyricFx {
+    #[default]
+    Classic,
+    Neon,
+    Aurora,
+    Stars,
+    Wave,
+    Shimmer,
+    Bounce,
+    Typewriter,
+    Spotlight,
+    Embers,
+    Echo,
+}
+impl LyricFx {
+    pub const ALL: [(Self, &'static str); 11] = [
+        (Self::Classic, "Classic"),
+        (Self::Neon, "Neon glow"),
+        (Self::Aurora, "Aurora"),
+        (Self::Stars, "Starfield"),
+        (Self::Wave, "Wave"),
+        (Self::Shimmer, "Shimmer"),
+        (Self::Bounce, "Bounce"),
+        (Self::Typewriter, "Typewriter"),
+        (Self::Spotlight, "Spotlight"),
+        (Self::Embers, "Embers"),
+        (Self::Echo, "Echo"),
+    ];
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloseBehavior {
     #[default]
@@ -680,6 +711,9 @@ pub struct Extras {
     pub lyric_size: usize,
     pub offset: i32,
     pub lyric_mode: LyricMode,
+    /// Animation of the big (full screen) lyrics.
+    #[serde(default)]
+    pub lyric_fx: LyricFx,
     /// Lyrics show a translation into the language of the app under each line.
     pub translate_lyrics: bool,
     /// No notification of the system when an artist one follows puts out something new.

@@ -561,6 +561,11 @@ impl Desk {
                 self.extra.lyric_mode = LyricMode::ALL[n].0;
                 self.save()
             }
+            let effects = LyricFx::ALL.map(|(_, label)| tr(label));
+            if let Some(n) = s.choice(ui, "Lyric animation", &["fx", "effect", "lyrics", "glow", "full screen"], &effects, self.extra.lyric_fx as usize) {
+                self.extra.lyric_fx = LyricFx::ALL[n].0;
+                self.save()
+            }
             let size = control_width(ui);
             if let Some(b) = s.line(ui, "Timing adjustment", &["offset"], size) {
                 let mut to = self.extra.offset;
